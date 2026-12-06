@@ -105,7 +105,8 @@ def test_high_occupancy_indicator_persistence_and_hysteresis():
     # 1. Normal frame (coverage 0.20)
     r1 = ind.evaluate("zone1", fc, _make_dummy_region(coverage=0.20), None, win)
     assert r1.state == IndicatorState.NORMAL
-    assert r1.confidence == 0.90
+    assert r1.confidence == 1.0
+    assert r1.confidence_semantics == "DATA_SUFFICIENCY_RATIO"
     assert "zone1" in r1.explanation
 
     # 2. Spike to 0.80 (Critical trigger) on Frame 1 -> Escalates to ELEVATED/HIGH first due to persistence

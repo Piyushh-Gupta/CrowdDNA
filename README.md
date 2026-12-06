@@ -19,12 +19,12 @@ CrowdFlow DNA is an independent portfolio project that analyzes uploaded crowd v
 | 9 | Final integration (real model) | ✅ Complete |
 
 ## Project Architecture (Pipe-and-Filter)
-- **Ingestion**: Validates MP4/AVI uploads and extracts frames.
-- **Detection**: Uses YOLOv8n to identify pedestrians.
-- **Tracking**: Uses ByteTrack for persistent multi-object tracking.
-- **Graph Construction**: Builds an interaction graph using proximity, relative velocity, and density gradients.
-- **GNN/Temporal Inference**: A PyTorch GAT+GRU model (TorchScript `.pt`) predicts risk classes via `InferenceRuntime`.
-- **Rendering & UI**: Gradio application provides the frontend, annotated video output, and per-frame risk timeline.
+- **Ingestion**: Validates MP4/AVI uploads via FFmpeg (`crowdflow_dna/ingestion/`) and tracks exact 1-based source frame indices and timestamps across sampling rates.
+- **Detection**: Uses `yolov8s.pt` (`imgsz=1600` on CUDA / `1280` on CPU, `conf=0.12`, with offline `yolov8n.pt` fallback) to identify pedestrians.
+- **Tracking**: Uses `BoTSORTTracker` (with `TwoStageByteTracker` / `ByteTracker` + SciPy assignment compatibility fallback) for multi-object tracking.
+- **Density Estimation & Hybrid Counting**: Integrates `CSRNet` `(1280, 720)` density estimation for dense occluded scenes (`hybrid` / `standalone_density`).
+- **Measurement & Indicators**: Separates image-space proxies (`MODE A`) from verified metric calibration (`MODE B`), emitting 8 fail-closed experimental crowd-flow indicators (`UNVALIDATED_EXPERIMENTAL_HEURISTIC`).
+- **Rendering, API & Frontend**: FastAPI backend serving a React/Vite dashboard, annotated MP4 playback, CSV/JSON telemetry, and MOTChallenge TXT exports.
 
 ## Development
 
@@ -52,6 +52,10 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
 # Install remaining dependencies (includes torch-geometric)
 pip install -r requirements.txt
+
+# Optional: reproducible MOT benchmark suite dependencies (TrackEval, lapx)
+# Recommended in an isolated Python/GPU environment:
+pip install -r requirements-benchmark.txt
 ```
 
 ### 2. Running Tests

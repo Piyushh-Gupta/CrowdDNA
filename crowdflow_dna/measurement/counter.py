@@ -123,6 +123,31 @@ def compute_density_assisted_count(
     }
 
 
+def recommend_counting_mode(
+    bbox_coverage_proxy: float,
+    active_track_count: int,
+    density_model_ready: bool = True,
+) -> Tuple[str, str]:
+    """Recommend counting mode based on empirical MOT20 vs sparse control evidence.
+
+    - Sparse/moderate visible crowds (coverage < 0.08 and tracks < 15): use
+      ``discrete_tracking`` to avoid CSRNet background hallucination (~2.6 bias on blank scenes).
+    - Dense occluded scenes (coverage >= 0.08 or tracks >= 15): recommend ``hybrid``
+      when CSRNet weights are available (combining stable track IDs with continuous density
+      residual), else ``discrete_tracking``.
+    """
+    is_dense = (bbox_coverage_proxy >= 0.08) or (active_track_count >= 15)
+    if is_dense and density_model_ready:
+        return (
+            "hybrid",
+            "High bounding-box coverage or >=15 simultaneous tracks detected; hybrid mode reconciles missed occluded pedestrians without fabricating individual tracks.",
+        )
+    return (
+        "discrete_tracking",
+        "Sparse-to-moderate scene density favors discrete tracking to preserve exact identity counts with zero background hallucination.",
+    )
+
+
 class PedestrianCounter:
     """Manages frame-level and cumulative pedestrian counting."""
 

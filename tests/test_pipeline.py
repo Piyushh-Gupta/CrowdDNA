@@ -296,7 +296,16 @@ def test_model_fn_invoked_when_provided() -> None:
             edge_attr=torch.zeros(0, 4), num_nodes=1
         )
 
-        pipeline = CrowdFlowPipeline(model_path="/fake/model.pt")
+        from crowdflow_dna.calibration import CalibrationConfig
+
+        cal_pts = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+        world_pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+        pipeline = CrowdFlowPipeline(
+            model_path="/fake/model.pt",
+            calibration_config=CalibrationConfig(
+                enabled=True, image_points=cal_pts, world_points_m=world_pts
+            ),
+        )
         pipeline.run("fake.mp4")
 
     assert mock_runtime.predict.call_count == 2  # once per frame (buffer always ready)
@@ -354,7 +363,16 @@ def test_model_fn_not_called_when_no_tracks() -> None:
         mock_ann.return_value.annotate.side_effect = lambda f, t, p: f.copy()
         mock_tl.return_value.get_timeline.return_value = []
 
-        pipeline = CrowdFlowPipeline(model_path="/fake/model.pt")
+        from crowdflow_dna.calibration import CalibrationConfig
+
+        cal_pts = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+        world_pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+        pipeline = CrowdFlowPipeline(
+            model_path="/fake/model.pt",
+            calibration_config=CalibrationConfig(
+                enabled=True, image_points=cal_pts, world_points_m=world_pts
+            ),
+        )
         pipeline.run("fake.mp4")
 
     # No tracks → _result_to_predictions emits Safe scene-level prediction
@@ -414,7 +432,16 @@ def test_model_predictions_passed_to_annotator() -> None:
             edge_attr=torch.zeros(0, 4), num_nodes=1
         )
 
-        pipeline = CrowdFlowPipeline(model_path="/fake/model.pt")
+        from crowdflow_dna.calibration import CalibrationConfig
+
+        cal_pts = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+        world_pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+        pipeline = CrowdFlowPipeline(
+            model_path="/fake/model.pt",
+            calibration_config=CalibrationConfig(
+                enabled=True, image_points=cal_pts, world_points_m=world_pts
+            ),
+        )
         pipeline.run("fake.mp4")
 
     passed_preds = mock_ann.return_value.annotate.call_args[0][2]

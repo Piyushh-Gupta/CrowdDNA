@@ -56,7 +56,10 @@ class Yolov8Detector:
         model_path: str = "yolov8n.pt",
         device: Optional[str] = None,
         conf_threshold: Optional[float] = None,
-        imgsz: int = 640,
+        imgsz: Optional[int] = None,
+        iou_threshold: Optional[float] = None,
+        max_det: Optional[int] = None,
+        half: bool = False,
     ) -> None:
         """Initialise the detector and load YOLO model weights.
 
@@ -68,7 +71,11 @@ class Yolov8Detector:
                 auto-detects and falls back to 'cpu' if CUDA capability is unsupported.
             conf_threshold: Minimum confidence threshold. Defaults to None
                 (which uses ``config.CONFIDENCE_THRESHOLD``).
-            imgsz: Input resolution size for inference (default: 640).
+            imgsz: Input resolution size for inference (defaults to
+                ``config.DETECTOR_IMGSZ`` on CUDA or ``config.DETECTOR_CPU_IMGSZ`` on CPU).
+            iou_threshold: NMS IoU threshold (defaults to ``config.NMS_IOU_THRESHOLD``).
+            max_det: Maximum detections per frame (defaults to ``config.DETECTOR_MAX_DET``).
+            half: Enable FP16 half precision on compatible CUDA devices.
 
         Raises:
             ModelInferenceError: If the model file cannot be found or
@@ -77,8 +84,23 @@ class Yolov8Detector:
         self._confidence_threshold: float = (
             float(conf_threshold) if conf_threshold is not None else float(config.CONFIDENCE_THRESHOLD)
         )
-        self.imgsz: int = imgsz
         self.device: str = str(get_safe_device(requested=device))
+        default_imgsz = (
+            int(getattr(config, "DETECTOR_IMGSZ", 1600))
+            if self.device.startswith("cuda")
+            else int(getattr(config, "DETECTOR_CPU_IMGSZ", 1280))
+        )
+        self.imgsz: int = int(imgsz) if imgsz is not None else default_imgsz
+        self.iou_threshold: float = (
+            float(iou_threshold)
+            if iou_threshold is not None
+            else float(getattr(config, "NMS_IOU_THRESHOLD", 0.65))
+        )
+        self.max_det: int = (
+            int(max_det) if max_det is not None else int(getattr(config, "DETECTOR_MAX_DET", 1000))
+        )
+        self.half: bool = bool(half and self.device.startswith("cuda"))
+        self.model_path: str = str(model_path)
 
         # PyTorch defaults to weights_only=True which breaks older YOLO weights.
         # We temporarily wrap torch.load to force weights_only=False.
@@ -99,13 +121,23 @@ class Yolov8Detector:
         finally:
             torch.load = _original_load
 
-        logger.info("Yolov8Detector initialised with model: %s on device: %s", model_path, self.device)
+        logger.info(
+            "Yolov8Detector initialised with model=%s, imgsz=%d, conf=%.2f, nms_iou=%.2f, max_det=%d, device=%s",
+            model_path,
+            self.imgsz,
+            self._confidence_threshold,
+            self.iou_threshold,
+            self.max_det,
+            self.device,
+        )
 
     def detect(
         self,
         frame: np.ndarray,
         conf_threshold: Optional[float] = None,
         imgsz: Optional[int] = None,
+        iou_threshold: Optional[float] = None,
+        max_det: Optional[int] = None,
     ) -> List[BoundingBox]:
         """Detect pedestrians in a single video frame.
 
@@ -114,6 +146,8 @@ class Yolov8Detector:
                 ``VideoIngestor.load()``.
             conf_threshold: Optional override for the confidence threshold.
             imgsz: Optional override for the image resolution size.
+            iou_threshold: Optional override for NMS IoU threshold.
+            max_det: Optional override for maximum detections per frame.
 
         Returns:
             A list of :data:`BoundingBox` tuples
@@ -128,6 +162,8 @@ class Yolov8Detector:
         """
         effective_conf = float(conf_threshold) if conf_threshold is not None else self._confidence_threshold
         effective_imgsz = int(imgsz) if imgsz is not None else self.imgsz
+        effective_iou = float(iou_threshold) if iou_threshold is not None else self.iou_threshold
+        effective_max_det = int(max_det) if max_det is not None else self.max_det
 
         try:
             results = self._model(
@@ -136,6 +172,10 @@ class Yolov8Detector:
                 device=self.device,
                 imgsz=effective_imgsz,
                 conf=effective_conf,
+                iou=effective_iou,
+                max_det=effective_max_det,
+                classes=[_PERSON_CLASS_ID],
+                half=self.half,
             )
         except Exception as exc:
             raise ModelInferenceError(
@@ -157,7 +197,7 @@ class Yolov8Detector:
             for (x1, y1, x2, y2), conf, cls_id in zip(xyxy, confs, clses):
                 if int(cls_id) != _PERSON_CLASS_ID:
                     continue
-                if float(conf) < effective_conf:
+                if float(conf) + 1e-6 < effective_conf:
                     continue
                 detections.append((
                     float(x1),

@@ -243,7 +243,10 @@ class InferenceService:
                             timestamp_s=float(ind.get("timestamp_s", 0.0)),
                             window_duration_s=float(ind.get("window_duration_s", 3.0)),
                             explanation=str(ind.get("explanation", "")),
-                            confidence=float(ind.get("confidence", 0.9)),
+                            confidence=float(ind.get("confidence", 0.0)),
+                            evidence_quality=ind.get("evidence_quality"),
+                            confidence_semantics=ind.get("confidence_semantics"),
+                            validation_status=ind.get("validation_status"),
                             evidence=dict(ind.get("evidence", {}) or {}),
                         )
                     )
@@ -261,7 +264,10 @@ class InferenceService:
                             timestamp_s=float(getattr(ind, "timestamp_s", 0.0)),
                             window_duration_s=float(getattr(ind, "window_duration_s", 3.0)),
                             explanation=str(getattr(ind, "explanation", "")),
-                            confidence=float(getattr(ind, "confidence", 0.9)),
+                            confidence=float(getattr(ind, "confidence", 0.0)),
+                            evidence_quality=getattr(ind, "evidence_quality", None),
+                            confidence_semantics=getattr(ind, "confidence_semantics", None),
+                            validation_status=getattr(ind, "validation_status", None),
                             evidence=dict(getattr(ind, "evidence", {}) or {}),
                         )
                     )
@@ -269,6 +275,8 @@ class InferenceService:
             timeline_entries.append(
                 TimelineEntryDTO(
                     frame_index=int(getattr(entry, "frame_index", 0)),
+                    source_frame_index=getattr(entry, "source_frame_index", None),
+                    timestamp_s=getattr(entry, "timestamp_s", None),
                     predictions=preds,
                     status=entry_status_str,
                     scope=entry_scope_str,
@@ -291,6 +299,11 @@ class InferenceService:
             )
 
         meta_raw = getattr(pipeline_result, "metadata", {}) or {}
+        extra_meta = {
+            k: v
+            for k, v in meta_raw.items()
+            if k not in {"fps", "width", "height", "frame_count", "duration_seconds", "sample_rate"}
+        }
         metadata_dto = VideoMetadataDTO(
             fps=float(meta_raw.get("fps", 0.0)),
             width=int(meta_raw.get("width", 0)),
@@ -298,6 +311,7 @@ class InferenceService:
             frame_count=int(meta_raw.get("frame_count", 0)),
             duration_seconds=float(meta_raw.get("duration_seconds", 0.0)),
             sample_rate=int(meta_raw.get("sample_rate", 1)),
+            **extra_meta,
         )
 
         model_info_dto = None
@@ -322,12 +336,15 @@ class InferenceService:
             )
 
         output_path = getattr(pipeline_result, "output_video_path", None)
+        mot_preds = list(getattr(pipeline_result, "mot_predictions", []) or [])
         return InferenceResultDTO(
             output_video_path=str(output_path) if output_path else None,
             timeline=timeline_entries,
             metadata=metadata_dto,
             model_info=model_info_dto,
             calibration=calib_dto,
+            mot_predictions=mot_preds,
+            has_mot_predictions=bool(mot_preds),
         )
 
 

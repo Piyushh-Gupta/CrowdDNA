@@ -22,7 +22,19 @@ export const VideoMetadataCard: FC<VideoMetadataCardProps> = ({ metadata }) => {
     );
   }
 
-  const { width, height, fps, frame_count, duration_seconds, sample_rate } = metadata;
+  const {
+    width,
+    height,
+    fps,
+    frame_count,
+    duration_seconds,
+    sample_rate,
+    effective_fps,
+    analyzed_frames,
+    detector_model,
+    detector_imgsz,
+    tracker_type,
+  } = metadata;
   const resolution = width && height ? `${width} × ${height}` : '—';
   const aspectRatio =
     width && height
@@ -69,7 +81,9 @@ export const VideoMetadataCard: FC<VideoMetadataCardProps> = ({ metadata }) => {
           <span className="metric-cell-value" data-testid="meta-fps">
             {typeof fps === 'number' ? `${fps.toFixed(1)}` : '—'}
           </span>
-          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Frames / sec</span>
+          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+            {effective_fps ? `${effective_fps.toFixed(1)} FPS analyzed` : 'Frames / sec'}
+          </span>
         </div>
 
         <div className="metric-cell">
@@ -77,7 +91,9 @@ export const VideoMetadataCard: FC<VideoMetadataCardProps> = ({ metadata }) => {
           <span className="metric-cell-value" data-testid="meta-total-frames">
             {frame_count != null ? frame_count.toLocaleString() : '—'}
           </span>
-          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Analyzed frames</span>
+          <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+            {analyzed_frames != null ? `${analyzed_frames} sampled` : 'Analyzed frames'}
+          </span>
         </div>
 
         <div className="metric-cell">
@@ -86,7 +102,10 @@ export const VideoMetadataCard: FC<VideoMetadataCardProps> = ({ metadata }) => {
             {formattedDuration}
           </span>
           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            Sample Rate: {sample_rate ?? 1}x
+            Step: {sample_rate ?? 1}x
+            {detector_model ? ` • ${detector_model}` : ''}
+            {detector_imgsz ? `@${detector_imgsz}` : ''}
+            {tracker_type ? ` • ${tracker_type}` : ''}
           </span>
         </div>
       </div>

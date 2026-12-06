@@ -114,7 +114,7 @@ describe('Results Experience & Scientific Interpretability', () => {
     expect(drawer).toHaveTextContent(/6\. Traceable Technical Details/i);
   });
 
-  it('RegionRiskBreakdown discloses Mode A heuristic rule weights behind confidence percentage', () => {
+  it('RegionRiskBreakdown gates risk label and confidence fail-closed when CALIBRATION_REQUIRED', () => {
     render(
       <RegionRiskBreakdown
         activeFrameEntry={sampleTimelineEntry}
@@ -125,8 +125,12 @@ describe('Results Experience & Scientific Interpretability', () => {
       />
     );
 
-    expect(screen.getByTestId('scene-risk-confidence')).toHaveTextContent('85.0%');
-    expect(screen.getByText(/Rule Output Score \(Not System Accuracy\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/What does .*85\.0%.* represent mathematically\?/i)).toBeInTheDocument();
+    expect(screen.getByTestId('scene-risk-label')).toHaveTextContent('CALIBRATION_REQUIRED');
+    expect(screen.getByTestId('scene-risk-confidence')).toHaveTextContent(
+      /Unavailable \(Calibration Required\)/i
+    );
+    expect(screen.getByTestId('uncalibrated-warning')).toHaveTextContent(
+      /Fail-closed gating withholds/i
+    );
   });
 });

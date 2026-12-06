@@ -224,6 +224,13 @@ export function getExportJsonUrl(jobId: string): string {
 }
 
 /**
+ * Construct URL for downloading MOTChallenge per-object tracking TXT.
+ */
+export function getExportMotUrl(jobId: string): string {
+  return buildUrl(`/jobs/${encodeURIComponent(jobId)}/export/mot`);
+}
+
+/**
  * Poll an inference job until it reaches a terminal status ('completed', 'failed', 'cancelled')
  * or exceeds the specified max wait duration.
  *
@@ -304,6 +311,7 @@ export const apiClient = {
   getVideoUrl,
   getExportCsvUrl,
   getExportJsonUrl,
+  getExportMotUrl,
   cancelJob,
   purgeJob,
   pollJob,

@@ -52,22 +52,24 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
         else u++;
 
         const fNum = entry.frame_index ?? i;
-        const ts = (fNum / safeFps).toFixed(1);
+        const srcNum = entry.source_frame_index ?? fNum;
+        const tsNum = entry.timestamp_s != null ? entry.timestamp_s : fNum / safeFps;
+        const ts = tsNum.toFixed(1);
         const cnt = entry.density_assisted_count ?? entry.pedestrian_count ?? entry.active_tracks ?? 0;
 
         if (prevRisk !== null && risk !== prevRisk && risk !== 'Unavailable' && prevRisk !== 'Unavailable') {
           detectedTransitions.push({
             sampleIdx: i,
-            frameNum: fNum,
+            frameNum: srcNum,
             timestampS: ts,
-            description: `Frame #${fNum} (${ts}s): ${prevRisk} → ${risk}`,
+            description: `Frame #${srcNum} (${ts}s): ${prevRisk} → ${risk}`,
           });
         } else if (prevCount !== null && Math.abs(cnt - prevCount) >= 3 && detectedTransitions.length < 4) {
           detectedTransitions.push({
             sampleIdx: i,
-            frameNum: fNum,
+            frameNum: srcNum,
             timestampS: ts,
-            description: `Frame #${fNum} (${ts}s): Count shift ${prevCount} → ${cnt}`,
+            description: `Frame #${srcNum} (${ts}s): Count shift ${prevCount} → ${cnt}`,
           });
         }
 
@@ -96,8 +98,12 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
   const clampedIndex = Math.max(0, Math.min(activeFrameIndex, Math.max(0, totalFrames - 1)));
   const activeEntry = timeline[clampedIndex];
   const activeRisk = frameRisks[clampedIndex] || 'Unavailable';
-  const activeFrameNumber = activeEntry?.frame_index ?? clampedIndex;
-  const activeTimestamp = (activeFrameNumber / safeFps).toFixed(2);
+  const activeFrameNumber = activeEntry?.source_frame_index ?? activeEntry?.frame_index ?? clampedIndex;
+  const activeTimestamp = (
+    activeEntry?.timestamp_s != null
+      ? activeEntry.timestamp_s
+      : (activeEntry?.frame_index ?? clampedIndex) / safeFps
+  ).toFixed(2);
 
   useEffect(() => {
     if (isPlaying && totalFrames > 1) {
@@ -306,9 +312,11 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
                 ? 'timeline-segment-safe'
                 : 'timeline-segment-neutral';
 
-            const pedCount = entry.density_assisted_count ?? entry.pedestrian_count ?? entry.active_tracks ?? '—';
-            const fNum = entry.frame_index ?? idx;
-            const tSec = (fNum / safeFps).toFixed(2);
+            const pedCount = entry.density_assisted_count ?? entry.active_tracks ?? entry.pedestrian_count ?? '—';
+            const fNum = entry.source_frame_index ?? entry.frame_index ?? idx;
+            const tSec = (
+              entry.timestamp_s != null ? entry.timestamp_s : (entry.frame_index ?? idx) / safeFps
+            ).toFixed(2);
 
             return (
               <div

@@ -151,6 +151,9 @@ class TrackingMetrics:
     total_pred_boxes: int
     track_purity: float = 0.0
     hota_50: float = 0.0
+    tp: int = 0
+    fp: int = 0
+    fn: int = 0
 
 
 @dataclass
@@ -561,6 +564,9 @@ class PerceptionEvaluator:
             total_gt_boxes=total_gt_boxes,
             total_pred_boxes=total_pred_boxes,
             track_purity=round(track_purity, 4),
+            tp=total_tp,
+            fp=total_fp,
+            fn=total_fn,
         )
 
     def evaluate_sequence(

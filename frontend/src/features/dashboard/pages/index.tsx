@@ -256,6 +256,10 @@ export default function DashboardPage() {
                 fps={fps}
                 onFrameScrub={setActiveFrameIndex}
                 activeFrameIndex={activeFrameIndex}
+                hasMotTracks={Boolean(
+                  currentJob.result?.has_mot_predictions ||
+                    (currentJob.result?.mot_predictions && currentJob.result.mot_predictions.length > 0)
+                )}
               />
             </>
           )}

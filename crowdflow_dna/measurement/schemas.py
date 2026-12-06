@@ -73,9 +73,14 @@ class RegionMeasurement:
     status: MeasurementStatus = MeasurementStatus.VALID
     pedestrian_ids: List[int] = field(default_factory=list)
     mean_speed_px_s: float = 0.0
-    stagnant_ratio: float = 0.0      # fraction of pedestrians with speed < threshold
+    stagnant_ratio: float = 0.0      # fraction of velocity-valid pedestrians with speed < threshold
     counterflow_ratio: float = 0.0   # fraction moving against dominant direction
     flow_order_param: float = 0.0    # alignment order parameter [0, 1]
+    valid_velocity_count: int = 0
+    velocity_unavailable_count: int = 0
+    moving_track_count: int = 0
+    has_valid_kinematics: bool = True
+    has_valid_directional_flow: bool = True
 
 
 @dataclass

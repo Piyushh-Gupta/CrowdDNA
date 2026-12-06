@@ -10,7 +10,9 @@ stable handshake contract consumed by downstream modules.
 """
 
 import logging
-from typing import Dict, List, Optional, Tuple
+import sys
+import types
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -107,9 +109,14 @@ class ByteTracker:
         """
         self._iou_threshold: float = float(config.IOU_THRESHOLD)
         self._active_tracks: Dict[int, _Track] = {}
+        self._velocity_initialized_ids: Set[int] = set()
         logger.info(
             "ByteTracker initialised (iou_threshold=%.2f)", self._iou_threshold
         )
+
+    def has_motion_history(self, track_id: int) -> bool:
+        """Return True iff the track has a prior centroid observation for velocity."""
+        return int(track_id) in self._velocity_initialized_ids
 
     def update(self, detections: List[BoundingBox]) -> List[TrackItem]:
         """Update the tracker with detections for the current frame.
@@ -212,12 +219,15 @@ class ByteTracker:
 
         Velocity is computed by differencing the current centroid from the
         centroid stored at the end of the previous frame. Tracks appearing
-        for the first time receive velocity (0.0, 0.0).
+        for the first time receive velocity (0.0, 0.0) and are NOT marked
+        in ``_velocity_initialized_ids`` so downstream kinematics distinguish
+        unavailable motion from true stationarity.
 
         After velocities are computed, ``prev_centroid`` is updated on every
         active track so the next call has fresh reference values.
         """
         items: List[TrackItem] = []
+        self._velocity_initialized_ids.clear()
 
         for track in self._active_tracks.values():
             cx, cy = track.centroid()
@@ -227,6 +237,7 @@ class ByteTracker:
             else:
                 vx = cx - track.prev_centroid[0]
                 vy = cy - track.prev_centroid[1]
+                self._velocity_initialized_ids.add(track.track_id)
 
             # Update stored centroid for next frame's velocity computation.
             track.prev_centroid = (cx, cy)
@@ -269,6 +280,48 @@ class _DetResultsAdapter:
             self.cls = arr[:, 5]
 
 
+def _ensure_lap_module() -> None:
+    """Ensure ``lap`` is importable for Ultralytics trackers using SciPy fallback if absent."""
+    try:
+        import lap  # type: ignore  # noqa: F401
+
+        return
+    except ImportError:
+        pass
+
+    def _scipy_lapjv(
+        cost_matrix: np.ndarray,
+        extend_cost: bool = False,
+        cost_limit: float = np.inf,
+    ) -> Tuple[float, np.ndarray, np.ndarray]:
+        cost = np.asarray(cost_matrix, dtype=np.float64)
+        n_rows, n_cols = cost.shape
+        x = np.full(n_rows, -1, dtype=np.int64)
+        y = np.full(n_cols, -1, dtype=np.int64)
+        if n_rows == 0 or n_cols == 0:
+            return 0.0, x, y
+
+        finite_limit = float(cost_limit) if np.isfinite(cost_limit) else None
+        work = cost.copy()
+        if finite_limit is not None:
+            sentinel = max(1e6, abs(finite_limit) * 100.0 + 1.0)
+            work = np.where(work <= finite_limit, work, sentinel)
+        row_ind, col_ind = linear_sum_assignment(work)
+        total = 0.0
+        for r, c in zip(row_ind, col_ind):
+            val = float(cost[r, c])
+            if finite_limit is None or val <= finite_limit:
+                x[r] = c
+                y[c] = r
+                total += val
+        return total, x, y
+
+    shim = types.ModuleType("lap")
+    shim.__version__ = "0.0.0-scipy-fallback"  # type: ignore[attr-defined]
+    shim.lapjv = _scipy_lapjv  # type: ignore[attr-defined]
+    sys.modules["lap"] = shim
+
+
 class TwoStageByteTracker:
     """Production two-stage Kalman BYTETracker (Zhang et al. ECCV 2022).
 
@@ -306,6 +359,8 @@ class TwoStageByteTracker:
                 when occlusion_grace_frames > 0.
         """
         from types import SimpleNamespace
+
+        _ensure_lap_module()
         from ultralytics.trackers.byte_tracker import BYTETracker as _Ultrabytetracker
 
         self._ultra_cls = _Ultrabytetracker
@@ -329,6 +384,7 @@ class TwoStageByteTracker:
         self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
         self._prev_centroids: Dict[int, Tuple[float, float]] = {}
         self._last_seen: Dict[int, int] = {}
+        self._velocity_initialized_ids: Set[int] = set()
         self._frame_count: int = 0
         logger.info(
             "TwoStageByteTracker initialised (high_thresh=%.2f, low_thresh=%.2f, new=%.2f, buffer=%d, grace=%d)",
@@ -344,7 +400,12 @@ class TwoStageByteTracker:
         self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
         self._prev_centroids.clear()
         self._last_seen.clear()
+        self._velocity_initialized_ids.clear()
         self._frame_count = 0
+
+    def has_motion_history(self, track_id: int) -> bool:
+        """Return True iff the track had a prior observation before its latest update."""
+        return int(track_id) in self._velocity_initialized_ids
 
     def update(self, detections: List[BoundingBox]) -> List[TrackItem]:
         """Update tracker with detections for current frame.
@@ -369,6 +430,7 @@ class TwoStageByteTracker:
 
         items: List[TrackItem] = []
         active_tids: set[int] = set()
+        self._velocity_initialized_ids.clear()
 
         for row in raw_tracks:
             x1, y1, x2, y2 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
@@ -381,6 +443,7 @@ class TwoStageByteTracker:
                 prev_cx, prev_cy = self._prev_centroids[tid]
                 vx = cx - prev_cx
                 vy = cy - prev_cy
+                self._velocity_initialized_ids.add(tid)
             else:
                 vx = 0.0
                 vy = 0.0
@@ -465,3 +528,113 @@ class TwoStageByteTracker:
             self._last_seen.pop(tid, None)
 
         return items
+
+
+class BoTSORTTracker:
+    """Production BoT-SORT Kalman tracker with direct XYWH state covariance (Aharon et al. 2022).
+
+    Uses an 8-state XYWH Kalman filter and two-stage detection association,
+    improving MOTA, IDF1, and HOTA in crowded scenes compared to XYAH ByteTrack.
+    """
+
+    def __init__(
+        self,
+        track_high_thresh: float = 0.16,
+        track_low_thresh: float = 0.10,
+        new_track_thresh: float = 0.14,
+        track_buffer: int = 45,
+        match_thresh: float = 0.88,
+        proximity_thresh: float = 0.50,
+        appearance_thresh: float = 0.25,
+        gmc_method: str = "None",
+        frame_rate: int = 10,
+        fuse_score: bool = False,
+    ) -> None:
+        from types import SimpleNamespace
+
+        _ensure_lap_module()
+        from ultralytics.trackers.bot_sort import BOTSORT
+
+        self._bot_cls = BOTSORT
+        self.track_high_thresh = float(track_high_thresh)
+        self.track_low_thresh = float(track_low_thresh)
+        self.new_track_thresh = float(new_track_thresh)
+        self.track_buffer = int(track_buffer)
+        self.match_thresh = float(match_thresh)
+        self.proximity_thresh = float(proximity_thresh)
+        self.appearance_thresh = float(appearance_thresh)
+        self.gmc_method = str(gmc_method)
+        self.frame_rate = max(1, int(frame_rate))
+        self.fuse_score = bool(fuse_score)
+
+        self._args = SimpleNamespace(
+            track_high_thresh=self.track_high_thresh,
+            track_low_thresh=self.track_low_thresh,
+            new_track_thresh=self.new_track_thresh,
+            track_buffer=self.track_buffer,
+            match_thresh=self.match_thresh,
+            proximity_thresh=self.proximity_thresh,
+            appearance_thresh=self.appearance_thresh,
+            with_reid=False,
+            gmc_method=self.gmc_method,
+            fuse_score=self.fuse_score,
+        )
+        self._tracker = self._bot_cls(self._args, frame_rate=self.frame_rate)
+        self._prev_centroids: Dict[int, Tuple[float, float]] = {}
+        self._velocity_initialized_ids: Set[int] = set()
+        logger.info(
+            "BoTSORTTracker initialised (high=%.2f, low=%.2f, new=%.2f, buf=%d, match=%.2f, fps=%d)",
+            self.track_high_thresh,
+            self.track_low_thresh,
+            self.new_track_thresh,
+            self.track_buffer,
+            self.match_thresh,
+            self.frame_rate,
+        )
+
+    def reset(self) -> None:
+        """Reset internal BoT-SORT tracker state cleanly between sequences."""
+        self._tracker = self._bot_cls(self._args, frame_rate=self.frame_rate)
+        self._prev_centroids.clear()
+        self._velocity_initialized_ids.clear()
+
+    def has_motion_history(self, track_id: int) -> bool:
+        """Return True iff the track had a prior centroid observation before this frame."""
+        return int(track_id) in self._velocity_initialized_ids
+
+    def update(
+        self,
+        detections: List[BoundingBox],
+        img: Optional[np.ndarray] = None,
+    ) -> List[TrackItem]:
+        """Update tracker with current frame detections and return TrackItem list."""
+        try:
+            adapter = _DetResultsAdapter(detections)
+            raw_tracks = self._tracker.update(adapter, img=img)
+            items: List[TrackItem] = []
+            self._velocity_initialized_ids.clear()
+            for row in raw_tracks:
+                x1, y1, x2, y2 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+                tid = int(row[4])
+                cx = (x1 + x2) / 2.0
+                cy = (y1 + y2) / 2.0
+                if tid in self._prev_centroids:
+                    px, py = self._prev_centroids[tid]
+                    vx, vy = cx - px, cy - py
+                    self._velocity_initialized_ids.add(tid)
+                else:
+                    vx, vy = 0.0, 0.0
+                self._prev_centroids[tid] = (cx, cy)
+                items.append(
+                    TrackItem(
+                        track_id=tid,
+                        bbox=(x1, y1, x2, y2),
+                        centroid=(cx, cy),
+                        velocity=(vx, vy),
+                    )
+                )
+            return items
+        except Exception as exc:
+            raise ModelInferenceError(
+                f"BoTSORTTracker.update() failed unexpectedly: {exc}"
+            ) from exc
