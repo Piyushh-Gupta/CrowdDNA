@@ -5,8 +5,10 @@ import type { JobResponse } from '../../../api/types';
 import { SystemStatusCard } from '../components/SystemStatusCard';
 import { JobInspectorCard } from '../components/JobInspectorCard';
 import { VideoMetadataCard } from '../components/VideoMetadataCard';
+import { CalibrationBanner } from '../components/CalibrationBanner';
 import { RiskTimeline } from '../components/RiskTimeline';
 import { RegionRiskBreakdown } from '../components/RegionRiskBreakdown';
+import { CrowdIntelligenceCard } from '../components/CrowdIntelligenceCard';
 import { OutputVideoCard } from '../components/OutputVideoCard';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorBanner } from '../components/ErrorBanner';
@@ -34,6 +36,19 @@ export default function DashboardPage() {
   });
 
   const pollingRef = useRef<number | null>(null);
+
+  // Sync with persistent jobs from server
+  useEffect(() => {
+    apiClient
+      .listJobs()
+      .then((data) => {
+        if (data && data.length > 0) {
+          const ids = data.map((j) => j.job_id);
+          setRecentJobIds((prev) => Array.from(new Set([...prev, ...ids])).slice(0, 10));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Save recent job ID
   const recordRecentJob = useCallback((id: string) => {
@@ -206,6 +221,7 @@ export default function DashboardPage() {
       {currentJob ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)' }}>
           {/* Video Metadata Card */}
+          <CalibrationBanner calibration={currentJob.result?.calibration} modelInfo={currentJob.result?.model_info} />
           <VideoMetadataCard metadata={metadata} />
 
           {/* Risk Timeline Visualization & Scrubber */}
@@ -224,9 +240,19 @@ export default function DashboardPage() {
                 fps={fps}
               />
 
+              <CrowdIntelligenceCard
+                activeFrameEntry={activeFrameEntry}
+                frameIndex={activeFrameIndex}
+                fps={fps}
+              />
+
               <OutputVideoCard
                 outputVideoPath={currentJob.result?.output_video_path}
                 jobId={currentJob.job_id}
+                timeline={timeline}
+                fps={fps}
+                onFrameScrub={setActiveFrameIndex}
+                activeFrameIndex={activeFrameIndex}
               />
             </>
           )}

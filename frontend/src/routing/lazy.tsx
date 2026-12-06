@@ -11,3 +11,6 @@ export const Observability = lazy(() => import('../features/observability/pages/
 export const Reproducibility = lazy(() => import('../features/reproducibility/pages/index').catch(() => ({ default: Fallback })));
 export const Security = lazy(() => import('../features/security/pages/index').catch(() => ({ default: Fallback })));
 export const Settings = lazy(() => import('../features/settings/pages/index').catch(() => ({ default: Fallback })));
+export const History = lazy(() => import('../features/history/pages/index').catch(() => ({ default: Fallback })));
+export const Models = lazy(() => import('../features/models/pages/index').catch(() => ({ default: Fallback })));
+export const Live = lazy(() => import('../features/live/pages/index').catch(() => ({ default: Fallback })));

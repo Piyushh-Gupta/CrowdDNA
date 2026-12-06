@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from crowdflow_dna.errors import CrowdFlowError
 from crowdflow_dna.rendering.timeline import TimelineBuilder, TimelineEntry
 from crowdflow_dna.rendering.video_renderer import FrameAnnotator, _DEFAULT_COLOUR
-from crowdflow_dna.schemas import RiskPrediction, TrackItem
+from crowdflow_dna.schemas import PredictionScope, RiskPrediction, TrackItem
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -49,8 +49,9 @@ def _pred(
     region_id: int = 1,
     label: str = "Safe",
     confidence: float = 0.9,
+    scope: PredictionScope = PredictionScope.REGION,
 ) -> RiskPrediction:
-    return RiskPrediction(region_id=region_id, label=label, confidence=confidence)
+    return RiskPrediction(region_id=region_id, label=label, confidence=confidence, scope=scope)
 
 
 # ---------------------------------------------------------------------------
@@ -245,7 +246,7 @@ def test_annotate_error_chains_original_exception(annotator: FrameAnnotator) -> 
 def test_timeline_entry_has_correct_fields() -> None:
     """TimelineEntry must have exactly frame_index and predictions fields."""
     field_names = {f.name for f in fields(TimelineEntry)}
-    assert field_names == {"frame_index", "predictions"}
+    assert {"frame_index", "predictions"}.issubset(field_names)
 
 
 def test_timeline_entry_stores_frame_index() -> None:

@@ -8,12 +8,13 @@ and establishes universal error handling returning standardized ErrorResponse mo
 from http import HTTPStatus
 import logging
 import os
+from pathlib import Path
 from typing import Any, List, Union
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -252,6 +253,25 @@ def create_app(
 
     # Register universal exception handlers
     register_exception_handlers(app)
+
+    # Mount compiled frontend static distribution if explicitly enabled (e.g. run_app.py)
+    if os.environ.get("CROWDDNA_SERVE_STATIC") == "1":
+        dist_dir = Path("frontend/dist")
+        index_file = dist_dir / "index.html"
+        if dist_dir.is_dir() and index_file.is_file():
+            from fastapi.staticfiles import StaticFiles
+
+            assets_dir = dist_dir / "assets"
+            if assets_dir.is_dir():
+                app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend_assets")
+
+            @app.get("/{full_path:path}", include_in_schema=False)
+            async def serve_spa_frontend(full_path: str) -> FileResponse:
+                """Serve frontend single-page application routes."""
+                target = dist_dir / full_path
+                if full_path and target.is_file():
+                    return FileResponse(str(target))
+                return FileResponse(str(index_file))
 
     return app
 

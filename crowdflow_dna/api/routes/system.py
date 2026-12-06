@@ -10,6 +10,7 @@ import logging
 import os
 
 from fastapi import APIRouter, Request, status
+from fastapi.responses import StreamingResponse
 
 from crowdflow_dna.api.schemas.common import (
     ErrorResponse,
@@ -86,7 +87,16 @@ def _resolve_device(request: Request) -> str:
 
     env_device = os.environ.get("CROWDDNA_DEVICE")
     if env_device:
-        return env_device.strip()
+        cleaned = env_device.strip()
+        if not cleaned.lower().startswith("cuda"):
+            return cleaned
+        try:
+            from crowdflow_dna.device import get_safe_device
+
+            return str(get_safe_device(requested=cleaned))
+        except Exception as exc:
+            logger.debug("Device resolution fallback to cpu: %s", exc)
+            return "cpu"
 
     try:
         from crowdflow_dna.device import get_safe_device
@@ -181,4 +191,31 @@ async def get_version() -> VersionInfo:
     return VersionInfo(
         api_version="1.0.0",
         engine_version=engine_version,
+    )
+
+
+@router.get(
+    "/api/v1/stream",
+    include_in_schema=False,
+    summary="Real-time Server-Sent Events stream",
+)
+async def realtime_stream() -> StreamingResponse:
+    """Stream telemetry events and periodic heartbeats to connected clients."""
+    import asyncio
+    import json
+
+    async def event_generator():
+        yield f"data: {json.dumps({'type': 'connection', 'payload': {'status': 'connected'}})}\n\n"
+        while True:
+            await asyncio.sleep(15)
+            yield f"data: {json.dumps({'type': 'heartbeat', 'payload': {'timestamp': datetime.now(timezone.utc).isoformat()}})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )

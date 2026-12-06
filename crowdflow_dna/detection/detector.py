@@ -6,13 +6,14 @@ Tracking module.
 """
 
 import logging
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 import torch
 from ultralytics import YOLO
 
 from crowdflow_dna import config
+from crowdflow_dna.device import get_safe_device
 from crowdflow_dna.errors import ModelInferenceError
 
 logger = logging.getLogger(__name__)
@@ -50,24 +51,39 @@ class Yolov8Detector:
         # detections == [(x1, y1, x2, y2, conf, 0), ...]
     """
 
-    def __init__(self, model_path: str = "yolov8n.pt") -> None:
+    def __init__(
+        self,
+        model_path: str = "yolov8n.pt",
+        device: Optional[str] = None,
+        conf_threshold: Optional[float] = None,
+        imgsz: int = 640,
+    ) -> None:
         """Initialise the detector and load YOLO model weights.
 
         Args:
             model_path: Path or hub-name of the YOLO model weights file.
                 Defaults to ``'yolov8n.pt'``, which ultralytics downloads
                 automatically on first use.
+            device: Target torch device ('cpu', 'cuda', etc.). If None,
+                auto-detects and falls back to 'cpu' if CUDA capability is unsupported.
+            conf_threshold: Minimum confidence threshold. Defaults to None
+                (which uses ``config.CONFIDENCE_THRESHOLD``).
+            imgsz: Input resolution size for inference (default: 640).
 
         Raises:
             ModelInferenceError: If the model file cannot be found or
                 the weights fail to load.
         """
-        self._confidence_threshold: float = float(config.CONFIDENCE_THRESHOLD)
+        self._confidence_threshold: float = (
+            float(conf_threshold) if conf_threshold is not None else float(config.CONFIDENCE_THRESHOLD)
+        )
+        self.imgsz: int = imgsz
+        self.device: str = str(get_safe_device(requested=device))
 
         # PyTorch defaults to weights_only=True which breaks older YOLO weights.
         # We temporarily wrap torch.load to force weights_only=False.
         _original_load = torch.load
-        
+
         def _safe_load(*args, **kwargs):
             if "weights_only" not in kwargs:
                 kwargs["weights_only"] = False
@@ -83,28 +99,44 @@ class Yolov8Detector:
         finally:
             torch.load = _original_load
 
-        logger.info("Yolov8Detector initialised with model: %s", model_path)
+        logger.info("Yolov8Detector initialised with model: %s on device: %s", model_path, self.device)
 
-    def detect(self, frame: np.ndarray) -> List[BoundingBox]:
+    def detect(
+        self,
+        frame: np.ndarray,
+        conf_threshold: Optional[float] = None,
+        imgsz: Optional[int] = None,
+    ) -> List[BoundingBox]:
         """Detect pedestrians in a single video frame.
 
         Args:
             frame: A BGR image as a NumPy ndarray (H, W, 3), as returned by
                 ``VideoIngestor.load()``.
+            conf_threshold: Optional override for the confidence threshold.
+            imgsz: Optional override for the image resolution size.
 
         Returns:
             A list of :data:`BoundingBox` tuples
             ``(x1, y1, x2, y2, confidence, class_id)`` containing only
             person detections (``class_id == 0``) that exceed
-            ``config.CONFIDENCE_THRESHOLD``.  Returns an empty list when no
+            the confidence threshold. Returns an empty list when no
             qualifying pedestrians are present; never raises in that case.
 
         Raises:
             ModelInferenceError: If the underlying YOLO call raises an
                 unexpected exception.
         """
+        effective_conf = float(conf_threshold) if conf_threshold is not None else self._confidence_threshold
+        effective_imgsz = int(imgsz) if imgsz is not None else self.imgsz
+
         try:
-            results = self._model(frame, verbose=False)
+            results = self._model(
+                frame,
+                verbose=False,
+                device=self.device,
+                imgsz=effective_imgsz,
+                conf=effective_conf,
+            )
         except Exception as exc:
             raise ModelInferenceError(
                 f"YOLO inference failed on the provided frame: {exc}"
@@ -125,7 +157,7 @@ class Yolov8Detector:
             for (x1, y1, x2, y2), conf, cls_id in zip(xyxy, confs, clses):
                 if int(cls_id) != _PERSON_CLASS_ID:
                     continue
-                if float(conf) < self._confidence_threshold:
+                if float(conf) < effective_conf:
                     continue
                 detections.append((
                     float(x1),

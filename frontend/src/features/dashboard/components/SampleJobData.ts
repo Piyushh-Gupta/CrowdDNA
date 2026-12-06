@@ -12,6 +12,19 @@ export const SAMPLE_JOB_RESULT: JobResponse = {
   error: null,
   result: {
     output_video_path: '/var/crowddna/outputs/annotated_corridor_inference.mp4',
+    model_info: {
+      name: 'CrowdDNA-M3-Baseline',
+      version: '3.0.0',
+      tier: 1,
+      backend: 'xgboost',
+      is_calibrated: true,
+    },
+    calibration: {
+      is_calibrated: true,
+      calibrated_area_m2: 145.2,
+      reprojection_error_m: 0.048,
+      calibration_method: 'PlanarHomography4Point',
+    },
     metadata: {
       fps: 30.0,
       width: 1920,

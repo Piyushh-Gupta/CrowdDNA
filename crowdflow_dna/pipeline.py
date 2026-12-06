@@ -53,10 +53,21 @@ from crowdflow_dna.inference.sequence_buffer import (
 from crowdflow_dna.ingestion.video_loader import VideoIngestor
 from crowdflow_dna.rendering.timeline import TimelineBuilder, TimelineEntry
 from crowdflow_dna.rendering.video_renderer import FrameAnnotator
-from crowdflow_dna.schemas import RiskPrediction, TrackItem
+from crowdflow_dna.schemas import (
+    CalibrationStatus,
+    ModelInfo,
+    PredictionScope,
+    PredictionStatus,
+    RiskPrediction,
+    TrackItem,
+)
+from crowdflow_dna.features.feature_extractor import CrowdFeatureExtractor
 from crowdflow_dna.tools.temp_cleanup import register_output_file
-from crowdflow_dna.tracking.tracker import ByteTracker
+from crowdflow_dna.tracking.tracker import ByteTracker, TwoStageByteTracker
 from crowdflow_dna.calibration import CalibrationConfig, MetricCalibrator
+from crowdflow_dna.measurement.engine import MeasurementEngine
+from crowdflow_dna.measurement.region import PolygonRegion
+from crowdflow_dna.indicators.engine import IndicatorEngine
 
 try:
     import torch
@@ -112,6 +123,20 @@ class PipelineResult:
     timeline: List[TimelineEntry] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+    def __init__(
+        self,
+        output_video_path: str = "",
+        timeline: Optional[List[TimelineEntry]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        model_info: Optional[ModelInfo] = None,
+        calibration: Optional[CalibrationStatus] = None,
+    ) -> None:
+        self.output_video_path = output_video_path
+        self.timeline = timeline if timeline is not None else []
+        self.metadata = metadata if metadata is not None else {}
+        self.model_info = model_info
+        self.calibration = calibration
+
 
 # ---------------------------------------------------------------------------
 # Pipeline
@@ -149,18 +174,28 @@ class CrowdFlowPipeline:
         # result.metadata         — fps, width, height, …
     """
 
+    _use_density_estimator: bool = False
+    _density_estimator: Any = None
+    _density_weights_path: Any = None
+    _counting_mode: str = "discrete_tracking"
+
     def __init__(
         self,
         model_path: str | Path | None = None,
         model_version: Optional[str] = None,
         window_size: int = _WINDOW_SIZE,
         calibration_config: Optional[CalibrationConfig] = None,
+        regions: Optional[List[PolygonRegion]] = None,
+        use_two_stage_tracker: bool = False,
+        use_density_estimator: bool = False,
+        density_weights_path: Optional[str | Path] = None,
+        counting_mode: str = "discrete_tracking",
     ) -> None:
         """Initialise all pipeline components.
 
         Args:
-            model_path: Path to a ``.pt`` or ``.onnx`` deployment model
-                exported by ``ModelExporter``. When ``None``, the pipeline
+            model_path: Path to a ``.pt``, ``.onnx``, or ``.joblib`` deployment model,
+                or 'rules' for Fruin rule baseline. When ``None``, the pipeline
                 runs in dummy mode with no risk predictions.
             model_version: Optional version string forwarded to
                 ``InferenceRuntime.load_model()`` for provenance tracking.
@@ -168,6 +203,11 @@ class CrowdFlowPipeline:
                 Must be ≥ 1. Defaults to ``_WINDOW_SIZE`` (10).
             calibration_config: Optional configuration for mapping pixel
                 coordinates to metric ground-plane coordinates.
+            regions: Optional list of monitoring regions.
+            use_two_stage_tracker: Whether to use TwoStageByteTracker.
+            use_density_estimator: Whether to enable CSRNet density estimation.
+            density_weights_path: Optional path to CSRNet weights.
+            counting_mode: Counting strategy ('discrete_tracking', 'standalone_density', or 'hybrid').
 
         Raises:
             ModelNotFoundError: If ``model_path`` is provided but the file
@@ -186,13 +226,26 @@ class CrowdFlowPipeline:
         self._timeline: Optional[TimelineBuilder] = None
         self._runtime: Optional[InferenceRuntime] = None
         self._seq_buffer: Optional[SequenceBuffer] = None
+        self._measurement_engine: Optional[MeasurementEngine] = None
+        self._indicator_engine: Optional[IndicatorEngine] = None
 
         self._model_path = model_path
         self._model_version = model_version
         self._window_size = window_size
         self._calibration_config = calibration_config or CalibrationConfig()
+        self._regions = regions
+        self._use_two_stage_tracker = bool(use_two_stage_tracker)
+        self._counting_mode = counting_mode
+        self._use_density_estimator = bool(
+            use_density_estimator or (counting_mode in ("standalone_density", "hybrid"))
+        )
+        self._density_weights_path = Path(density_weights_path) if density_weights_path else None
+        self._density_estimator: Optional[Any] = None
         self._calibrator = MetricCalibrator(self._calibration_config)
         self._prev_metric_positions: Dict[int, Tuple[float, float]] = {}
+        self._feature_extractor = CrowdFeatureExtractor(
+            measurement_area_m2=self._calibrator.calibrated_area_m2 or 100.0
+        )
 
     @staticmethod
     def _create_output_file() -> str:
@@ -263,11 +316,40 @@ class CrowdFlowPipeline:
             logger.info("Initialising heavy pipeline components (Detector, Tracker, Models)...")
             self._detector = Yolov8Detector()
         if self._tracker is None:
-            self._tracker = ByteTracker()
+            if getattr(self, "_use_two_stage_tracker", False):
+                self._tracker = TwoStageByteTracker(
+                    track_high_thresh=0.30,
+                    track_low_thresh=0.10,
+                    new_track_thresh=0.30,
+                    frame_rate=max(1, int(round(input_fps / max(1, sample_rate)))),
+                    occlusion_grace_frames=1,
+                    frame_bounds=(int(metadata["width"]), int(metadata["height"])),
+                )
+            else:
+                self._tracker = ByteTracker()
         if self._annotator is None:
             self._annotator = FrameAnnotator()
         if self._timeline is None:
             self._timeline = TimelineBuilder()
+
+        if getattr(self, "_use_density_estimator", False) and getattr(self, "_density_estimator", None) is None:
+            from crowdflow_dna.density.csrnet import CSRNetDensityEstimator
+            default_weights = Path(__file__).resolve().parent.parent / "models" / "density" / "csrnet_shanghaitech.pth"
+            w_path = getattr(self, "_density_weights_path", None) or default_weights
+            self._density_estimator = CSRNetDensityEstimator(
+                weights_path=w_path,
+                target_resolution=(640, 360),
+            )
+            if not self._density_estimator.is_ready:
+                if getattr(self, "_counting_mode", "discrete_tracking") in ("standalone_density", "hybrid"):
+                    raise ModelInferenceError(
+                        f"Requested counting mode '{self._counting_mode}' requires a ready density model, "
+                        f"but initialization failed: {self._density_estimator.error_reason}"
+                    )
+                logger.warning(
+                    "Density estimator requested but unready: %s. Falling back to discrete tracking.",
+                    self._density_estimator.error_reason,
+                )
             
         if self._model_path is not None and self._runtime is None:
             self._runtime = InferenceRuntime()
@@ -322,17 +404,45 @@ class CrowdFlowPipeline:
         if self._seq_buffer is not None:
             self._seq_buffer.reset()
 
+        # Calculate effective output FPS based on sample rate
+        input_fps = float(metadata.get("fps", 30.0))
+        sample_rate = int(metadata.get("sample_rate", 1))
+        output_fps = input_fps / sample_rate if sample_rate > 0 else input_fps
+        output_fps = max(1.0, output_fps)
+
+        # Initialize or reset unified measurement and indicator engines
+        homography = getattr(self._calibrator, "homography", None) if self._calibration_config.enabled else None
+        calibrated_area_m2 = self._calibrator.calibrated_area_m2 if self._calibration_config.enabled else None
+        calib_prov = getattr(self._calibrator, "calibration_method", "uncalibrated") if self._calibration_config.enabled else "uncalibrated"
+
+        active_regions = getattr(self, "_regions", None) or [
+            PolygonRegion(
+                region_id="global_scene",
+                name="Full Scene ROI",
+                polygon_points=[
+                    (0.0, 0.0),
+                    (float(width), 0.0),
+                    (float(width), float(height)),
+                    (0.0, float(height)),
+                ],
+            )
+        ]
+        self._measurement_engine = MeasurementEngine(
+            fps=output_fps,
+            image_width=width,
+            image_height=height,
+            regions=active_regions,
+            calibrated_homography=homography,
+            calibrated_area_m2=calibrated_area_m2,
+            calibration_provenance=calib_prov,
+        )
+        self._indicator_engine = IndicatorEngine()
+
         # ----------------------------------------------------------------
         # Stage 3.5: Set up FFmpeg Output Encoder
         # ----------------------------------------------------------------
         if not shutil.which("ffmpeg"):
             raise CrowdFlowError("ffmpeg executable not found in PATH for encoding output.")
-
-        # Calculate effective output FPS based on sample rate
-        input_fps = float(metadata["fps"])
-        sample_rate = int(metadata["sample_rate"])
-        output_fps = input_fps / sample_rate if sample_rate > 0 else input_fps
-        output_fps = max(1.0, output_fps)
 
         output_path = self._create_output_file()
 
@@ -370,7 +480,7 @@ class CrowdFlowPipeline:
                 if time.monotonic() > deadline:
                     raise CrowdFlowError("Global deadline exceeded during pipeline processing.")
 
-                annotated, predictions = self._process_frame(
+                annotated, predictions, count_m, reg_m, density_m, indicators, window_agg = self._process_frame(
                     frame_index, frame, graph_builder, width, height
                 )
                 
@@ -383,7 +493,58 @@ class CrowdFlowPipeline:
                         stderr_tail = encoder_stderr_file.read().decode(errors="replace")
                         raise CrowdFlowError(f"Encoder subprocess died unexpectedly. stderr: {stderr_tail}")
 
-                self._timeline.record(frame_index, predictions)
+                if predictions:
+                    status = (
+                        predictions[0].status.value
+                        if hasattr(predictions[0].status, "value")
+                        else str(predictions[0].status)
+                    )
+                    scope = (
+                        predictions[0].scope.value
+                        if hasattr(predictions[0].scope, "value")
+                        else str(predictions[0].scope)
+                    )
+                else:
+                    status = (
+                        PredictionStatus.INSUFFICIENT_DATA.value
+                        if self._runtime is not None
+                        else PredictionStatus.UNAVAILABLE.value
+                    )
+                    scope = PredictionScope.SCENE.value
+
+                ped_count = count_m.raw_detection_count if count_m else None
+                active_trk = count_m.active_track_count if count_m else None
+                unique_ids = count_m.unique_ids_to_date if count_m else None
+                coverage_proxy = getattr(density_m, "global_bbox_coverage", None) if density_m else None
+                density_mode_str = density_m.mode.value if density_m else ("PHYSICAL" if self._calibration_config.enabled else "IMAGE_PROXY")
+
+                reg_list = list(reg_m.values()) if reg_m else []
+                ind_list = list(indicators) if indicators else []
+
+                density_val = density_m.physical_density_m2 if (density_m and density_m.physical_density_m2 is not None) else (predictions[0].estimated_density if predictions else None)
+                mean_speed_val = predictions[0].mean_speed if predictions else None
+
+                self._timeline.record(
+                    frame_index,
+                    predictions,
+                    status=status,
+                    scope=scope,
+                    density_ped_m2=density_val,
+                    mean_speed_mps=mean_speed_val,
+                    pedestrian_count=ped_count,
+                    active_tracks=active_trk,
+                    unique_identities=unique_ids,
+                    bbox_coverage_proxy=coverage_proxy,
+                    flow_order_param=window_agg.mean_flow_order_param if window_agg else None,
+                    stagnant_ratio=window_agg.mean_stagnant_ratio if window_agg else None,
+                    counterflow_ratio=window_agg.mean_counterflow_ratio if window_agg else None,
+                    density_mode=density_mode_str,
+                    region_measurements=reg_list,
+                    indicators=ind_list,
+                    density_assisted_count=getattr(count_m, "density_assisted_count", None),
+                    density_map_count=getattr(count_m, "density_map_count", None),
+                    estimation_method=getattr(count_m, "estimation_method", "DISCRETE_TRACK"),
+                )
                 frames_processed += 1
 
                 # Clean up memory explicitly before next iteration
@@ -461,10 +622,37 @@ class CrowdFlowPipeline:
         except Exception as exc:
             logger.warning("Failed to register output file %s: %s", output_path_str, exc)
 
+        # Build model_info and calibration status
+        model_info = None
+        if self._runtime is not None:
+            backend_name = self._runtime.backend_name
+            if backend_name == "FruinRuleBaseline":
+                tier = 1
+            elif backend_name in ("RandomForest", "HistGradientBoosting", "ConventionalML"):
+                tier = 2
+            else:
+                tier = 3
+            model_info = ModelInfo(
+                name=backend_name,
+                version=self._model_version or getattr(self._runtime, "model_version", "1.0.0") or "1.0.0",
+                tier=tier,
+                backend=backend_name,
+                is_calibrated=bool(self._calibration_config.enabled),
+            )
+
+        calibration_status = CalibrationStatus(
+            is_calibrated=bool(self._calibration_config.enabled),
+            calibrated_area_m2=self._calibrator.calibrated_area_m2 if self._calibration_config.enabled else None,
+            reprojection_error_m=self._calibrator.reprojection_error_m if self._calibration_config.enabled else None,
+            calibration_method=getattr(self._calibrator, "calibration_method", "uncalibrated") if self._calibration_config.enabled else "uncalibrated",
+        )
+
         result = PipelineResult(
             output_video_path=output_path_str,
             timeline=self._timeline.get_timeline(),
             metadata=metadata,
+            model_info=model_info,
+            calibration=calibration_status,
         )
         logger.info("[Thread %s] Exiting CrowdFlowPipeline.run() successfully", thread_id)
         return result
@@ -477,7 +665,7 @@ class CrowdFlowPipeline:
         width: int,
         height: int,
     ) -> tuple:
-        """Process a single frame through detection, tracking, graph, and rendering.
+        """Process a single frame through detection, tracking, measurement, indicators, graph, and rendering.
 
         Args:
             frame_index: Zero-based index of this frame in the sampled sequence.
@@ -487,17 +675,67 @@ class CrowdFlowPipeline:
             height: Frame height in pixels (used for centroid normalisation).
 
         Returns:
-            Tuple of ``(annotated_frame, predictions)`` where
-            ``annotated_frame`` is a BGR ``np.ndarray`` and ``predictions``
-            is a ``List[RiskPrediction]`` (may be empty).
+            Tuple of (annotated_frame, predictions, count_m, reg_m, density_m, indicators, window_agg).
         """
         # Stage 4a — Detection
         detections = self._detector.detect(frame)
+        if detections is None:
+            logger.warning("Frame %d: Detector returned None (detector failure)", frame_index)
+            err_preds = [
+                RiskPrediction(
+                    region_id=0,
+                    label="Safe",
+                    confidence=0.0,
+                    status=PredictionStatus.DETECTOR_ERROR,
+                    scope=PredictionScope.SCENE,
+                    estimated_density=None,
+                    mean_speed=None,
+                )
+            ]
+            return frame.copy(), err_preds, None, {}, None, [], None
 
         # Stage 4b — Tracking
         tracks: List[TrackItem] = self._tracker.update(detections)
 
-        # Stage 4c — Graph construction + buffering + inference
+        # Stage 4b.5 — Optional density estimation
+        density_map_count: Optional[float] = None
+        if (
+            getattr(self, "_use_density_estimator", False)
+            and getattr(self, "_density_estimator", None) is not None
+            and getattr(self._density_estimator, "is_ready", False)
+        ):
+            density_res = self._density_estimator.estimate(frame)
+            if density_res.status == "READY":
+                density_map_count = density_res.estimated_count
+
+        # Stage 4c — Measurements (Milestone M3.4) & Indicators (Milestone M3.5)
+        count_m = None
+        reg_m = {}
+        density_m = None
+        crossing_events = []
+        window_agg = None
+        indicators = []
+
+        if self._measurement_engine is not None:
+            t_s = float(frame_index / self._measurement_engine.fps)
+            count_m, reg_m, density_m, crossing_events, window_agg = self._measurement_engine.process_frame(
+                frame_index=frame_index,
+                detections=detections,
+                tracks=tracks,
+                timestamp_s=t_s,
+                density_map_count=density_map_count,
+                counting_mode=getattr(self, "_counting_mode", "discrete_tracking"),
+            )
+
+        if self._indicator_engine is not None:
+            indicators = self._indicator_engine.evaluate_frame(
+                frame_count=count_m,
+                region_measurements=reg_m,
+                density_measurement=density_m,
+                window_aggregate=window_agg,
+            )
+
+        # Stage 4d — Graph construction + buffering + inference
         predictions: List[RiskPrediction] = []
 
         if self._runtime is not None and self._seq_buffer is not None:
@@ -505,17 +743,18 @@ class CrowdFlowPipeline:
                 frame_index, tracks, graph_builder, width, height
             )
 
-        # Stage 4d — Annotation
+        # Stage 4e — Annotation
         annotated = self._annotator.annotate(frame, tracks, predictions)
 
         logger.debug(
-            "Frame %d: %d detection(s), %d track(s), %d prediction(s)",
+            "Frame %d: %d detection(s), %d track(s), %d prediction(s), %d indicator(s)",
             frame_index,
             len(detections),
             len(tracks),
             len(predictions),
+            len(indicators),
         )
-        return annotated, predictions
+        return annotated, predictions, count_m, reg_m, density_m, indicators, window_agg
 
     def _run_inference(
         self,
@@ -586,7 +825,7 @@ class CrowdFlowPipeline:
         # Assemble flat-tensor batch from the window
         tensor_batch = self._seq_buffer.assemble()
 
-        # Invoke InferenceRuntime
+        # Invoke InferenceRuntime with calibration context
         try:
             result = self._runtime.predict(
                 tensor_batch.x,
@@ -594,50 +833,99 @@ class CrowdFlowPipeline:
                 tensor_batch.edge_attr,
                 tensor_batch.batch,
                 tensor_batch.seq_lengths,
+                is_metric_calibrated=self._calibration_config.enabled,
             )
         except InferenceExecutionError as exc:
             raise ModelInferenceError(
                 f"InferenceRuntime failed on frame {frame_index}: {exc}"
             ) from exc
 
-        # Translate InferenceResult → RiskPrediction (contract §7)
-        return self._result_to_predictions(result, tracks)
+        # Extract macro features for physical metric tracking (density, speed)
+        est_density = None
+        mean_spd = None
+        try:
+            macro_features = self._seq_buffer.extract_macro_features(
+                extractor=self._feature_extractor,
+                is_metric_calibrated=self._calibration_config.enabled,
+            )
+            if self._calibration_config.enabled:
+                est_density = float(macro_features.estimated_density_m2)
+                mean_spd = float(macro_features.mean_speed)
+        except Exception as exc:
+            logger.debug("Could not extract macro features on frame %d: %s", frame_index, exc)
+
+        if not tracks:
+            status = PredictionStatus.EMPTY_SCENE
+        elif not self._calibration_config.enabled:
+            status = PredictionStatus.CALIBRATION_REQUIRED
+        else:
+            status = getattr(result, "status", PredictionStatus.AVAILABLE)
+
+        # Translate InferenceResult -> RiskPrediction (contract §7)
+        return self._result_to_predictions(
+            result,
+            tracks,
+            estimated_density=est_density,
+            mean_speed=mean_spd,
+            status=status,
+        )
 
     @staticmethod
     def _result_to_predictions(
         result: InferenceResult,
         tracks: List[TrackItem],
+        estimated_density: float | None = None,
+        mean_speed: float | None = None,
+        status: PredictionStatus = PredictionStatus.AVAILABLE,
     ) -> List[RiskPrediction]:
         """Translate an ``InferenceResult`` into scene-level ``RiskPrediction`` objects.
 
-        The current model produces a single scene-level classification. Each
-        active track receives the same risk label (``region_id = track_id``).
+        The model produces a single macroscopic scene-level classification.
+        A prediction with scope=SCENE is emitted as a single macroscopic
+        scene prediction rather than broadcasting duplicate entries per track.
 
         Args:
             result: An ``InferenceResult`` returned by ``InferenceRuntime``.
             tracks: Active tracks for this frame.
+            estimated_density: Continuous physical density (ped/m^2) or None.
+            mean_speed: Continuous mean flow speed (m/s) or None.
+            status: PredictionStatus indicator.
 
         Returns:
-            One ``RiskPrediction`` per active track. Empty list if no tracks.
+            List with a single scene-level RiskPrediction.
         """
-        if not tracks:
-            return []
-
         if not (0 <= result.predicted_class < len(_CLASS_NAMES)):
             raise ModelInferenceError(
                 f"Model returned invalid predicted_class index: {result.predicted_class}"
             )
+
+        # If there are no tracks in an observed frame, report Safe with confidence 1.0 and 0.0 density
+        if not tracks:
+            return [
+                RiskPrediction(
+                    region_id=0,
+                    label="Safe",
+                    confidence=1.0,
+                    status=status,
+                    scope=PredictionScope.SCENE,
+                    estimated_density=0.0 if estimated_density is not None else None,
+                    mean_speed=0.0 if mean_speed is not None else None,
+                )
+            ]
 
         label = _CLASS_NAMES[result.predicted_class]
         confidence = result.confidence
 
         return [
             RiskPrediction(
-                region_id=t.track_id,
+                region_id=0,
                 label=label,
                 confidence=confidence,
+                status=status,
+                scope=PredictionScope.SCENE,
+                estimated_density=estimated_density,
+                mean_speed=mean_speed,
             )
-            for t in tracks
         ]
 
     def _extract_arrays(

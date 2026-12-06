@@ -13,10 +13,17 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
+import numpy as np
 import torch
 from torch import Tensor
+
+if TYPE_CHECKING:
+    from crowdflow_dna.features.feature_extractor import (
+        CrowdFeatureExtractor,
+        MacroCrowdFeatures,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +198,42 @@ class SequenceBuffer:
             edge_attr=edge_attr,
             batch=batch,
             seq_lengths=seq_lengths,
+        )
+
+    def extract_macro_features(
+        self,
+        extractor: "CrowdFeatureExtractor | None" = None,
+        is_metric_calibrated: bool = True,
+    ) -> "MacroCrowdFeatures":
+        """Extract macroscopic summary features from buffered window.
+
+        Args:
+            extractor: Optional CrowdFeatureExtractor instance.
+            is_metric_calibrated: Whether coordinates are physical meters.
+
+        Returns:
+            MacroCrowdFeatures object computed over the window.
+        """
+        from crowdflow_dna.features.feature_extractor import CrowdFeatureExtractor
+
+        if extractor is None:
+            extractor = CrowdFeatureExtractor()
+
+        positions_list: list[np.ndarray] = []
+        velocities_list: list[np.ndarray] = []
+
+        for data in self._buffer:
+            n = int(data.num_nodes) if getattr(data, "num_nodes", None) is not None else 0
+            if n > 0 and hasattr(data, "x") and data.x.shape[0] >= n:
+                x_np = data.x.detach().cpu().numpy()
+                positions_list.append(x_np[:n, 0:2])
+                velocities_list.append(x_np[:n, 2:4])
+            else:
+                positions_list.append(np.zeros((0, 2), dtype=np.float32))
+                velocities_list.append(np.zeros((0, 2), dtype=np.float32))
+
+        return extractor.extract_from_window(
+            positions_list, velocities_list, is_metric_calibrated=is_metric_calibrated
         )
 
     def reset(self) -> None:

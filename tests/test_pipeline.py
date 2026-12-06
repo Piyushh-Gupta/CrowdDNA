@@ -357,9 +357,11 @@ def test_model_fn_not_called_when_no_tracks() -> None:
         pipeline = CrowdFlowPipeline(model_path="/fake/model.pt")
         pipeline.run("fake.mp4")
 
-    # No tracks → _result_to_predictions returns [] so annotator gets empty preds
+    # No tracks → _result_to_predictions emits Safe scene-level prediction
     passed_preds = mock_ann.return_value.annotate.call_args[0][2]
-    assert passed_preds == []
+    assert len(passed_preds) == 1
+    assert passed_preds[0].label == "Safe"
+    assert passed_preds[0].confidence == 1.0
 
 
 def test_model_predictions_passed_to_annotator() -> None:

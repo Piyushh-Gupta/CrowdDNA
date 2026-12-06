@@ -151,6 +151,12 @@
   box-shadow: 0 0 8px var(--risk-critical-glow);
 }
 
+.badge-risk-neutral {
+  background: rgba(148, 163, 184, 0.15);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+}
+
 /* Metrics & Key-Value Lists */
 .metrics-row {
   display: grid;
@@ -293,6 +299,10 @@
 
 .timeline-segment-critical {
   background-color: var(--risk-critical);
+}
+
+.timeline-segment-neutral {
+  background-color: #475569;
 }
 
 .timeline-segment.active-segment {

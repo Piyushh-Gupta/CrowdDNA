@@ -6,6 +6,6 @@ consuming BoundingBox detections from the Detection module and
 producing TrackItem objects for the Pipeline orchestrator.
 """
 
-from crowdflow_dna.tracking.tracker import ByteTracker
+from crowdflow_dna.tracking.tracker import ByteTracker, TwoStageByteTracker
 
-__all__ = ["ByteTracker"]
+__all__ = ["ByteTracker", "TwoStageByteTracker"]

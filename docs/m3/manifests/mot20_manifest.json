@@ -1,0 +1,20 @@
+{
+  "dataset_name": "mot20",
+  "official_source_url": "https://motchallenge.net/data/MOT20/",
+  "license_type": "CC BY-NC-SA 3.0",
+  "archive_sha256": null,
+  "archive_status": "UNAVAILABLE_EXTRACTED_FRAMES_ONLY",
+  "provenance_notes": "The original MOT20.zip archive was extracted and not retained in the repository working tree. Raw archive SHA-256 is marked unavailable (withdrawing previous empty-string hash placeholder); sequence structure, gt.txt annotations, and extracted frame counts (13,414 frames across MOT20-01 through MOT20-08) were verified directly against official MOTChallenge metadata.",
+  "total_sequences": 8,
+  "total_frames": 13414,
+  "fps": 25.0,
+  "resolution": [
+    1920,
+    1080
+  ],
+  "is_calibrated": false,
+  "annotation_types": [
+    "bbox",
+    "track_id"
+  ]
+}

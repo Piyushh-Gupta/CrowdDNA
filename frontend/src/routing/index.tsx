@@ -22,20 +22,32 @@ export const AppRouter = () => (
       <Suspense fallback={<div aria-busy="true">Loading...</div>}>
         <div className="app-layout">
           <nav className="sidebar" aria-label="Main Navigation">
-            <h2>CrowdDNA</h2>
+            <div className="sidebar-brand">
+              <span className="sidebar-logo">🧬</span>
+              <h2>CrowdDNA <span className="sidebar-badge">v1.0</span></h2>
+            </div>
             <ul>
-              <li><Link to="/">Dashboard</Link></li>
-              <li><Link to="/workflows">Workflows</Link></li>
-              <li><Link to="/inference">Inference</Link></li>
-              {featureFlags.enableExplainability && <li><Link to="/explainability">Explainability</Link></li>}
+              <li><Link to="/">📊 Overview</Link></li>
+              <li><Link to="/inference">🎥 Video Analysis</Link></li>
+              <li><Link to="/history">📜 Job History</Link></li>
+              <li><Link to="/models">🧠 Model Center</Link></li>
+              <li><Link to="/live">📡 Live Monitor</Link></li>
+              <li><Link to="/settings">⚙️ Settings</Link></li>
+              <li><Link to="/workflows">⚡ Workflows</Link></li>
+              {featureFlags.enableExplainability && <li><Link to="/explainability">🔍 Explainability</Link></li>}
             </ul>
           </nav>
           <main className="content">
             <Routes>
               <Route path="/login" element={<Login />} />
               <Route path="/" element={<Lazy.Dashboard />} />
-              <Route path="/workflows" element={<ProtectedRoute><Lazy.Workflows /></ProtectedRoute>} />
+              <Route path="/dashboard" element={<Lazy.Dashboard />} />
               <Route path="/inference" element={<Lazy.Inference />} />
+              <Route path="/history" element={<Lazy.History />} />
+              <Route path="/models" element={<Lazy.Models />} />
+              <Route path="/live" element={<Lazy.Live />} />
+              <Route path="/settings" element={<Lazy.Settings />} />
+              <Route path="/workflows" element={<ProtectedRoute><Lazy.Workflows /></ProtectedRoute>} />
               {featureFlags.enableExplainability && <Route path="/explainability" element={<ProtectedRoute><Lazy.Explainability /></ProtectedRoute>} />}
               <Route path="*" element={<NotFound />} />
             </Routes>

@@ -363,7 +363,9 @@ def test_inference_service_successful_run(clean_job_manager: JobManager):
 
 
 def test_inference_service_calibration_flags(clean_job_manager: JobManager):
-    """Test InferenceService forwards calibration enabled/disabled correctly."""
+    """Test InferenceService enforces fail-closed Mode A without verified GCPs."""
+    from crowdflow_dna.calibration import CalibrationConfig
+
     captured_configs = []
 
     def mock_pipeline_factory(**kwargs):
@@ -377,34 +379,45 @@ def test_inference_service_calibration_flags(clean_job_manager: JobManager):
         pipeline_factory=mock_pipeline_factory,
     )
 
-    # Run with enable_calibration = True
-    job_true = clean_job_manager.submit_job(
-        video_path="v_calib.mp4",
+    # 1. enable_calibration = True WITHOUT physical GCPs must fail closed (Mode A)
+    job_true_no_gcp = clean_job_manager.submit_job(
+        video_path="v_calib_no_gcp.mp4",
         enable_calibration=True,
         task_fn=service.run_inference,
     )
     for _ in range(20):
-        if clean_job_manager.get_job(job_true.job_id).status == JobStatusEnum.COMPLETED:
+        if clean_job_manager.get_job(job_true_no_gcp.job_id).status == JobStatusEnum.COMPLETED:
             break
         time.sleep(0.05)
 
-    assert captured_configs[0].enabled is True
+    assert captured_configs[0].enabled is False
 
-    # Run with enable_calibration = False
+    # 2. enable_calibration = False must stay disabled
     job_false = clean_job_manager.submit_job(
         video_path="v_no_calib.mp4",
         enable_calibration=False,
         task_fn=service.run_inference,
     )
     for _ in range(20):
-        if (
-            clean_job_manager.get_job(job_false.job_id).status
-            == JobStatusEnum.COMPLETED
-        ):
+        if clean_job_manager.get_job(job_false.job_id).status == JobStatusEnum.COMPLETED:
             break
         time.sleep(0.05)
 
     assert captured_configs[1].enabled is False
+
+    # 3. enable_calibration = True WITH verified GCP CalibrationConfig activates Mode B
+    verified_cfg = CalibrationConfig(
+        enabled=True,
+        image_points=[(100.0, 200.0), (500.0, 200.0), (550.0, 400.0), (50.0, 400.0)],
+        world_points_m=[(0.0, 0.0), (5.0, 0.0), (5.0, 10.0), (0.0, 10.0)],
+    )
+    service.run_inference(
+        job_id=job_false.job_id,
+        video_path="v_verified_gcp.mp4",
+        enable_calibration=True,
+        calibration_config=verified_cfg,
+    )
+    assert captured_configs[2].enabled is True
 
 
 def test_inference_service_pipeline_failure(clean_job_manager: JobManager):
@@ -792,3 +805,154 @@ def test_submit_inference_upload_size_limit_rejection(
         files={"file": ("below.mp4", below_data, "video/mp4")},
     )
     assert r_below.status_code == 202
+
+
+def test_submit_inference_with_density_estimation_flag(
+    client: TestClient,
+    clean_job_manager: JobManager,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Test that POST /inference properly accepts enable_density_estimation form flag."""
+    submitted_kwargs = {}
+
+    def mock_submit_job(video_path, enable_calibration=False, enable_density_estimation=False, **kwargs):
+        submitted_kwargs["enable_calibration"] = enable_calibration
+        submitted_kwargs["enable_density_estimation"] = enable_density_estimation
+        return JobResponse(
+            job_id="dummy-density-job",
+            status=JobStatusEnum.QUEUED,
+            created_at=datetime.now(timezone.utc),
+        )
+
+    monkeypatch.setattr(clean_job_manager, "submit_job", mock_submit_job)
+
+    data = io.BytesIO(b"fake mp4 video bytes")
+    r = client.post(
+        "/inference",
+        files={"file": ("video.mp4", data, "video/mp4")},
+        data={"enable_density_estimation": "true"},
+    )
+    assert r.status_code == 202
+    assert submitted_kwargs.get("enable_density_estimation") is True
+
+
+def test_list_jobs_endpoint(client: TestClient, clean_job_manager: JobManager):
+    """Test GET /jobs lists jobs sorted by creation time."""
+    resp1 = clean_job_manager.submit_job(video_path="v1.mp4", task_fn=lambda **kw: None)
+    time.sleep(0.01)
+    resp2 = clean_job_manager.submit_job(video_path="v2.mp4", task_fn=lambda **kw: None)
+
+    r = client.get("/jobs")
+    assert r.status_code == 200
+    jobs = r.json()
+    assert len(jobs) >= 2
+    job_ids = [j["job_id"] for j in jobs]
+    assert resp2.job_id in job_ids
+    assert resp1.job_id in job_ids
+    # resp2 was created after resp1 so it should be listed earlier
+    assert job_ids.index(resp2.job_id) < job_ids.index(resp1.job_id)
+
+
+def test_export_job_csv_and_json(client: TestClient, clean_job_manager: JobManager):
+    """Test CSV and JSON exports for completed jobs."""
+    def dummy_task(**kw):
+        return InferenceResultDTO(
+            output_video_path="",
+            timeline=[
+                TimelineEntryDTO(
+                    frame_index=0,
+                    predictions=[RiskPredictionDTO(region_id=1, label="Safe", confidence=0.9)],
+                    pedestrian_count=5,
+                    density_ped_m2=0.05,
+                    mean_speed_mps=1.2,
+                )
+            ],
+            metadata=VideoMetadataDTO(fps=25.0, width=640, height=480, frame_count=1, duration_seconds=0.04),
+        )
+
+    job_resp = clean_job_manager.submit_job(video_path="test.mp4", task_fn=dummy_task)
+    time.sleep(0.1)
+
+    # 1. Test CSV export
+    r_csv = client.get(f"/jobs/{job_resp.job_id}/export/csv")
+    assert r_csv.status_code == 200
+    assert "text/csv" in r_csv.headers["content-type"]
+    assert "frame_index,timestamp_s,pedestrian_count" in r_csv.text
+    assert "Safe" in r_csv.text
+
+    # 2. Test JSON export
+    r_json = client.get(f"/jobs/{job_resp.job_id}/export/json")
+    assert r_json.status_code == 200
+    assert "application/json" in r_json.headers["content-type"]
+    data = r_json.json()
+    assert "timeline" in data
+    assert len(data["timeline"]) == 1
+
+
+def test_purge_job_endpoint(client: TestClient, clean_job_manager: JobManager):
+    """Test DELETE /jobs/{job_id}/purge permanently deletes job."""
+    job_resp = clean_job_manager.submit_job(video_path="test.mp4", task_fn=lambda **kw: None)
+    time.sleep(0.1)
+
+    r_purge = client.delete(f"/jobs/{job_resp.job_id}/purge")
+    assert r_purge.status_code == 200
+    assert r_purge.json()["purged"] is True
+
+    # Subsequent GET returns 404
+    r_get = client.get(f"/jobs/{job_resp.job_id}")
+    assert r_get.status_code == 404
+
+
+def test_job_manager_disk_persistence_and_recovery(tmp_path: Path):
+    """Test that JobManager persists jobs to disk and recovers them on reload."""
+    storage = tmp_path / "persisted_jobs"
+
+    # Create manager with disk backing
+    mgr1 = JobManager(max_workers=1, storage_dir=storage)
+    def dummy_task(**kw):
+        return InferenceResultDTO(output_video_path="")
+
+    resp = mgr1.submit_job(video_path="video.mp4", task_fn=dummy_task)
+    time.sleep(0.1)
+
+    job1 = mgr1.get_job(resp.job_id)
+    assert job1.status == JobStatusEnum.COMPLETED
+    mgr1.shutdown(wait=True)
+
+    # Initialize a new manager pointing to the same storage
+    mgr2 = JobManager(max_workers=1, storage_dir=storage)
+    restored = mgr2.get_job(resp.job_id)
+    assert restored is not None
+    assert restored.job_id == resp.job_id
+    assert restored.status == JobStatusEnum.COMPLETED
+    assert restored.result is not None
+    mgr2.shutdown(wait=False)
+
+
+def test_submit_inference_counting_mode(
+    client: TestClient,
+    clean_job_manager: JobManager,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Test POST /inference accepts counting_mode and wires to submit_job."""
+    captured = {}
+    def mock_submit(video_path, enable_calibration=False, enable_density_estimation=False, counting_mode="discrete_tracking", **kwargs):
+        captured["counting_mode"] = counting_mode
+        captured["enable_density_estimation"] = enable_density_estimation
+        return JobResponse(
+            job_id="dummy-mode-job",
+            status=JobStatusEnum.QUEUED,
+            created_at=datetime.now(timezone.utc),
+        )
+
+    monkeypatch.setattr(clean_job_manager, "submit_job", mock_submit)
+
+    data = io.BytesIO(b"dummy mp4")
+    r = client.post(
+        "/inference",
+        files={"file": ("video.mp4", data, "video/mp4")},
+        data={"counting_mode": "standalone_density"},
+    )
+    assert r.status_code == 202
+    assert captured.get("counting_mode") == "standalone_density"
+    assert captured.get("enable_density_estimation") is True

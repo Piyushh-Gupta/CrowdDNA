@@ -71,6 +71,7 @@ export default function InferencePage(): React.ReactElement {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [enableCalibration, setEnableCalibration] = useState<boolean>(false);
+  const [countingMode, setCountingMode] = useState<'discrete_tracking' | 'standalone_density' | 'hybrid'>('discrete_tracking');
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
   // Job Submission & Execution State
@@ -167,7 +168,16 @@ export default function InferencePage(): React.ReactElement {
     abortControllerRef.current = controller;
 
     try {
-      const response = await apiClient.submitInference(selectedFile, enableCalibration);
+      const response =
+        countingMode === 'discrete_tracking'
+          ? await apiClient.submitInference(selectedFile, enableCalibration)
+          : await apiClient.submitInference(
+              selectedFile,
+              enableCalibration,
+              controller.signal,
+              true,
+              countingMode
+            );
       setCurrentJob(response);
 
       // Start live polling using apiClient.pollJob
@@ -329,16 +339,40 @@ export default function InferencePage(): React.ReactElement {
             <div style={{ marginTop: '4px', fontSize: '12px' }}>
               Generated risk telemetry timeline with {currentJob.result?.timeline?.length ?? 0} frames analyzed.
             </div>
-            <div className="alert-actions">
+            <div className="alert-actions" style={{ flexWrap: 'wrap', gap: '8px' }}>
               <button
                 type="button"
                 className="banner-action-btn"
-                onClick={() => navigate('/')}
+                onClick={() => navigate('/?job_id=' + currentJob.job_id)}
                 aria-label="View Results in Dashboard"
                 data-testid="view-in-dashboard-button"
               >
                 View Results in Dashboard
               </button>
+              <a
+                href={apiClient.getVideoUrl(currentJob.job_id)}
+                download={`annotated_${currentJob.job_id}.mp4`}
+                className="banner-secondary-btn"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                ⬇ Download Video
+              </a>
+              <a
+                href={apiClient.getExportCsvUrl(currentJob.job_id)}
+                download={`crowddna_${currentJob.job_id}.csv`}
+                className="banner-secondary-btn"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                📊 Export CSV
+              </a>
+              <a
+                href={apiClient.getExportJsonUrl(currentJob.job_id)}
+                download={`crowddna_${currentJob.job_id}.json`}
+                className="banner-secondary-btn"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                📋 Export JSON
+              </a>
               <button
                 type="button"
                 className="banner-secondary-btn"
@@ -475,6 +509,38 @@ export default function InferencePage(): React.ReactElement {
               <span className="slider"></span>
             </div>
           </label>
+        </div>
+
+        {/* Counting Strategy Selector */}
+        <div className="calibration-container" style={{ marginTop: 'var(--space-3)' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <label htmlFor="counting-mode-select" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
+              Crowd Perception & Counting Strategy
+            </label>
+            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Select perception model regime based on expected scene density and occlusion levels.
+            </span>
+            <select
+              id="counting-mode-select"
+              value={countingMode}
+              onChange={(e) => setCountingMode(e.target.value as 'discrete_tracking' | 'standalone_density' | 'hybrid')}
+              data-testid="counting-mode-select"
+              style={{
+                padding: '8px 12px',
+                borderRadius: 'var(--radius-sm)',
+                backgroundColor: 'var(--bg-glass-subtle)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border-glass)',
+                fontSize: '13px',
+                outline: 'none',
+                maxWidth: '460px',
+              }}
+            >
+              <option value="discrete_tracking">Discrete Tracking (YOLOv8 + ByteTrack) — Sparse / Open Scenes</option>
+              <option value="hybrid">Density-Assisted Hybrid (Gated Reconciled Blend) — Dense / Occluded</option>
+              <option value="standalone_density">Standalone Density (CSRNet Continuous VGG) — High Density Surveillance</option>
+            </select>
+          </div>
         </div>
 
         {/* Action Row */}

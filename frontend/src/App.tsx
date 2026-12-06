@@ -12,6 +12,7 @@ import './theme/typography.css';
 import './theme/spacing.css';
 import './theme/animations.css';
 import './theme/glass.css';
+import './index.css';
 
 function App() {
   return (

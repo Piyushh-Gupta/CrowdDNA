@@ -1,58 +1,20 @@
 /* CrowdDNA Design System Tokens */
-:root {
-  /* Color Palette - Light */
-  --cdna-primary: #6366f1;
-  --cdna-primary-hover: #4f46e5;
-  --cdna-primary-subtle: rgba(99, 102, 241, 0.1);
-
-  --cdna-surface-primary: #ffffff;
-  --cdna-surface-secondary: #f8fafc;
-  --cdna-surface-tertiary: #f1f5f9;
-  --cdna-surface-hover: #e2e8f0;
-
-  --cdna-text-main: #0f172a;
-  --cdna-text-muted: #64748b;
-  --cdna-text-subtle: #94a3b8;
-  --cdna-border-main: #e2e8f0;
-  --cdna-border-subtle: #f1f5f9;
-
-  /* Status Tokens */
-  --status-queued-text: #1d4ed8;
-  --status-queued-bg: #eff6ff;
-  --status-queued-border: #bfdbfe;
-
-  --status-running-text: #b45309;
-  --status-running-bg: #fffbeb;
-  --status-running-border: #fde68a;
-
-  --status-completed-text: #15803d;
-  --status-completed-bg: #f0fdf4;
-  --status-completed-border: #bbf7d0;
-
-  --status-failed-text: #b91c1c;
-  --status-failed-bg: #fef2f2;
-  --status-failed-border: #fecaca;
-
-  --status-cancelled-text: #475569;
-  --status-cancelled-bg: #f8fafc;
-  --status-cancelled-border: #cbd5e1;
-}
-
+:root,
 [data-theme='dark'] {
   --cdna-primary: #818cf8;
   --cdna-primary-hover: #6366f1;
   --cdna-primary-subtle: rgba(129, 140, 248, 0.15);
 
-  --cdna-surface-primary: #181924;
-  --cdna-surface-secondary: #12131a;
-  --cdna-surface-tertiary: #232534;
-  --cdna-surface-hover: #2b2e42;
+  --cdna-surface-primary: #111827;
+  --cdna-surface-secondary: #1a2234;
+  --cdna-surface-tertiary: #1e293b;
+  --cdna-surface-hover: #293548;
 
   --cdna-text-main: #f8fafc;
   --cdna-text-muted: #94a3b8;
   --cdna-text-subtle: #64748b;
-  --cdna-border-main: #2b2e42;
-  --cdna-border-subtle: #202230;
+  --cdna-border-main: rgba(255, 255, 255, 0.1);
+  --cdna-border-subtle: rgba(255, 255, 255, 0.06);
 
   /* Status Tokens - Dark */
   --status-queued-text: #93c5fd;

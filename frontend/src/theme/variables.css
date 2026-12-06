@@ -1,16 +1,72 @@
-/* CrowdDNA CSS Variables */
+/* CrowdDNA Universal Design & Analytics Tokens */
 :root {
+  /* Radius */
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 16px;
   --radius-full: 9999px;
 
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
-  --shadow-glow: 0 0 15px rgba(99, 102, 241, 0.35);
+  /* Shadows */
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5), 0 4px 6px -4px rgba(0, 0, 0, 0.4);
+  --shadow-glow: 0 0 20px rgba(99, 102, 241, 0.35);
 
+  /* Transitions */
   --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
   --transition-normal: 250ms cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* Core Dark Analytics Colors */
+  --bg-primary: #0b0f19;
+  --bg-surface: #111827;
+  --bg-surface-2: #1e293b;
+  --bg-surface-hover: #293548;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  /* Brand / Primary */
+  --primary: #6366f1;
+  --primary-glow: rgba(99, 102, 241, 0.35);
+
+  /* Risk Severity Tokens */
+  --risk-safe: #10b981;
+  --risk-safe-bg: rgba(16, 185, 129, 0.15);
+  --risk-safe-border: rgba(16, 185, 129, 0.4);
+
+  --risk-congesting: #f59e0b;
+  --risk-congesting-bg: rgba(245, 158, 11, 0.15);
+  --risk-congesting-border: rgba(245, 158, 11, 0.4);
+
+  --risk-critical: #ef4444;
+  --risk-critical-bg: rgba(239, 68, 68, 0.15);
+  --risk-critical-border: rgba(239, 68, 68, 0.4);
+  --risk-critical-glow: 0 0 15px rgba(239, 68, 68, 0.4);
+
+  /* Job Status Tokens */
+  --status-queued: #3b82f6;
+  --status-queued-bg: rgba(59, 130, 246, 0.15);
+
+  --status-running: #f59e0b;
+  --status-running-bg: rgba(245, 158, 11, 0.15);
+
+  --status-completed: #10b981;
+  --status-completed-bg: rgba(16, 185, 129, 0.15);
+
+  --status-failed: #ef4444;
+  --status-failed-bg: rgba(239, 68, 68, 0.15);
+
+  --status-cancelled: #94a3b8;
+  --status-cancelled-bg: rgba(148, 163, 184, 0.15);
+
+  /* Spacing */
+  --space-10: 2.5rem;
+
+  /* Typography */
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
