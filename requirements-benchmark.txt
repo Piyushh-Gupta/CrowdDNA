@@ -1,0 +1,11 @@
+# Optional Benchmarking, TrackEval & Advanced Tracker Dependencies
+# Recommended inside an isolated Python/GPU virtual environment:
+#   pip install -r requirements-benchmark.txt
+#
+# Note: trackeval==1.3.0 declares numpy>=2.3.2 on PyPI; if installing inside an
+# older PyTorch 2.2 + numpy==1.26.4 environment, use `pip install --no-deps trackeval==1.3.0`
+# or use the isolated benchmark virtualenv (core CrowdDNA & internal PerceptionEvaluator
+# do not require trackeval at runtime).
+trackeval==1.3.0
+lapx==0.13.1
+scipy>=1.10.0
