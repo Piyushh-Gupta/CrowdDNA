@@ -428,6 +428,56 @@ def get_job_video_annotated(
 
 
 @router.get(
+    "/jobs/{job_id}/video/source",
+    status_code=status.HTTP_200_OK,
+    summary="Stream unannotated source video for interactive canvas playback",
+    description="Returns the retained original uploaded/sample video without permanently burned annotations.",
+)
+def get_job_video_source(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> FileResponse:
+    """Stream the retained unannotated source video file for interactive overlay playback."""
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{job_id}' not found.",
+        )
+
+    if job.status != JobStatusEnum.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Job '{job_id}' is in status '{job.status.value}'. "
+                f"Source video is only available for completed jobs."
+            ),
+        )
+
+    if not job.result or not job.result.source_video_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unannotated source video for job '{job_id}' is unavailable (historical or purged job).",
+        )
+
+    src_path = Path(job.result.source_video_path)
+    if not src_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unannotated source video file for job '{job_id}' was not found on server storage.",
+        )
+
+    suffix = src_path.suffix.lower()
+    media_type = "video/x-msvideo" if suffix == ".avi" else "video/mp4"
+    return FileResponse(
+        path=str(src_path),
+        media_type=media_type,
+        filename=f"source_{job_id}{suffix or '.mp4'}",
+        headers={"Accept-Ranges": "bytes"},
+    )
+
+
+@router.get(
     "/jobs/{job_id}/export/csv",
     status_code=status.HTTP_200_OK,
     summary="Export frame-by-frame inference metrics to CSV",

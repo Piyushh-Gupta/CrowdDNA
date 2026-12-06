@@ -1,7 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
-import type { CountingModeType, JobResponse, SampleVideoInfo } from '../../../api/types';
+import type {
+  CountingModeType,
+  JobResponse,
+  SampleVideoInfo,
+  SystemDiagnosticsResponse,
+} from '../../../api/types';
 import { loadPreferences } from '../../../stores/preferencesStore';
 import { AnalysisSummaryHero } from '../../dashboard/components/AnalysisSummaryHero';
 import { CalibrationBanner } from '../../dashboard/components/CalibrationBanner';
@@ -100,6 +105,7 @@ export default function InferencePage(): React.ReactElement {
 
   // Real local samples & persisted jobs from backend
   const [samples, setSamples] = useState<SampleVideoInfo[]>([]);
+  const [systemDiagnostics, setSystemDiagnostics] = useState<SystemDiagnosticsResponse | null>(null);
   const [recentJobs, setRecentJobs] = useState<JobResponse[]>([]);
   const activeJobIdRef = useRef<string | null>(null);
 
@@ -110,7 +116,10 @@ export default function InferencePage(): React.ReactElement {
   const loadWorkspaceContext = useCallback(() => {
     apiClient
       .getSystemDiagnostics()
-      .then((d) => setSamples(d.samples || []))
+      .then((d) => {
+        setSystemDiagnostics(d);
+        setSamples(d.samples || []);
+      })
       .catch(() => {});
     apiClient
       .listJobs()
@@ -378,6 +387,20 @@ export default function InferencePage(): React.ReactElement {
   const metadata = currentJob?.result?.metadata;
   const fps = metadata?.fps || 30;
   const activeFrameEntry = timeline[activeFrameIndex] || null;
+  const activeDetectorLabel =
+    metadata?.detector_model ||
+    systemDiagnostics?.detector_model ||
+    'YOLOv8s';
+  const activeDetectorImgsz =
+    metadata?.detector_imgsz ?? systemDiagnostics?.detector_imgsz ?? null;
+  const rawTrackerLabel =
+    metadata?.tracker_type ||
+    systemDiagnostics?.tracker_type ||
+    'BoT-SORT';
+  const activeTrackerLabel = rawTrackerLabel.toLowerCase().includes('botsort')
+    ? 'BoT-SORT'
+    : rawTrackerLabel;
+  const pipelineStackLabel = `${activeDetectorLabel}${activeDetectorImgsz ? `@${activeDetectorImgsz}` : ''} + ${activeTrackerLabel} + CSRNet`;
 
   return (
     <div
@@ -390,9 +413,10 @@ export default function InferencePage(): React.ReactElement {
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
           <div>
             <h1>Crowd Inference &amp; Risk Prediction</h1>
-            <p>
-              Upload crowd footage (.mp4, .avi) or run a verified local sample through YOLOv8n + ByteTrack + CSRNet
-              and inspect synchronized annotated playback, timeline metrics, and telemetry exports.
+            <p data-testid="inference-pipeline-subtitle">
+              Upload crowd footage (.mp4, .avi) or run a verified local sample through{' '}
+              <strong>{pipelineStackLabel}</strong> and inspect synchronized annotated playback,
+              timeline metrics, and telemetry exports.
             </p>
           </div>
           {recentJobs.length > 0 && (
@@ -619,7 +643,7 @@ export default function InferencePage(): React.ReactElement {
               Crowd Perception &amp; Counting Strategy
             </label>
             <span className="calibration-desc">
-              Choose the active estimation mode supported by the M4 backend.
+              Choose the active pedestrian counting and density estimation mode executed by the CrowdDNA backend ({activeDetectorLabel} + {activeTrackerLabel}).
             </span>
             <select
               id="counting-mode-select"
@@ -822,8 +846,13 @@ export default function InferencePage(): React.ReactElement {
               jobId={currentJob.job_id}
               timeline={timeline}
               fps={fps}
+              metadata={metadata}
+              motPredictions={currentJob.result?.mot_predictions}
               activeFrameIndex={activeFrameIndex}
               onFrameScrub={setActiveFrameIndex}
+              hasSourceVideo={Boolean(
+                currentJob.result?.has_source_video || currentJob.result?.source_video_path
+              )}
               hasMotTracks={Boolean(
                 currentJob.result?.has_mot_predictions ||
                   (currentJob.result?.mot_predictions && currentJob.result.mot_predictions.length > 0)

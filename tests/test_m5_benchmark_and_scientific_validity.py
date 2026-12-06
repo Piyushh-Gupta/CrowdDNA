@@ -472,3 +472,71 @@ def test_timeline_dto_counting_field_descriptions_unambiguous() -> None:
     assert "csrnet" in (fields["density_map_count"].description or "").lower()
     assert "mode-selected" in (fields["density_assisted_count"].description or "").lower()
     assert "STANDALONE_DENSITY" in (fields["estimation_method"].description or "")
+
+
+def test_source_video_retained_separately_and_temp_cleaned(tmp_path: Path) -> None:
+    """Completed jobs must retain unannotated source video for Canvas playback while still cleaning temp uploads."""
+    import time
+
+    reset_job_manager()
+    set_inference_service(None)
+
+    storage_dir = tmp_path / "jobs"
+    temp_dir = tmp_path / "temp_uploads"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    src_upload = temp_dir / "temp_source_clip.mp4"
+    src_upload.write_bytes(b"clean-unannotated-mp4-bytes")
+    ann_out = tmp_path / "out_annotated.mp4"
+    ann_out.write_bytes(b"annotated-mp4-bytes")
+
+    mgr = JobManager(max_workers=1, storage_dir=storage_dir)
+    set_job_manager(mgr)
+    app = create_app()
+    client = TestClient(app)
+
+    result_dto = InferenceResultDTO(
+        output_video_path=str(ann_out),
+        calibration=CalibrationStatusDTO(is_calibrated=False),
+        metadata=VideoMetadataDTO(
+            fps=25.0,
+            width=1654,
+            height=1080,
+            frame_count=3,
+            duration_seconds=0.12,
+            sample_rate=1,
+        ),
+        timeline=[TimelineEntryDTO(frame_index=0, predictions=[])],
+    )
+
+    resp = mgr.submit_job(
+        video_path=src_upload,
+        temp_files=[src_upload],
+        task_fn=lambda **kw: result_dto,
+    )
+    job_id = resp.job_id
+
+    for _ in range(40):
+        cur = mgr.get_job(job_id)
+        if cur is not None and cur.status.value == "completed":
+            break
+        time.sleep(0.05)
+
+    assert not src_upload.exists()
+    jr = client.get(f"/jobs/{job_id}")
+    assert jr.status_code == 200
+    payload = jr.json()
+    assert payload["result"]["has_source_video"] is True
+
+    src_resp = client.get(f"/jobs/{job_id}/video/source")
+    assert src_resp.status_code == 200
+    assert src_resp.content == b"clean-unannotated-mp4-bytes"
+
+    ann_resp = client.get(f"/jobs/{job_id}/video")
+    assert ann_resp.status_code == 200
+    assert ann_resp.content == b"annotated-mp4-bytes"
+
+    assert client.get("/jobs/nonexistent/video/source").status_code == 404
+
+    reset_job_manager()
+    set_inference_service(None)
+    mgr.shutdown()

@@ -57,6 +57,7 @@ class JobRecord:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     future: Optional[concurrent.futures.Future[Any]] = None
     temp_files: List[Path] = field(default_factory=list)
+    source_video_path: Optional[Path] = None
 
     def to_response(self) -> JobResponse:
         """Convert this internal record to a client-facing JobResponse schema."""
@@ -135,12 +136,25 @@ class JobManager:
                         error = "Job interrupted by server restart."
                         completed_at = datetime.now(timezone.utc)
 
-                    # Ensure output video path points to persistent annotated.mp4 if present
+                    # Ensure output and source video paths reflect persistent files on disk
                     result = resp.result
                     if result is not None:
                         annotated_file = job_dir / "annotated.mp4"
                         if annotated_file.is_file():
                             result.output_video_path = str(annotated_file)
+                        source_mp4 = job_dir / "source.mp4"
+                        source_avi = job_dir / "source.avi"
+                        retained_src = (
+                            source_mp4
+                            if source_mp4.is_file()
+                            else (source_avi if source_avi.is_file() else None)
+                        )
+                        if retained_src is not None:
+                            result.source_video_path = str(retained_src)
+                            result.has_source_video = True
+                        else:
+                            result.source_video_path = None
+                            result.has_source_video = False
                         mot_file = job_dir / "predictions_mot.txt"
                         result.has_mot_predictions = bool(
                             getattr(result, "mot_predictions", None) or mot_file.is_file()
@@ -170,6 +184,29 @@ class JobManager:
             job_dir.mkdir(parents=True, exist_ok=True)
 
             resp = record.to_response()
+
+            # If job completed with a source input video, preserve clean source footage for interactive playback
+            if (
+                record.status == JobStatusEnum.COMPLETED
+                and resp.result is not None
+                and record.source_video_path is not None
+                and record.source_video_path.is_file()
+            ):
+                src_orig = record.source_video_path
+                suffix = src_orig.suffix.lower() or ".mp4"
+                dst_src = job_dir / ("source.mp4" if suffix == ".mp4" else f"source{suffix}")
+                if src_orig.resolve() != dst_src.resolve() and not dst_src.exists():
+                    try:
+                        shutil.copy2(src_orig, dst_src)
+                    except Exception as src_copy_exc:
+                        logger.warning(
+                            "Failed to copy source video to persistent storage: %s",
+                            src_copy_exc,
+                        )
+                if dst_src.is_file():
+                    resp.result.source_video_path = str(dst_src)
+                    resp.result.has_source_video = True
+                    record.result = resp.result
 
             # If job has an output video, preserve it in the job directory
             if resp.result and resp.result.output_video_path:
@@ -286,6 +323,7 @@ class JobManager:
                 source_filename=source_filename or video_path_obj.name,
                 counting_mode=counting_mode,
                 temp_files=tracked_files,
+                source_video_path=video_path_obj,
             )
             self._jobs[job_id] = record
             self._persist_job(record)

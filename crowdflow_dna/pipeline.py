@@ -70,6 +70,7 @@ from crowdflow_dna.measurement.region import PolygonRegion
 from crowdflow_dna.indicators.engine import IndicatorEngine
 
 _ORIG_BYTE_TRACKER = ByteTracker
+_ORIG_FRAME_ANNOTATOR = FrameAnnotator
 
 try:
     import torch
@@ -200,6 +201,9 @@ class CrowdFlowPipeline:
         detector_imgsz: Optional[int] = None,
         detector_conf: Optional[float] = None,
         tracker_type: Optional[str] = None,
+        visualization_mode: str = "track_id",
+        show_boxes: bool = True,
+        show_track_ids: bool = True,
     ) -> None:
         """Initialise all pipeline components.
 
@@ -254,6 +258,9 @@ class CrowdFlowPipeline:
         self._detector_imgsz = detector_imgsz
         self._detector_conf = detector_conf
         self._tracker_type = tracker_type
+        self._visualization_mode = visualization_mode
+        self._show_boxes = bool(show_boxes)
+        self._show_track_ids = bool(show_track_ids)
         self._density_estimator: Optional[Any] = None
         self._calibrator = MetricCalibrator(self._calibration_config)
         self._prev_metric_positions: Dict[int, Tuple[float, float]] = {}
@@ -411,7 +418,11 @@ class CrowdFlowPipeline:
             else:
                 self._tracker = ByteTracker()
         if self._annotator is None:
-            self._annotator = FrameAnnotator()
+            self._annotator = FrameAnnotator(
+                visualization_mode=getattr(self, "_visualization_mode", "track_id"),
+                show_boxes=getattr(self, "_show_boxes", True),
+                show_track_ids=getattr(self, "_show_track_ids", True),
+            )
         if self._timeline is None:
             self._timeline = TimelineBuilder()
 
@@ -815,9 +826,10 @@ class CrowdFlowPipeline:
 
         src_frame_num = source_frame_index if source_frame_index is not None else (frame_index + 1)
         frame_mot: List[Dict[str, Any]] = []
+        track_confidences: Dict[int, Optional[float]] = {}
         for trk in tracks:
             tx1, ty1, tx2, ty2 = trk.bbox
-            # Recover closest detection confidence for MOT export provenance
+            # Recover closest detection confidence for MOT export and confidence visualization
             det_conf = 0.0
             best_iou = 0.0
             area_t = max(0.0, tx2 - tx1) * max(0.0, ty2 - ty1)
@@ -831,6 +843,7 @@ class CrowdFlowPipeline:
                     if iou > best_iou:
                         best_iou = iou
                         det_conf = float(conf)
+            track_confidences[int(trk.track_id)] = det_conf if best_iou > 0.0 else None
             frame_mot.append(
                 {
                     "frame": int(src_frame_num),
@@ -904,6 +917,17 @@ class CrowdFlowPipeline:
             )
 
         # Stage 4e — Annotation
+        if isinstance(self._annotator, _ORIG_FRAME_ANNOTATOR):
+            region_polys = {
+                r.region_id: [tuple(pt) for pt in r.points.tolist()]
+                for r in (getattr(self, "_regions", None) or [])
+            }
+            self._annotator.set_frame_context(
+                track_confidences=track_confidences,
+                indicators=indicators,
+                region_measurements=reg_m,
+                region_polygons=region_polys,
+            )
         annotated = self._annotator.annotate(frame, tracks, predictions)
 
         logger.debug(

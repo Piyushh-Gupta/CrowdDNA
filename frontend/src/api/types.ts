@@ -139,8 +139,20 @@ export interface VideoMetadataDTO {
   tracker_type?: string | null;
 }
 
+export interface MotPredictionDTO {
+  frame: number;
+  track_id: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  conf?: number | null;
+}
+
 export interface InferenceResultDTO {
   output_video_path?: string | null;
+  source_video_path?: string | null;
+  has_source_video?: boolean | null;
   timeline: TimelineEntryDTO[];
   metadata?: VideoMetadataDTO | null;
   model_info?: ModelInfoDTO | null;
@@ -148,7 +160,7 @@ export interface InferenceResultDTO {
   virtual_lines?: VirtualLineDTO[];
   active_indicators?: IndicatorDTO[];
   measurement_summary?: Record<string, unknown> | null;
-  mot_predictions?: Array<Record<string, unknown>> | null;
+  mot_predictions?: MotPredictionDTO[] | null;
   has_mot_predictions?: boolean | null;
 }
 
@@ -229,6 +241,9 @@ export interface SystemDiagnosticsResponse {
   max_file_size_mb: number;
   frame_sample_rate: number;
   confidence_threshold: number;
+  detector_model?: string | null;
+  detector_imgsz?: number | null;
+  tracker_type?: string | null;
 }
 
 export interface ErrorDetail {

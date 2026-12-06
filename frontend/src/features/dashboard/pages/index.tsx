@@ -254,8 +254,13 @@ export default function DashboardPage() {
                 jobId={currentJob.job_id}
                 timeline={timeline}
                 fps={fps}
+                metadata={metadata}
+                motPredictions={currentJob.result?.mot_predictions}
                 onFrameScrub={setActiveFrameIndex}
                 activeFrameIndex={activeFrameIndex}
+                hasSourceVideo={Boolean(
+                  currentJob.result?.has_source_video || currentJob.result?.source_video_path
+                )}
                 hasMotTracks={Boolean(
                   currentJob.result?.has_mot_predictions ||
                     (currentJob.result?.mot_predictions && currentJob.result.mot_predictions.length > 0)

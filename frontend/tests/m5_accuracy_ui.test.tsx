@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { JobResponse, TimelineEntryDTO } from '../src/api/types';
 import { AnalysisSummaryHero } from '../src/features/dashboard/components/AnalysisSummaryHero';
@@ -7,6 +7,11 @@ import { CrowdIntelligenceCard } from '../src/features/dashboard/components/Crow
 import { OutputVideoCard } from '../src/features/dashboard/components/OutputVideoCard';
 import { RegionRiskBreakdown } from '../src/features/dashboard/components/RegionRiskBreakdown';
 import { RiskTimeline } from '../src/features/dashboard/components/RiskTimeline';
+import {
+  computeRenderedVideoRect,
+  getConfidenceColor,
+  getTrackIdColor,
+} from '../src/features/dashboard/components/VideoPlayerWithCanvas';
 import { getFrameRisk } from '../src/features/dashboard/components/riskUtils';
 
 const entryWithExactTimestamps: TimelineEntryDTO = {
@@ -257,5 +262,95 @@ describe('M5 Accuracy, Source Timestamps & Fail-Closed Gating UI', () => {
       </MemoryRouter>
     );
     expect(screen.getByTestId('telemetry-density-breakdown')).toHaveTextContent(/Standalone Density Headcount: 37/i);
+  });
+
+  it('supports Track ID, Detection Confidence, and Experimental Indicator visualization modes + toggles cleanly', () => {
+    expect(getTrackIdColor(1)).toBe(getTrackIdColor(1));
+    expect(getTrackIdColor(1)).not.toBe(getTrackIdColor(2));
+    expect(getConfidenceColor(0.85).tier).toBe('high');
+    expect(getConfidenceColor(0.32).tier).toBe('medium');
+    expect(getConfidenceColor(0.14).tier).toBe('low');
+    expect(getConfidenceColor(null).tier).toBe('na');
+
+    // Pillarboxed wide container (MOT20-05 1654x1080 inside 1100x560)
+    const pillar = computeRenderedVideoRect(1100, 560, 1654, 1080, 'contain');
+    expect(pillar.offsetY).toBe(0);
+    expect(pillar.renderedH).toBeCloseTo(560, 1);
+    expect(pillar.renderedW).toBeCloseTo(560 * (1654 / 1080), 1);
+    expect(pillar.offsetX).toBeCloseTo((1100 - pillar.renderedW) / 2, 1);
+
+    // Letterboxed tall container (1920x1080 inside 500x600)
+    const letter = computeRenderedVideoRect(500, 600, 1920, 1080, 'contain');
+    expect(letter.offsetX).toBe(0);
+    expect(letter.renderedW).toBeCloseTo(500, 1);
+    expect(letter.renderedH).toBeCloseTo(500 / (1920 / 1080), 1);
+    expect(letter.offsetY).toBeCloseTo((600 - letter.renderedH) / 2, 1);
+
+    const { rerender } = render(
+      <OutputVideoCard
+        outputVideoPath="annotated.mp4"
+        jobId="m5-job-425"
+        timeline={[entryWithExactTimestamps]}
+        fps={25}
+        metadata={m5Job.result?.metadata}
+        motPredictions={[
+          { frame: 425, track_id: 1, x: 20, y: 30, w: 60, h: 120, conf: 0.72 },
+          { frame: 425, track_id: 2, x: 120, y: 30, w: 60, h: 120, conf: 0.21 },
+        ]}
+        hasSourceVideo={true}
+        activeFrameIndex={0}
+      />
+    );
+
+    const videoEl = screen.getByTestId('output-video-player');
+    expect(videoEl).toHaveAttribute('src', expect.stringContaining('/jobs/m5-job-425/video/source'));
+    expect(screen.getByRole('link', { name: /Download MP4/i })).toHaveAttribute(
+      'href',
+      expect.stringContaining('/jobs/m5-job-425/video')
+    );
+
+    const modeSelect = screen.getByTestId('overlay-mode-select') as HTMLSelectElement;
+    expect(modeSelect.value).toBe('track_id');
+    expect(screen.getByTestId('overlay-source-distinction')).toHaveTextContent(
+      /Clean Unannotated Source Stream/i
+    );
+    expect(screen.getByTestId('visualization-legend')).toHaveTextContent(/Track ID Palette/i);
+
+    fireEvent.change(modeSelect, { target: { value: 'confidence' } });
+    expect(screen.getByTestId('visualization-legend')).toHaveTextContent(/Detection Confidence Legend/i);
+    expect(screen.getByTestId('visualization-legend')).toHaveTextContent(/0\.25–0\.49/i);
+
+    fireEvent.change(modeSelect, { target: { value: 'indicators' } });
+    expect(screen.getByTestId('visualization-legend')).toHaveTextContent(/Experimental Crowd Indicators/i);
+
+    const boxToggle = screen.getByTestId('toggle-boxes') as HTMLInputElement;
+    const idToggle = screen.getByTestId('toggle-track-ids') as HTMLInputElement;
+    expect(boxToggle.disabled).toBe(false);
+    expect(boxToggle.checked).toBe(true);
+    expect(idToggle.checked).toBe(true);
+    fireEvent.click(boxToggle);
+    fireEvent.click(idToggle);
+    expect(boxToggle.checked).toBe(false);
+    expect(idToggle.checked).toBe(false);
+
+    // Without clean source video, player falls back to baked MP4 & disables duplicate Canvas boxes
+    rerender(
+      <OutputVideoCard
+        outputVideoPath="annotated.mp4"
+        jobId="m5-job-425"
+        timeline={[entryWithExactTimestamps]}
+        fps={25}
+        metadata={m5Job.result?.metadata}
+        hasSourceVideo={false}
+        activeFrameIndex={0}
+      />
+    );
+    expect(screen.getByTestId('output-video-player')).toHaveAttribute(
+      'src',
+      expect.stringContaining('/jobs/m5-job-425/video')
+    );
+    expect((screen.getByTestId('toggle-boxes') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByTestId('toggle-track-ids') as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByTestId('overlay-source-distinction')).toHaveTextContent(/prevent duplicate boxes/i);
   });
 });
