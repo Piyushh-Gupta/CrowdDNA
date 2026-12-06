@@ -149,23 +149,24 @@ class TemporalWindowAggregator:
         mean_flow_order = 0.0
         mean_stagnant = 0.0
         mean_counterflow = 0.0
+        speeds: List[float] = []
+        stagnant_ratios: List[float] = []
+        counterflow_ratios: List[float] = []
+        flow_orders: List[float] = []
 
         if region_measurements and len(region_measurements) > 0:
             # Collect per-region counts across frames
             reg_frame_counts: Dict[str, List[int]] = {}
-            speeds: List[float] = []
-            stagnant_ratios: List[float] = []
-            counterflow_ratios: List[float] = []
-            flow_orders: List[float] = []
 
             for frame_dict in region_measurements:
                 for rid, rm in frame_dict.items():
                     reg_frame_counts.setdefault(rid, []).append(rm.pedestrian_count)
-                    if rm.pedestrian_count > 0:
+                    if rm.pedestrian_count > 0 and getattr(rm, "has_valid_kinematics", True):
                         speeds.append(rm.mean_speed_px_s)
                         stagnant_ratios.append(rm.stagnant_ratio)
-                        counterflow_ratios.append(rm.counterflow_ratio)
-                        flow_orders.append(rm.flow_order_param)
+                        if getattr(rm, "has_valid_directional_flow", True):
+                            counterflow_ratios.append(rm.counterflow_ratio)
+                            flow_orders.append(rm.flow_order_param)
 
             for rid, counts_list in reg_frame_counts.items():
                 reg_mean_counts[rid] = round(float(np.mean(counts_list)), 2)
@@ -206,4 +207,8 @@ class TemporalWindowAggregator:
             region_mean_counts=reg_mean_counts,
             region_occupancy_trends=reg_trends,
             line_crossings=dict(line_crossings) if line_crossings else {},
+            metadata={
+                "has_valid_kinematics": len(speeds) > 0,
+                "kinematic_valid_frames": len(speeds),
+            },
         )

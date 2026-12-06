@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from crowdflow_dna.errors import CrowdFlowError
-from crowdflow_dna.schemas import PredictionScope, RiskPrediction, TrackItem
+from crowdflow_dna.schemas import PredictionScope, PredictionStatus, RiskPrediction, TrackItem
 
 logger = logging.getLogger(__name__)
 
@@ -95,12 +95,21 @@ class FrameAnnotator:
         try:
             for track in tracks:
                 pred: Optional[RiskPrediction] = risk_map.get(track.track_id) or scene_pred
+                pred_gated = pred is not None and (
+                    getattr(pred, "status", PredictionStatus.AVAILABLE)
+                    in (
+                        PredictionStatus.CALIBRATION_REQUIRED,
+                        PredictionStatus.INSUFFICIENT_DATA,
+                        PredictionStatus.UNAVAILABLE,
+                    )
+                    or str(getattr(pred, "label", "")).upper() == "CALIBRATION_REQUIRED"
+                )
                 colour = (
                     _RISK_COLOURS.get(pred.label, _DEFAULT_COLOUR)
-                    if pred is not None
+                    if (pred is not None and not pred_gated)
                     else _DEFAULT_COLOUR
                 )
-                self._draw_track(canvas, track, pred, colour)
+                self._draw_track(canvas, track, None if pred_gated else pred, colour)
         except Exception as exc:
             raise CrowdFlowError(
                 f"FrameAnnotator failed during OpenCV drawing: {exc}"

@@ -86,6 +86,7 @@ class MeasurementEngine:
     def reset(self) -> None:
         """Resets engine state."""
         self.counter.reset()
+        self.region_manager.reset()
         self._window_frame_counts.clear()
         self._window_region_measurements.clear()
 
@@ -98,6 +99,7 @@ class MeasurementEngine:
         is_missing_frame: bool = False,
         density_map_count: Optional[float] = None,
         counting_mode: str = "hybrid",
+        velocity_valid_track_ids: Optional[set[int]] = None,
     ) -> Tuple[
         FrameCountMeasurement,
         Dict[str, RegionMeasurement],
@@ -144,6 +146,7 @@ class MeasurementEngine:
                 tracks=tracks,
                 total_frame_count=count_m.active_track_count,
                 fps=self.fps,
+                velocity_valid_track_ids=velocity_valid_track_ids,
             )
         else:
             reg_m = {

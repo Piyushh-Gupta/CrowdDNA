@@ -57,6 +57,8 @@ class TimelineEntry:
     density_assisted_count: int | None = None
     density_map_count: float | None = None
     estimation_method: str | None = None
+    source_frame_index: int | None = None
+    timestamp_s: float | None = None
 
 
 class TimelineBuilder:
@@ -87,6 +89,8 @@ class TimelineBuilder:
         density_assisted_count: int | None = None,
         density_map_count: float | None = None,
         estimation_method: str | None = None,
+        source_frame_index: int | None = None,
+        timestamp_s: float | None = None,
     ) -> None:
         """Record the risk predictions and measurement intelligence for a single frame."""
         entry = TimelineEntry(
@@ -109,6 +113,8 @@ class TimelineBuilder:
             density_assisted_count=density_assisted_count,
             density_map_count=density_map_count,
             estimation_method=estimation_method,
+            source_frame_index=source_frame_index,
+            timestamp_s=timestamp_s,
         )
         self._entries.append(entry)
         logger.debug(

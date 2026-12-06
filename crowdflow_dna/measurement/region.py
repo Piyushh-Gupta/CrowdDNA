@@ -74,9 +74,14 @@ class RegionManager:
             regions: Optional initial list of PolygonRegion instances.
         """
         self._regions: Dict[str, PolygonRegion] = {}
+        self._seen_track_ids: set[int] = set()
         if regions:
             for r in regions:
                 self.add_region(r)
+
+    def reset(self) -> None:
+        """Clear accumulated track motion-history state across runs."""
+        self._seen_track_ids.clear()
 
     def add_region(self, region: PolygonRegion) -> None:
         """Registers a region of interest."""
@@ -97,26 +102,24 @@ class RegionManager:
         total_frame_count: int,
         stagnant_speed_thresh_px_s: float = 5.0,
         fps: float = 1.0,
+        velocity_valid_track_ids: Optional[set[int]] = None,
     ) -> Dict[str, RegionMeasurement]:
         """Measures pedestrian presence, occupancy, and movement metrics across all regions.
 
-        Args:
-            tracks: Sequence of active track objects with bbox, track_id, velocity.
-            total_frame_count: Total active pedestrian count in the frame for ratio calculation.
-            stagnant_speed_thresh_px_s: Speed threshold in px/s below which movement is stagnant.
-            fps: Frame rate multiplier converting per-frame displacement (px/frame) to px/s.
-
-        Returns:
-            Dictionary mapping region_id to RegionMeasurement.
+        Distinguishes newly initialized tracks (unavailable velocity) from genuinely
+        stationary tracks across consecutive frames so unknown motion is never reported
+        as 100% stagnation.
         """
         measurements: Dict[str, RegionMeasurement] = {}
         vel_scale = max(0.1, float(fps))
+        frame_seen_ids: set[int] = set()
 
         for rid, reg in self._regions.items():
             contained_ids: List[int] = []
             contained_boxes: List[Tuple[float, float, float, float]] = []
             contained_speeds: List[float] = []
             contained_velocities: List[Tuple[float, float]] = []
+            vel_unavail_count = 0
 
             for trk in tracks:
                 bbox = getattr(trk, "bbox", None)
@@ -128,16 +131,28 @@ class RegionManager:
                 y2 = bbox[3]
 
                 if reg.contains_point((cx, y2)):
-                    tid = getattr(trk, "track_id", -1)
-                    contained_ids.append(int(tid))
+                    tid = int(getattr(trk, "track_id", -1))
+                    contained_ids.append(tid)
+                    frame_seen_ids.add(tid)
                     contained_boxes.append((bbox[0], bbox[1], bbox[2], bbox[3]))
 
-                    # TrackItem.velocity is px/frame; scale by effective fps to obtain px/s
                     vel = getattr(trk, "velocity", (0.0, 0.0))
-                    vx, vy = float(vel[0]) * vel_scale, float(vel[1]) * vel_scale
-                    speed = float(np.hypot(vx, vy))
-                    contained_speeds.append(speed)
-                    contained_velocities.append((vx, vy))
+                    raw_vx, raw_vy = float(vel[0]), float(vel[1])
+                    if velocity_valid_track_ids is not None:
+                        has_vel = tid in velocity_valid_track_ids
+                    else:
+                        has_vel = (tid in self._seen_track_ids) or (
+                            abs(raw_vx) > 1e-9 or abs(raw_vy) > 1e-9
+                        )
+
+                    if has_vel:
+                        # TrackItem.velocity is px/frame; scale by effective fps to obtain px/s
+                        vx, vy = raw_vx * vel_scale, raw_vy * vel_scale
+                        speed = float(np.hypot(vx, vy))
+                        contained_speeds.append(speed)
+                        contained_velocities.append((vx, vy))
+                    else:
+                        vel_unavail_count += 1
 
             reg_count = len(contained_ids)
             occ_ratio = float(reg_count / total_frame_count) if total_frame_count > 0 else 0.0
@@ -146,21 +161,29 @@ class RegionManager:
             sum_bbox_area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in contained_boxes)
             bbox_coverage = float(min(1.0, sum_bbox_area / reg.pixel_area)) if reg.pixel_area > 0 else 0.0
 
-            # Speed and stagnation analysis
-            mean_speed = float(np.mean(contained_speeds)) if contained_speeds else 0.0
-            stagnant_count = sum(1 for s in contained_speeds if s < stagnant_speed_thresh_px_s)
-            stagnant_ratio = float(stagnant_count / reg_count) if reg_count > 0 else 0.0
+            valid_vel_count = len(contained_speeds)
+            has_valid_kinematics = valid_vel_count > 0
 
-            # Dominant flow orientation & counter-flow
+            if has_valid_kinematics:
+                mean_speed = float(np.mean(contained_speeds))
+                stagnant_count = sum(1 for s in contained_speeds if s < stagnant_speed_thresh_px_s)
+                stagnant_ratio = float(stagnant_count / valid_vel_count)
+            else:
+                mean_speed = 0.0
+                stagnant_ratio = 0.0
+
+            # Dominant flow orientation & counter-flow (requires >= 2 moving velocity vectors)
             counterflow_ratio = 0.0
             flow_order_param = 0.0
+            moving_count = 0
 
-            if reg_count >= 2:
+            if valid_vel_count >= 2:
                 vels = np.array(contained_velocities, dtype=np.float32)
                 speeds = np.array(contained_speeds, dtype=np.float32)[:, np.newaxis]
                 moving_mask = (speeds > 1e-4).flatten()
+                moving_count = int(np.sum(moving_mask))
 
-                if np.any(moving_mask):
+                if moving_count >= 2:
                     unit_v = vels[moving_mask] / speeds[moving_mask]
                     mean_v_dir = np.mean(unit_v, axis=0)
                     mean_v_norm = float(np.linalg.norm(mean_v_dir))
@@ -174,6 +197,10 @@ class RegionManager:
                         dots = np.dot(unit_v, dominant_dir)
                         opposing = sum(1 for d in dots if d < -0.2)
                         counterflow_ratio = float(opposing / len(unit_v))
+            elif valid_vel_count == 1 and contained_speeds[0] > 1e-4:
+                moving_count = 1
+
+            has_valid_directional = moving_count >= 2
 
             measurements[rid] = RegionMeasurement(
                 region_id=rid,
@@ -187,6 +214,12 @@ class RegionManager:
                 stagnant_ratio=round(stagnant_ratio, 4),
                 counterflow_ratio=round(counterflow_ratio, 4),
                 flow_order_param=round(flow_order_param, 4),
+                valid_velocity_count=valid_vel_count,
+                velocity_unavailable_count=vel_unavail_count,
+                moving_track_count=moving_count,
+                has_valid_kinematics=has_valid_kinematics,
+                has_valid_directional_flow=has_valid_directional,
             )
 
+        self._seen_track_ids.update(frame_seen_ids)
         return measurements

@@ -55,6 +55,9 @@ class IndicatorResult:
     calculation_method: str
     evidence: Dict[str, Any]
     explanation: str
-    confidence: float  # [0.0, 1.0]
+    confidence: float  # Data-sufficiency ratio [0.0, 1.0] (NOT calibrated statistical accuracy)
     requires_calibration: bool = False
+    evidence_quality: str = "COMPLETE"  # UNAVAILABLE, PARTIAL, COMPLETE
+    confidence_semantics: str = "DATA_SUFFICIENCY_RATIO"
+    validation_status: str = "UNVALIDATED_EXPERIMENTAL_HEURISTIC"
     metadata: Dict[str, Any] = field(default_factory=dict)
