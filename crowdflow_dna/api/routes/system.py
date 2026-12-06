@@ -271,7 +271,8 @@ async def get_system_diagnostics(request: Request) -> SystemDiagnosticsResponse:
         }
 
     checkpoint_specs = [
-        ("yolov8n", "YOLOv8n Pedestrian Detector", Path("yolov8n.pt"), "2D person detection"),
+        ("yolov8s", "YOLOv8s Pedestrian Detector (Primary)", Path("yolov8s.pt"), "Primary high-resolution 2D person detection (BoT-SORT input)"),
+        ("yolov8n", "YOLOv8n Pedestrian Detector (Fallback)", Path("yolov8n.pt"), "Lightweight fallback 2D person detector"),
         (
             "csrnet_onnx",
             "CSRNet Density Estimator (ONNX)",
@@ -330,4 +331,7 @@ async def get_system_diagnostics(request: Request) -> SystemDiagnosticsResponse:
         max_file_size_mb=int(cfg.MAX_FILE_SIZE_MB),
         frame_sample_rate=int(cfg.FRAME_SAMPLE_RATE),
         confidence_threshold=float(cfg.CONFIDENCE_THRESHOLD),
+        detector_model=Path(str(getattr(cfg, "DETECTOR_MODEL_PATH", "yolov8s.pt"))).name,
+        detector_imgsz=int(getattr(cfg, "DETECTOR_IMGSZ", 1600)),
+        tracker_type=str(getattr(cfg, "TRACKER_TYPE", "botsort")),
     )

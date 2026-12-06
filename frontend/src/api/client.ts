@@ -203,10 +203,17 @@ export async function purgeJob(jobId: string, signal?: AbortSignal): Promise<{ j
 }
 
 /**
- * Construct URL for streaming the annotated output video of a completed job (GET /jobs/{jobId}/video).
+ * Construct URL for streaming the permanently annotated output video of a completed job (GET /jobs/{jobId}/video).
  */
 export function getVideoUrl(jobId: string): string {
   return buildUrl(`/jobs/${encodeURIComponent(jobId)}/video`);
+}
+
+/**
+ * Construct URL for streaming clean unannotated source footage for interactive canvas playback.
+ */
+export function getSourceVideoUrl(jobId: string): string {
+  return buildUrl(`/jobs/${encodeURIComponent(jobId)}/video/source`);
 }
 
 /**
@@ -309,6 +316,7 @@ export const apiClient = {
   listJobs,
   getJob,
   getVideoUrl,
+  getSourceVideoUrl,
   getExportCsvUrl,
   getExportJsonUrl,
   getExportMotUrl,

@@ -230,7 +230,15 @@ class InferenceResultDTO(BaseModel):
 
     output_video_path: Optional[str] = Field(
         default=None,
-        description="Filesystem path to the annotated output video file.",
+        description="Filesystem path to the permanently annotated output video file.",
+    )
+    source_video_path: Optional[str] = Field(
+        default=None,
+        description="Filesystem path to the retained unannotated source video for interactive playback.",
+    )
+    has_source_video: bool = Field(
+        default=False,
+        description="Whether clean unannotated source footage is retained for interactive canvas overlays.",
     )
     timeline: List[TimelineEntryDTO] = Field(
         default_factory=list,
@@ -273,6 +281,8 @@ class InferenceResultDTO(BaseModel):
     def _sync_has_mot_predictions(self) -> "InferenceResultDTO":
         if self.mot_predictions and not self.has_mot_predictions:
             self.has_mot_predictions = True
+        if self.source_video_path and not self.has_source_video:
+            self.has_source_video = True
         return self
 
 

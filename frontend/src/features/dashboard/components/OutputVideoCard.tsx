@@ -1,16 +1,19 @@
 import { useState, type FC } from 'react';
 import { apiClient } from '../../../api/client';
 import { VideoPlayerWithCanvas } from './VideoPlayerWithCanvas';
-import type { TimelineEntryDTO } from '../../../api/types';
+import type { MotPredictionDTO, TimelineEntryDTO, VideoMetadataDTO } from '../../../api/types';
 
 export interface OutputVideoCardProps {
   outputVideoPath?: string | null;
   jobId?: string;
   timeline?: TimelineEntryDTO[];
   fps?: number;
+  metadata?: VideoMetadataDTO | null;
+  motPredictions?: MotPredictionDTO[] | null;
   onFrameScrub?: (frameIndex: number) => void;
   activeFrameIndex?: number;
   hasMotTracks?: boolean;
+  hasSourceVideo?: boolean;
 }
 
 export const OutputVideoCard: FC<OutputVideoCardProps> = ({
@@ -18,9 +21,12 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({
   jobId,
   timeline = [],
   fps = 25,
+  metadata = null,
+  motPredictions = null,
   onFrameScrub,
   activeFrameIndex,
   hasMotTracks = true,
+  hasSourceVideo = false,
 }) => {
   const [copied, setCopied] = useState(false);
 
@@ -42,6 +48,9 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({
     ? apiClient.getVideoUrl(jobId)
     : null;
 
+  const sourceStreamUrl =
+    jobId && hasSourceVideo ? apiClient.getSourceVideoUrl(jobId) : null;
+
   return (
     <section className="card dash-card" aria-labelledby="output-video-heading" style={{ padding: '20px 22px' }}>
       <div className="dash-card-header">
@@ -50,11 +59,15 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({
             Annotated Video Evidence &amp; Telemetry Overlay
           </h2>
           <p className="caption" style={{ margin: '4px 0 0' }}>
-            Detections, active track IDs, and synchronized frame telemetry overlaid along playback.
+            {sourceStreamUrl
+              ? 'Clean unannotated playback with exclusive Canvas overlays; permanently annotated MP4 remains available for download.'
+              : 'Permanently annotated MP4 playback with synchronized frame telemetry (source footage unavailable for this job).'}
           </p>
         </div>
         {outputVideoPath ? (
-          <span className="badge badge-safe">Generated MP4</span>
+          <span className="badge badge-safe">
+            {sourceStreamUrl ? 'Clean Source + MP4 Export' : 'Generated MP4'}
+          </span>
         ) : (
           <span className="badge badge-neutral">Not Available</span>
         )}
@@ -66,8 +79,11 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({
             <div className="output-video-player-container" style={{ position: 'relative' }}>
               <VideoPlayerWithCanvas
                 videoUrl={videoStreamUrl}
+                sourceVideoUrl={sourceStreamUrl}
                 timeline={timeline}
                 fps={fps}
+                metadata={metadata}
+                motPredictions={motPredictions}
                 onFrameScrub={onFrameScrub}
                 activeFrameIndex={activeFrameIndex}
               />

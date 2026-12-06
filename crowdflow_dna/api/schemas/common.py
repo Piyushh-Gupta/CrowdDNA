@@ -213,3 +213,12 @@ class SystemDiagnosticsResponse(BaseModel):
     max_file_size_mb: int = Field(..., description="Maximum upload size limit in MB.")
     frame_sample_rate: int = Field(..., description="Configured video frame sampling rate.")
     confidence_threshold: float = Field(..., description="Configured detection confidence threshold.")
+    detector_model: Optional[str] = Field(
+        default=None, description="Configured primary pedestrian detector checkpoint filename."
+    )
+    detector_imgsz: Optional[int] = Field(
+        default=None, description="Configured GPU detector inference input resolution."
+    )
+    tracker_type: Optional[str] = Field(
+        default=None, description="Configured multi-object tracker algorithm."
+    )

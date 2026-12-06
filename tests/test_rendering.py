@@ -373,3 +373,103 @@ def test_reset_allows_reuse(builder: TimelineBuilder) -> None:
     timeline = builder.get_timeline()
     assert len(timeline) == 1
     assert timeline[0].frame_index == 5
+
+
+# ---------------------------------------------------------------------------
+# FrameAnnotator — semantic visualization modes & toggles
+# ---------------------------------------------------------------------------
+
+
+def test_annotate_track_id_mode_deterministic_vivid_colours() -> None:
+    """Track ID mode assigns non-grey deterministic colours per track and ignores scene risk."""
+    from crowdflow_dna.rendering.video_renderer import get_track_id_colour
+
+    ann = FrameAnnotator(visualization_mode="track_id")
+    frame = np.zeros((320, 480, 3), dtype=np.uint8)
+    t1 = _track(1, 40, 40, 120, 220)
+    t2 = _track(2, 180, 40, 260, 220)
+    scene_pred = RiskPrediction(
+        region_id=0,
+        label="Critical",
+        confidence=0.95,
+        scope=PredictionScope.SCENE,
+    )
+
+    out_a = ann.annotate(frame, [t1, t2], [scene_pred])
+    out_b = ann.annotate(frame, [t1, t2], [])
+    # Never leaks scene-level risk onto individual tracks; deterministic across calls
+    assert np.array_equal(out_a, out_b)
+
+    c1 = tuple(int(v) for v in out_a[120, 40])
+    c2 = tuple(int(v) for v in out_a[120, 180])
+    assert c1 == get_track_id_colour(1)
+    assert c2 == get_track_id_colour(2)
+    assert c1 != c2
+    assert c1 != _DEFAULT_COLOUR
+
+
+def test_annotate_confidence_mode_colours_and_unavailable_fallback() -> None:
+    """Confidence mode uses documented threshold tiers and falls back to grey for None."""
+    from crowdflow_dna.rendering.video_renderer import get_confidence_colour
+
+    ann = FrameAnnotator(visualization_mode="confidence")
+    frame = np.zeros((320, 600, 3), dtype=np.uint8)
+    tracks = [
+        _track(1, 20, 40, 90, 220),   # high >= 0.50
+        _track(2, 130, 40, 200, 220), # medium 0.25..0.49
+        _track(3, 240, 40, 310, 220), # low < 0.25
+        _track(4, 350, 40, 420, 220), # None -> unavailable
+    ]
+    ann.set_frame_context(
+        track_confidences={1: 0.88, 2: 0.34, 3: 0.14, 4: None},
+    )
+    out = ann.annotate(frame, tracks, [])
+    assert tuple(int(v) for v in out[120, 20]) == get_confidence_colour(0.88)
+    assert tuple(int(v) for v in out[120, 130]) == get_confidence_colour(0.34)
+    assert tuple(int(v) for v in out[120, 240]) == get_confidence_colour(0.14)
+    assert tuple(int(v) for v in out[120, 350]) == get_confidence_colour(None)
+
+
+def test_annotate_indicators_mode_colours_scene_overlay_not_tracks() -> None:
+    """Indicators mode tints scene overlay from actual indicators without colouring individuals by risk."""
+    from crowdflow_dna.indicators.schemas import IndicatorResult, IndicatorState
+
+    ann = FrameAnnotator(visualization_mode="indicators")
+    frame = np.zeros((240, 640, 3), dtype=np.uint8)
+    ind = IndicatorResult(
+        indicator_id="IND_DIVERGENCE",
+        name="Movement Flow Divergence",
+        description="Directional disorder index across tracked velocities.",
+        state=IndicatorState.CRITICAL,
+        value=0.92,
+        unit="index",
+        region_id="global_scene",
+        timestamp_s=1.0,
+        window_duration_s=3.0,
+        input_measurements=["flow_order_param"],
+        calculation_method="1 - flow_order_param",
+        evidence={"flow_order_param": 0.08},
+        explanation="Divergent trajectories observed.",
+        confidence=1.0,
+    )
+    ann.set_frame_context(indicators=[ind])
+    out = ann.annotate(frame, [_track(5, 100, 50, 180, 190)], [])
+    # Individual track border remains neutral default grey
+    assert tuple(int(v) for v in out[120, 100]) == _DEFAULT_COLOUR
+    # Scene frame border edge reflects CRITICAL red (BGR: 0, 0, 220)
+    assert tuple(int(v) for v in out[2, 300]) == (0, 0, 220)
+
+
+def test_annotate_toggles_boxes_and_track_ids() -> None:
+    """Box and Track ID toggles control frame drawing independently."""
+    frame = np.zeros((240, 320, 3), dtype=np.uint8)
+    t1 = _track(7, 40, 60, 120, 180)
+
+    ann_none = FrameAnnotator(visualization_mode="track_id", show_boxes=False, show_track_ids=False)
+    assert np.array_equal(ann_none.annotate(frame, [t1], []), frame)
+
+    ann_ids_only = FrameAnnotator(visualization_mode="track_id", show_boxes=False, show_track_ids=True)
+    out_ids_only = ann_ids_only.annotate(frame, [t1], [])
+    # Midpoint on left edge has no box stroke, but header pill area above box is drawn
+    assert tuple(int(v) for v in out_ids_only[120, 40]) == (0, 0, 0)
+    assert out_ids_only[40:60, 40:100].any()
