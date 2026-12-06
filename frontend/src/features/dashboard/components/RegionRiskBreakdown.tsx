@@ -1,22 +1,26 @@
 import type { FC } from 'react';
 import type { RiskPredictionDTO, TimelineEntryDTO } from '../../../api/types';
+import '../dashboard.css';
+import { auditSceneConfidence } from './indicatorCatalog';
 
 export interface RegionRiskBreakdownProps {
   activeFrameEntry?: TimelineEntryDTO | null;
   frameIndex: number;
   fps?: number;
+  isCalibrated?: boolean;
+  modelName?: string | null;
 }
 
 const getRiskColor = (label: string): { text: string; bg: string; fill: string } => {
   const l = label.toLowerCase();
-  if (l.includes('critical')) {
+  if (l.includes('critical') || l.includes('gridlock')) {
     return {
       text: 'var(--risk-critical)',
       bg: 'var(--risk-critical-bg)',
       fill: 'var(--risk-critical)',
     };
   }
-  if (l.includes('congesting')) {
+  if (l.includes('congest')) {
     return {
       text: 'var(--risk-congesting)',
       bg: 'var(--risk-congesting-bg)',
@@ -34,6 +38,8 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
   activeFrameEntry,
   frameIndex,
   fps = 30,
+  isCalibrated = false,
+  modelName,
 }) => {
   const predictions: RiskPredictionDTO[] = activeFrameEntry?.predictions || [];
   const safeFps = fps > 0 ? fps : 30;
@@ -46,75 +52,79 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
 
   const safeCount = predictions.filter((p) => p.label.toLowerCase().includes('safe')).length;
   const congestingCount = predictions.filter((p) =>
-    p.label.toLowerCase().includes('congesting')
+    p.label.toLowerCase().includes('congest')
   ).length;
-  const criticalCount = predictions.filter((p) =>
-    p.label.toLowerCase().includes('critical')
-  ).length;
+  const criticalCount = predictions.filter((p) => {
+    const l = p.label.toLowerCase();
+    return l.includes('critical') || l.includes('gridlock');
+  }).length;
 
   return (
-    <section className="glass-panel dash-card" aria-labelledby="region-breakdown-heading">
+    <section className="card dash-card" aria-labelledby="region-breakdown-heading">
       <div className="dash-card-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <h2 id="region-breakdown-heading" className="dash-card-title">
-            <span aria-hidden="true">{isSceneScope ? '🌐' : '🗺️'}</span>{' '}
-            {isSceneScope ? 'Macroscopic Scene Assessment' : 'Region-Level Risk & Confidence'}
+            {isSceneScope ? 'Macroscopic Scene Flow Assessment' : 'Region-Level Risk & Score Breakdown'}
           </h2>
-          <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+          <span className="caption">
             Frame #{frameNum} ({timestamp}s)
           </span>
         </div>
 
-        {predictions.length > 0 && !isSceneScope && (
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            {criticalCount > 0 && (
-              <span className="badge-risk badge-risk-critical">
-                {criticalCount} Critical
-              </span>
-            )}
-            {congestingCount > 0 && (
-              <span className="badge-risk badge-risk-congesting">
-                {congestingCount} Congesting
-              </span>
-            )}
-            {safeCount > 0 && (
-              <span className="badge-risk badge-risk-safe">
-                {safeCount} Safe
-              </span>
-            )}
-          </div>
-        )}
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          {predictions.length > 0 && !isSceneScope ? (
+            <>
+              {criticalCount > 0 && <span className="badge badge-critical">{criticalCount} Critical</span>}
+              {congestingCount > 0 && <span className="badge badge-warning">{congestingCount} Congesting</span>}
+              {safeCount > 0 && <span className="badge badge-safe">{safeCount} Safe</span>}
+            </>
+          ) : (
+            <span className="badge badge-neutral">
+              {isCalibrated ? 'PHYSICAL MODE B' : 'HEURISTIC MODE A'}
+            </span>
+          )}
+        </div>
       </div>
 
       {predictions.length === 0 ? (
-        <div style={{ padding: 'var(--space-4)', textAlign: 'center', color: 'var(--text-muted)' }}>
+        <div style={{ padding: '16px', textAlign: 'center', color: 'var(--color-text-secondary)', fontSize: '13px' }}>
           {activeFrameEntry?.status === 'INSUFFICIENT_DATA'
-            ? `Inference buffer warming up for Frame #${frameNum} (insufficient temporal frames).`
+            ? `Temporal buffer warming up for Frame #${frameNum} (requires window sequence fill before scene classification).`
             : activeFrameEntry?.status === 'UNAVAILABLE'
-            ? `Risk model predictions unavailable for Frame #${frameNum}.`
+            ? `Scene risk predictions unavailable for Frame #${frameNum}.`
             : `No tracked entities in Frame #${frameNum}.`}
         </div>
       ) : isSceneScope ? (
-        <div className="scene-assessment-container" data-testid="scene-risk-card" style={{ padding: 'var(--space-2)' }}>
+        <div className="scene-assessment-container" data-testid="scene-risk-card">
           {(() => {
             const p = predictions[0];
             const confPct = Math.min(100, Math.max(0, p.confidence * 100));
             const color = getRiskColor(p.label);
-            const isCalReq = p.status === 'CALIBRATION_REQUIRED' || activeFrameEntry?.status === 'CALIBRATION_REQUIRED';
+            const isCalReq =
+              !isCalibrated ||
+              p.status === 'CALIBRATION_REQUIRED' ||
+              activeFrameEntry?.status === 'CALIBRATION_REQUIRED';
+            const confAudit = auditSceneConfidence(!isCalReq, modelName, p.confidence);
 
             return (
-              <div className="region-item-card" style={{ maxWidth: '600px', margin: '0 auto' }}>
-                <div className="region-header">
-                  <span className="region-id-label" style={{ fontWeight: 600 }}>
-                    Global Scene Flow Assessment
-                  </span>
+              <div className="region-item-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div className="region-header" style={{ marginBottom: 0 }}>
+                  <div>
+                    <span className="region-id-label" style={{ fontWeight: 700, fontSize: '14px' }}>
+                      Global Scene Flow Assessment
+                    </span>
+                    <div className="caption">
+                      Evaluated across full camera view • Classification is{' '}
+                      {isCalReq ? 'uncalibrated heuristic' : 'calibrated metric classification'}
+                    </div>
+                  </div>
                   <span
-                    className={`badge-risk ${
-                      p.label.toLowerCase().includes('critical')
-                        ? 'badge-risk-critical'
-                        : p.label.toLowerCase().includes('congesting')
-                        ? 'badge-risk-congesting'
-                        : 'badge-risk-safe'
+                    className={`badge ${
+                      p.label.toLowerCase().includes('critical') || p.label.toLowerCase().includes('gridlock')
+                        ? 'badge-critical'
+                        : p.label.toLowerCase().includes('congest')
+                        ? 'badge-warning'
+                        : 'badge-safe'
                     }`}
                     data-testid="scene-risk-label"
                   >
@@ -125,20 +135,23 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                 {isCalReq && (
                   <div
                     data-testid="uncalibrated-warning"
-                    style={{ fontSize: '12px', color: '#f59e0b', marginBottom: '8px' }}
+                    className="callout callout-warning"
+                    style={{ margin: 0, padding: '10px 12px', fontSize: '12px' }}
                   >
-                    ⚠️ Camera uncalibrated: physical density and speed unavailable.
+                    <strong>Camera uncalibrated (Mode A):</strong> Physical density (ped/m²) and speed (m/s) remain unavailable. Classification falls back to pixel-count Fruin rule heuristics (&lt;10 Safe, 10–29 Congesting).
                   </div>
                 )}
 
                 <div className="confidence-bar-container">
                   <div className="confidence-bar-header">
-                    <span>Model Confidence</span>
+                    <span>
+                      {isCalReq ? 'Rule Output Score (Not System Accuracy)' : 'Classifier Confidence Score'}
+                    </span>
                     <span
                       data-testid="scene-risk-confidence"
                       style={{
                         fontFamily: 'var(--font-mono)',
-                        fontWeight: 600,
+                        fontWeight: 700,
                         color: color.text,
                       }}
                     >
@@ -152,7 +165,7 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                     aria-valuenow={Math.round(confPct)}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-label={`Scene risk confidence: ${confPct.toFixed(1)}%`}
+                    aria-label={`Scene risk score: ${confPct.toFixed(1)}%`}
                   >
                     <div
                       className="confidence-bar-fill"
@@ -168,26 +181,26 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                   <div
                     style={{
                       display: 'flex',
-                      gap: '16px',
-                      marginTop: '10px',
-                      padding: '8px 12px',
-                      background: 'rgba(255, 255, 255, 0.03)',
-                      borderRadius: 'var(--radius-sm)',
+                      gap: '20px',
+                      flexWrap: 'wrap',
+                      padding: '10px 12px',
+                      backgroundColor: 'var(--color-canvas)',
+                      border: '1px solid var(--color-border-subtle)',
                       fontSize: '12px',
                     }}
                   >
                     {p.estimated_density != null && (
                       <div>
-                        <span style={{ color: 'var(--text-muted)' }}>Estimated Density: </span>
-                        <strong data-testid="scene-density-metric" style={{ fontFamily: 'var(--font-mono)' }}>
+                        <span className="caption">Estimated Physical Density: </span>
+                        <strong data-testid="scene-density-metric" className="mono-value">
                           {p.estimated_density.toFixed(2)} ped/m²
                         </strong>
                       </div>
                     )}
                     {p.mean_speed != null && (
                       <div>
-                        <span style={{ color: 'var(--text-muted)' }}>Mean Flow Speed: </span>
-                        <strong data-testid="scene-speed-metric" style={{ fontFamily: 'var(--font-mono)' }}>
+                        <span className="caption">Mean Physical Speed: </span>
+                        <strong data-testid="scene-speed-metric" className="mono-value">
                           {p.mean_speed.toFixed(2)} m/s
                         </strong>
                       </div>
@@ -195,9 +208,25 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                   </div>
                 )}
 
-                <div style={{ marginTop: '12px', fontSize: '12px', color: 'var(--text-muted)' }}>
-                  <em>* Macroscopic scene evaluation across active frame. Spatial region segmentation reserved for zoned cameras.</em>
-                </div>
+                <details
+                  style={{
+                    backgroundColor: 'var(--color-canvas)',
+                    border: '1px solid var(--color-border-subtle)',
+                    padding: '8px 12px',
+                  }}
+                >
+                  <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: 'var(--color-ink)' }}>
+                    What does &ldquo;{confPct.toFixed(1)}%&rdquo; represent mathematically?
+                  </summary>
+                  <div style={{ marginTop: '8px', fontSize: '12px', lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
+                    <p style={{ margin: '0 0 6px' }}>
+                      <strong>Mechanism:</strong> {confAudit.mechanism}
+                    </p>
+                    <p style={{ margin: 0, color: 'var(--color-status-warning-text)' }}>
+                      <strong>Honest Limitation:</strong> {confAudit.calibrationNote}
+                    </p>
+                  </div>
+                </details>
               </div>
             );
           })()}
@@ -217,12 +246,12 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                 <div className="region-header">
                   <span className="region-id-label">Region #{p.region_id}</span>
                   <span
-                    className={`badge-risk ${
-                      p.label.toLowerCase().includes('critical')
-                        ? 'badge-risk-critical'
-                        : p.label.toLowerCase().includes('congesting')
-                        ? 'badge-risk-congesting'
-                        : 'badge-risk-safe'
+                    className={`badge ${
+                      p.label.toLowerCase().includes('critical') || p.label.toLowerCase().includes('gridlock')
+                        ? 'badge-critical'
+                        : p.label.toLowerCase().includes('congest')
+                        ? 'badge-warning'
+                        : 'badge-safe'
                     }`}
                   >
                     {p.label}
@@ -231,11 +260,11 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
 
                 <div className="confidence-bar-container">
                   <div className="confidence-bar-header">
-                    <span>Model Confidence</span>
+                    <span>Class Score (Not Accuracy)</span>
                     <span
                       style={{
                         fontFamily: 'var(--font-mono)',
-                        fontWeight: 600,
+                        fontWeight: 700,
                         color: color.text,
                       }}
                     >
@@ -249,7 +278,7 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                     aria-valuenow={Math.round(confPct)}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-label={`Region ${p.region_id} confidence: ${confPct.toFixed(1)}%`}
+                    aria-label={`Region ${p.region_id} score: ${confPct.toFixed(1)}%`}
                   >
                     <div
                       className="confidence-bar-fill"

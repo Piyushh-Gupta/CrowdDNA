@@ -14,20 +14,19 @@ export const CalibrationBanner: FC<CalibrationBannerProps> = ({
 
   return (
     <div
-      className="glass-panel"
+      className="card"
       data-testid="calibration-banner"
       style={{
-        padding: 'var(--space-4) var(--space-6)',
+        padding: '14px 18px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 'var(--space-3)',
-        borderRadius: 'var(--radius-md)',
+        gap: '10px',
         borderLeft: isCalibrated
-          ? '4px solid var(--risk-safe, #10b981)'
-          : '4px solid var(--risk-congesting, #f59e0b)',
-        background: isCalibrated
-          ? 'rgba(16, 185, 129, 0.05)'
-          : 'rgba(245, 158, 11, 0.05)',
+          ? '4px solid var(--color-status-safe-border, #10B981)'
+          : '4px solid #FEAE0F',
+        backgroundColor: isCalibrated
+          ? 'var(--color-status-safe-bg)'
+          : 'var(--color-status-warning-bg)',
       }}
     >
       <div
@@ -36,18 +35,15 @@ export const CalibrationBanner: FC<CalibrationBannerProps> = ({
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: 'var(--space-2)',
+          gap: '8px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontSize: '18px' }} aria-hidden="true">
-            {isCalibrated ? '📐' : '⚠️'}
-          </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span
             style={{
-              fontWeight: 600,
+              fontWeight: 700,
               fontSize: '14px',
-              color: isCalibrated ? 'var(--risk-safe, #10b981)' : '#f59e0b',
+              color: isCalibrated ? 'var(--color-status-safe-text)' : 'var(--color-status-warning-text)',
             }}
             data-testid="calibration-status-heading"
           >
@@ -56,7 +52,7 @@ export const CalibrationBanner: FC<CalibrationBannerProps> = ({
               : 'Optical Geometry: Uncalibrated (Pixel Mode)'}
           </span>
           <span
-            className={`badge-risk ${isCalibrated ? 'badge-risk-safe' : 'badge-risk-congesting'}`}
+            className={`badge ${isCalibrated ? 'badge-safe' : 'badge-warning'}`}
             style={{ fontSize: '11px', padding: '2px 8px' }}
             data-testid="calibration-badge"
           >
@@ -69,33 +65,21 @@ export const CalibrationBanner: FC<CalibrationBannerProps> = ({
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '12px',
+              gap: '10px',
+              flexWrap: 'wrap',
               fontSize: '12px',
-              color: 'var(--text-secondary)',
+              color: 'var(--color-text-secondary)',
             }}
             data-testid="model-info-chips"
           >
             <span>
-              Model: <strong style={{ color: 'var(--text-primary)' }}>{modelInfo.name}</strong> ({modelInfo.version})
+              Model: <strong style={{ color: 'var(--color-ink)' }}>{modelInfo.name}</strong> ({modelInfo.version})
             </span>
-            <span
-              style={{
-                background: 'rgba(255, 255, 255, 0.08)',
-                padding: '2px 6px',
-                borderRadius: '4px',
-              }}
-            >
+            <span className="badge badge-neutral">
               Tier {modelInfo.tier} ({modelInfo.backend})
             </span>
             {modelInfo.is_calibrated && (
-              <span
-                style={{
-                  background: 'rgba(16, 185, 129, 0.15)',
-                  color: 'var(--risk-safe, #10b981)',
-                  padding: '2px 6px',
-                  borderRadius: '4px',
-                }}
-              >
+              <span className="badge badge-safe">
                 Metric Ground Calibrated
               </span>
             )}

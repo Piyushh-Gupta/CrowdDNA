@@ -238,12 +238,15 @@ export default function DashboardPage() {
                 activeFrameEntry={activeFrameEntry}
                 frameIndex={activeFrameIndex}
                 fps={fps}
+                isCalibrated={Boolean(currentJob.result?.calibration?.is_calibrated)}
+                modelName={currentJob.result?.model_info?.name}
               />
 
               <CrowdIntelligenceCard
                 activeFrameEntry={activeFrameEntry}
                 frameIndex={activeFrameIndex}
                 fps={fps}
+                metadata={metadata}
               />
 
               <OutputVideoCard

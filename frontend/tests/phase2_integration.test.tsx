@@ -122,7 +122,7 @@ describe('Phase 2 Product Experience & Real Backend Integration', () => {
     );
 
     expect(await screen.findByTestId('analytics-page')).toBeInTheDocument();
-    expect(await screen.findByText(/UNVALIDATED_EXPERIMENTAL_HEURISTIC/i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/UNVALIDATED_EXPERIMENTAL_HEURISTIC/i)).length).toBeGreaterThan(0);
     expect(await screen.findByText(/Headcount & CSRNet Density Curve/i)).toBeInTheDocument();
   });
 

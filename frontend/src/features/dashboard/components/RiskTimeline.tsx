@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef, useMemo, type FC } from 'react';
 import type { TimelineEntryDTO } from '../../../api/types';
+import '../dashboard.css';
 import { getFrameRisk, type RiskLevel } from './riskUtils';
 
 export interface RiskTimelineProps {
@@ -7,6 +8,13 @@ export interface RiskTimelineProps {
   fps?: number;
   activeFrameIndex: number;
   onSelectFrame: (index: number | ((prevIndex: number) => number)) => void;
+}
+
+interface TimelineTransition {
+  sampleIdx: number;
+  frameNum: number;
+  timestampS: string;
+  description: string;
 }
 
 export const RiskTimeline: FC<RiskTimelineProps> = ({
@@ -21,31 +29,61 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
   const totalFrames = timeline.length;
   const safeFps = fps > 0 ? fps : 30;
 
-  // Compute frame-by-frame risk categories and summary statistics
-  const { frameRisks, safeCount, congestingCount, criticalCount, unavailableCount } = useMemo(() => {
-    let s = 0;
-    let c = 0;
-    let cr = 0;
-    let u = 0;
-    const risks: RiskLevel[] = [];
+  // Compute frame-by-frame risk categories, summary statistics, and meaningful changes
+  const { frameRisks, safeCount, congestingCount, criticalCount, unavailableCount, transitions } =
+    useMemo(() => {
+      let s = 0;
+      let c = 0;
+      let cr = 0;
+      let u = 0;
+      const risks: RiskLevel[] = [];
+      const detectedTransitions: TimelineTransition[] = [];
 
-    for (let i = 0; i < timeline.length; i++) {
-      const risk = getFrameRisk(timeline[i]);
-      risks.push(risk);
-      if (risk === 'Critical') cr++;
-      else if (risk === 'Congesting') c++;
-      else if (risk === 'Safe') s++;
-      else u++;
-    }
+      let prevRisk: RiskLevel | null = null;
+      let prevCount: number | null = null;
 
-    return {
-      frameRisks: risks,
-      safeCount: s,
-      congestingCount: c,
-      criticalCount: cr,
-      unavailableCount: u,
-    };
-  }, [timeline]);
+      for (let i = 0; i < timeline.length; i++) {
+        const entry = timeline[i];
+        const risk = getFrameRisk(entry);
+        risks.push(risk);
+        if (risk === 'Critical') cr++;
+        else if (risk === 'Congesting') c++;
+        else if (risk === 'Safe') s++;
+        else u++;
+
+        const fNum = entry.frame_index ?? i;
+        const ts = (fNum / safeFps).toFixed(1);
+        const cnt = entry.density_assisted_count ?? entry.pedestrian_count ?? entry.active_tracks ?? 0;
+
+        if (prevRisk !== null && risk !== prevRisk && risk !== 'Unavailable' && prevRisk !== 'Unavailable') {
+          detectedTransitions.push({
+            sampleIdx: i,
+            frameNum: fNum,
+            timestampS: ts,
+            description: `Frame #${fNum} (${ts}s): ${prevRisk} → ${risk}`,
+          });
+        } else if (prevCount !== null && Math.abs(cnt - prevCount) >= 3 && detectedTransitions.length < 4) {
+          detectedTransitions.push({
+            sampleIdx: i,
+            frameNum: fNum,
+            timestampS: ts,
+            description: `Frame #${fNum} (${ts}s): Count shift ${prevCount} → ${cnt}`,
+          });
+        }
+
+        prevRisk = risk;
+        prevCount = cnt;
+      }
+
+      return {
+        frameRisks: risks,
+        safeCount: s,
+        congestingCount: c,
+        criticalCount: cr,
+        unavailableCount: u,
+        transitions: detectedTransitions.slice(0, 5),
+      };
+    }, [timeline, safeFps]);
 
   const safePct = totalFrames > 0 ? ((safeCount / totalFrames) * 100).toFixed(1) : '0';
   const congestingPct =
@@ -55,14 +93,12 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
   const unavailablePct =
     totalFrames > 0 ? ((unavailableCount / totalFrames) * 100).toFixed(1) : '0';
 
-  // Active frame calculations
   const clampedIndex = Math.max(0, Math.min(activeFrameIndex, Math.max(0, totalFrames - 1)));
   const activeEntry = timeline[clampedIndex];
   const activeRisk = frameRisks[clampedIndex] || 'Unavailable';
   const activeFrameNumber = activeEntry?.frame_index ?? clampedIndex;
   const activeTimestamp = (activeFrameNumber / safeFps).toFixed(2);
 
-  // Playback loop
   useEffect(() => {
     if (isPlaying && totalFrames > 1) {
       playIntervalRef.current = window.setInterval(() => {
@@ -73,17 +109,13 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
           }
           return prevIndex + 1;
         });
-      }, 1000 / Math.min(safeFps, 15)); // Smooth preview playback rate
-    } else {
-      if (playIntervalRef.current) {
-        clearInterval(playIntervalRef.current);
-        playIntervalRef.current = null;
-      }
+      }, 1000 / Math.min(safeFps, 15));
+    } else if (playIntervalRef.current) {
+      clearInterval(playIntervalRef.current);
+      playIntervalRef.current = null;
     }
     return () => {
-      if (playIntervalRef.current) {
-        clearInterval(playIntervalRef.current);
-      }
+      if (playIntervalRef.current) clearInterval(playIntervalRef.current);
     };
   }, [isPlaying, totalFrames, safeFps, onSelectFrame]);
 
@@ -102,34 +134,33 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
 
   if (totalFrames === 0) {
     return (
-      <section className="glass-panel timeline-card" aria-labelledby="risk-timeline-heading">
+      <section className="card timeline-card" aria-labelledby="risk-timeline-heading">
         <div className="dash-card-header">
           <h2 id="risk-timeline-heading" className="dash-card-title">
-            <span aria-hidden="true">📈</span> Risk Timeline Visualization
+            Scene Flow Timeline
           </h2>
-          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>No frames</span>
+          <span className="caption">No frames</span>
         </div>
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+        <p className="body-secondary" style={{ fontSize: '13px', margin: 0 }}>
           No timeline data is available for this job.
         </p>
       </section>
     );
   }
 
-  // Playhead percentage for the scrubber strip
   const playheadPercent =
     totalFrames > 1 ? (clampedIndex / (totalFrames - 1)) * 100 : 0;
 
   return (
     <section
-      className="glass-panel timeline-card"
+      className="card timeline-card"
       aria-labelledby="risk-timeline-heading"
       data-testid="risk-timeline-section"
     >
       <div className="dash-card-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <h2 id="risk-timeline-heading" className="dash-card-title">
-            <span aria-hidden="true">📈</span> Risk Timeline Visualization
+            Frame-by-Frame Flow Timeline (Heuristic State)
           </h2>
           <span
             className={`badge-risk ${
@@ -147,41 +178,35 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
           </span>
         </div>
 
-        <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
-          <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-            {clampedIndex + 1}
-          </span>{' '}
-          / {totalFrames} frames ({activeTimestamp}s)
+        <div className="caption">
+          <strong style={{ color: 'var(--color-ink)' }}>{clampedIndex + 1}</strong> / {totalFrames} sampled frames ({activeTimestamp}s)
         </div>
       </div>
 
-      {/* Aggregate Stats Summary Bar */}
+      {/* Interpretive Context Strip */}
+      <p className="caption" style={{ margin: '0 0 12px', lineHeight: 1.45 }}>
+        Each segment tracks the macroscopic scene classification along video playback. Colors denote{' '}
+        <strong>UNVALIDATED_EXPERIMENTAL_HEURISTIC</strong> rule outputs (Fruin Level-of-Service thresholds on calibrated metrics or uncalibrated pedestrian counts) — click any bar segment to jump video playback and inspect frame evidence.
+      </p>
+
+      {/* Legend & Aggregate Stats Summary Bar */}
       <div className="timeline-stats-summary" data-testid="timeline-stats-summary">
-        <div className="stat-pill" title="Total video frames in inference timeline">
-          <span className="stat-pill-label">Total Frames:</span>
+        <div className="stat-pill" title="Total sampled video frames in inference timeline">
+          <span className="stat-pill-label">Samples:</span>
           <span className="stat-pill-value">{totalFrames}</span>
         </div>
 
         <div
           className="stat-pill"
           style={{ borderColor: 'var(--risk-safe-border)' }}
-          title="Frames with normal pedestrian flow"
+          title="Safe (Heuristic): free-flow threshold (<10 uncalibrated peds or Fruin LoS A-C)"
         >
           <span
             aria-hidden="true"
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              backgroundColor: 'var(--risk-safe)',
-            }}
+            style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--risk-safe)' }}
           />
           <span className="stat-pill-label">Safe:</span>
-          <span
-            className="stat-pill-value"
-            style={{ color: 'var(--risk-safe)' }}
-            data-testid="stat-safe-count"
-          >
+          <span className="stat-pill-value" style={{ color: 'var(--risk-safe)' }} data-testid="stat-safe-count">
             {safeCount} ({safePct}%)
           </span>
         </div>
@@ -189,23 +214,14 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
         <div
           className="stat-pill"
           style={{ borderColor: 'var(--risk-congesting-border)' }}
-          title="Frames experiencing pedestrian congestion or flow bottlenecks"
+          title="Congesting (Heuristic): elevated count (10–29 peds uncalibrated) or Fruin LoS D-E"
         >
           <span
             aria-hidden="true"
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              backgroundColor: 'var(--risk-congesting)',
-            }}
+            style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--risk-congesting)' }}
           />
           <span className="stat-pill-label">Congesting:</span>
-          <span
-            className="stat-pill-value"
-            style={{ color: 'var(--risk-congesting)' }}
-            data-testid="stat-congesting-count"
-          >
+          <span className="stat-pill-value" style={{ color: 'var(--risk-congesting)' }} data-testid="stat-congesting-count">
             {congestingCount} ({congestingPct}%)
           </span>
         </div>
@@ -213,23 +229,14 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
         <div
           className="stat-pill"
           style={{ borderColor: 'var(--risk-critical-border)' }}
-          title="Frames with high risk or dangerous crowd density"
+          title="Critical (Heuristic): >=30 peds with arrested speed or Fruin LoS F (>=2.0 ped/m²)"
         >
           <span
             aria-hidden="true"
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              backgroundColor: 'var(--risk-critical)',
-            }}
+            style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--risk-critical)' }}
           />
           <span className="stat-pill-label">Critical:</span>
-          <span
-            className="stat-pill-value"
-            style={{ color: 'var(--risk-critical)' }}
-            data-testid="stat-critical-count"
-          >
+          <span className="stat-pill-value" style={{ color: 'var(--risk-critical)' }} data-testid="stat-critical-count">
             {criticalCount} ({criticalPct}%)
           </span>
         </div>
@@ -237,24 +244,14 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
         {unavailableCount > 0 && (
           <div
             className="stat-pill"
-            style={{ borderColor: 'rgba(148, 163, 184, 0.4)' }}
-            title="Frames where risk prediction was unavailable or warming up"
+            title="Frames during temporal sequence warmup or unavailable runtime prediction"
           >
             <span
               aria-hidden="true"
-              style={{
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                backgroundColor: '#94a3b8',
-              }}
+              style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#94a3b8' }}
             />
             <span className="stat-pill-label">Unavailable:</span>
-            <span
-              className="stat-pill-value"
-              style={{ color: '#94a3b8' }}
-              data-testid="stat-unavailable-count"
-            >
+            <span className="stat-pill-value" style={{ color: '#6b7280' }} data-testid="stat-unavailable-count">
               {unavailableCount} ({unavailablePct}%)
             </span>
           </div>
@@ -263,19 +260,18 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
         {activeEntry && (activeEntry.density_ped_m2 != null || activeEntry.mean_speed_mps != null) && (
           <div
             className="stat-pill"
-            style={{ borderColor: 'var(--border-subtle)' }}
-            title="Calibrated macroscopic physical indicators for active frame"
+            title="Calibrated physical metrics for selected frame (Mode B)"
             data-testid="active-frame-macro-metrics"
           >
             {activeEntry.density_ped_m2 != null && (
               <span style={{ marginRight: '8px' }}>
-                <span className="stat-pill-label">Density: </span>
+                <span className="stat-pill-label">Physical Density: </span>
                 <span className="stat-pill-value">{activeEntry.density_ped_m2.toFixed(2)} ped/m²</span>
               </span>
             )}
             {activeEntry.mean_speed_mps != null && (
               <span>
-                <span className="stat-pill-label">Speed: </span>
+                <span className="stat-pill-label">Physical Speed: </span>
                 <span className="stat-pill-value">{activeEntry.mean_speed_mps.toFixed(2)} m/s</span>
               </span>
             )}
@@ -310,19 +306,20 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
                 ? 'timeline-segment-safe'
                 : 'timeline-segment-neutral';
 
+            const pedCount = entry.density_assisted_count ?? entry.pedestrian_count ?? entry.active_tracks ?? '—';
+            const fNum = entry.frame_index ?? idx;
+            const tSec = (fNum / safeFps).toFixed(2);
+
             return (
               <div
                 key={entry.frame_index ?? idx}
-                className={`timeline-segment ${segmentClass} ${
-                  isSelected ? 'active-segment' : ''
-                }`}
-                title={`Frame #${entry.frame_index ?? idx}: ${r}`}
+                className={`timeline-segment ${segmentClass} ${isSelected ? 'active-segment' : ''}`}
+                title={`Frame #${fNum} (${tSec}s) • State: ${r} (Heuristic) • Observed: ${pedCount} peds`}
                 data-testid={`timeline-tick-${idx}`}
               />
             );
           })}
 
-          {/* Scrubber Playhead Line */}
           <div
             className="timeline-scrubber-playhead"
             style={{ left: `${playheadPercent}%` }}
@@ -336,7 +333,7 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
         <div className="playback-controls">
           <button
             type="button"
-            className="glass-button"
+            className="btn btn-outline btn-sm"
             onClick={() => {
               setIsPlaying(false);
               onSelectFrame(0);
@@ -344,45 +341,42 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
             disabled={clampedIndex === 0}
             title="Jump to Start"
             aria-label="Jump to first frame"
-            style={{ padding: '6px 10px' }}
           >
             ⏮
           </button>
           <button
             type="button"
-            className="glass-button"
+            className="btn btn-outline btn-sm"
             onClick={() => handleStep(-1)}
             disabled={clampedIndex === 0}
             title="Previous Frame"
             aria-label="Step to previous frame"
-            style={{ padding: '6px 12px' }}
           >
             ◀
           </button>
           <button
             type="button"
-            className="glass-button glass-button-primary"
+            className="btn btn-primary btn-sm"
             onClick={togglePlay}
             title={isPlaying ? 'Pause' : 'Play Simulation'}
             aria-label={isPlaying ? 'Pause timeline playback' : 'Play timeline playback'}
-            style={{ padding: '6px 16px', minWidth: '70px' }}
+            style={{ minWidth: '80px' }}
           >
             {isPlaying ? '⏸ Pause' : '▶ Play'}
           </button>
           <button
             type="button"
-            className="glass-button"
+            className="btn btn-outline btn-sm"
             onClick={() => handleStep(1)}
             disabled={clampedIndex >= totalFrames - 1}
             title="Next Frame"
             aria-label="Step to next frame"
-            style={{ padding: '6px 12px' }}
           >
             ▶
           </button>
           <button
             type="button"
-            className="glass-button"
+            className="btn btn-outline btn-sm"
             onClick={() => {
               setIsPlaying(false);
               onSelectFrame(totalFrames - 1);
@@ -390,13 +384,11 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
             disabled={clampedIndex >= totalFrames - 1}
             title="Jump to End"
             aria-label="Jump to last frame"
-            style={{ padding: '6px 10px' }}
           >
             ⏭
           </button>
         </div>
 
-        {/* Range Slider Scrubber */}
         <div className="scrubber-slider-wrapper">
           <input
             type="range"
@@ -415,19 +407,42 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
             aria-valuetext={`Frame ${clampedIndex + 1} of ${totalFrames}`}
             data-testid="timeline-scrubber-slider"
           />
-          <span
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: '12px',
-              color: 'var(--text-muted)',
-              minWidth: '55px',
-              textAlign: 'right',
-            }}
-          >
+          <span className="mono-value" style={{ fontSize: '12px', color: 'var(--color-text-secondary)', minWidth: '58px', textAlign: 'right' }}>
             {activeTimestamp}s
           </span>
         </div>
       </div>
+
+      {/* Notable Events / Transitions */}
+      {transitions.length > 0 && (
+        <div
+          style={{
+            marginTop: '12px',
+            paddingTop: '10px',
+            borderTop: '1px solid var(--color-border-subtle)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <span className="caption" style={{ fontWeight: 700 }}>NOTABLE TRANSITIONS:</span>
+          {transitions.map((tr) => (
+            <button
+              key={tr.sampleIdx}
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => {
+                setIsPlaying(false);
+                onSelectFrame(tr.sampleIdx);
+              }}
+              style={{ fontSize: '11px', padding: '3px 8px' }}
+            >
+              {tr.description}
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 };

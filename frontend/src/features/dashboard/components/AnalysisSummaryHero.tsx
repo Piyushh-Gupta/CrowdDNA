@@ -1,0 +1,318 @@
+import type { FC } from 'react';
+import { Link } from 'react-router-dom';
+import { apiClient } from '../../../api/client';
+import type { CountingModeType, JobResponse, TimelineEntryDTO } from '../../../api/types';
+
+export interface AnalysisSummaryHeroProps {
+  job: JobResponse;
+  onJumpToFrame?: (frameIndex: number) => void;
+  onJumpToVideo?: () => void;
+}
+
+const MODE_LABELS: Record<string, string> = {
+  discrete_tracking: 'Discrete Tracking (YOLOv8n + ByteTrack)',
+  hybrid: 'Density-Assisted Hybrid (YOLOv8n + ByteTrack + CSRNet)',
+  standalone_density: 'Standalone Density Map (CSRNet VGG-16)',
+};
+
+export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
+  job,
+  onJumpToFrame,
+  onJumpToVideo,
+}) => {
+  const result = job.result;
+  const timeline: TimelineEntryDTO[] = result?.timeline || [];
+  const meta = result?.metadata;
+  const isCalibrated = Boolean(result?.calibration?.is_calibrated);
+  const countingMode = (job.counting_mode as CountingModeType) || 'discrete_tracking';
+
+  // Derive strictly from backend timeline observations (no invented metrics)
+  let minCount = Infinity;
+  let maxCount = 0;
+  let maxCountSampleIdx = 0;
+  let maxUniqueIds = 0;
+  let maxCoveragePct = 0;
+  let hasCsrnet = false;
+  let maxCsrnetCount = 0;
+
+  let safeFrames = 0;
+  let congestingFrames = 0;
+  let criticalFrames = 0;
+  let peakElevatedIndicator: { name: string; state: string; sampleIdx: number; frameIdx: number } | null = null;
+
+  timeline.forEach((entry, idx) => {
+    const obsCount = entry.density_assisted_count ?? entry.pedestrian_count ?? entry.active_tracks ?? 0;
+    if (obsCount < minCount) minCount = obsCount;
+    if (obsCount > maxCount) {
+      maxCount = obsCount;
+      maxCountSampleIdx = idx;
+    }
+    if (typeof entry.unique_identities === 'number' && entry.unique_identities > maxUniqueIds) {
+      maxUniqueIds = entry.unique_identities;
+    }
+    if (typeof entry.bbox_coverage_proxy === 'number' && entry.bbox_coverage_proxy * 100 > maxCoveragePct) {
+      maxCoveragePct = entry.bbox_coverage_proxy * 100;
+    }
+    if (typeof entry.density_map_count === 'number') {
+      hasCsrnet = true;
+      maxCsrnetCount = Math.max(maxCsrnetCount, entry.density_map_count);
+    }
+
+    const label = (entry.predictions?.[0]?.label || '').toLowerCase();
+    if (label.includes('critical') || label.includes('gridlock')) criticalFrames += 1;
+    else if (label.includes('congest')) congestingFrames += 1;
+    else if (label.includes('safe')) safeFrames += 1;
+
+    (entry.indicators || []).forEach((ind) => {
+      if (ind.state === 'CRITICAL' || ind.state === 'HIGH' || ind.state === 'ELEVATED') {
+        const rank = (s: string) => (s === 'CRITICAL' ? 3 : s === 'HIGH' ? 2 : 1);
+        if (!peakElevatedIndicator || rank(ind.state) > rank(peakElevatedIndicator.state)) {
+          peakElevatedIndicator = {
+            name: ind.name,
+            state: ind.state,
+            sampleIdx: idx,
+            frameIdx: entry.frame_index ?? idx,
+          };
+        }
+      }
+    });
+  });
+
+  if (minCount === Infinity) minCount = 0;
+
+  const classifiedFrames = safeFrames + congestingFrames + criticalFrames;
+  const dominantRegime =
+    criticalFrames > 0
+      ? 'Severe Gridlock / Critical Heuristic Alert Detected'
+      : congestingFrames > 0
+      ? 'Transient Congestion Heuristic Flagged'
+      : safeFrames > 0
+      ? 'Nominal Uncongested Flow Regime (Heuristic)'
+      : 'Pedestrian Tracking Complete (Classifier Window Warmup)';
+
+  const peakSample = timeline[maxCountSampleIdx];
+  const peakFrameNumber = peakSample?.frame_index ?? maxCountSampleIdx;
+  const durationDisplay = meta ? `${meta.duration_seconds.toFixed(2)}s` : '—';
+
+  return (
+    <section
+      className="card"
+      data-testid="analysis-summary-hero"
+      aria-labelledby="analysis-summary-heading"
+      style={{
+        borderLeft: '4px solid #FEAE0F',
+        padding: '22px 24px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '18px',
+      }}
+    >
+      {/* Top Status & Context Row */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px',
+          borderBottom: '1px solid var(--color-border-subtle)',
+          paddingBottom: '12px',
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+          <span className="badge badge-safe">ANALYSIS COMPLETED</span>
+          <span className="badge badge-neutral">
+            {job.source_filename || `Job ${job.job_id.slice(0, 8)}`}
+          </span>
+          <span className="badge badge-warning">
+            {isCalibrated ? 'MODE B: PHYSICAL METRIC (m²)' : 'MODE A: IMAGE PROXY (px)'}
+          </span>
+          <span className="badge badge-neutral" title="Risk states and M3.5 indicators are uncalibrated heuristics">
+            UNVALIDATED_EXPERIMENTAL_HEURISTIC
+          </span>
+        </div>
+
+        <span
+          className="mono-value"
+          style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}
+        >
+          {MODE_LABELS[countingMode] || countingMode}
+        </span>
+      </div>
+
+      {/* Headline Finding Synthesis */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <h2
+          id="analysis-summary-heading"
+          style={{ margin: 0, fontSize: '21px', fontWeight: 700, color: 'var(--color-ink)', lineHeight: 1.25 }}
+        >
+          {dominantRegime}
+        </h2>
+        <p style={{ margin: 0, fontSize: '14px', color: 'var(--color-text-secondary)', lineHeight: 1.55, maxWidth: '88ch' }}>
+          Across <strong>{timeline.length} sampled frames</strong>
+          {meta ? ` (${durationDisplay} @ ${meta.fps.toFixed(1)} FPS, ${meta.width}×${meta.height}, sample step ${meta.sample_rate}×)` : ''},
+          CrowdDNA directly detected between <strong>{minCount}</strong> and <strong>{maxCount}</strong> pedestrians per frame
+          {maxUniqueIds > 0 ? ` (${maxUniqueIds} cumulative ByteTrack identities across the clip)` : ''}.
+          {hasCsrnet ? ` CSRNet density map integral peaked at ${maxCsrnetCount.toFixed(1)} heads.` : ''}
+          {' '}Peak image-space bounding-box saturation reached <strong>{maxCoveragePct.toFixed(1)}%</strong>.
+          {peakElevatedIndicator && (
+            <>
+              {' '}Highest heuristic indicator state: <strong>{(peakElevatedIndicator as { name: string; state: string }).name}</strong> ({(peakElevatedIndicator as { name: string; state: string }).state}).
+            </>
+          )}
+        </p>
+      </div>
+
+      {/* Primary Hierarchical Findings (3 Focused Pillars, NOT an undifferentiated metric grid) */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+          gap: '14px',
+        }}
+      >
+        <div
+          style={{
+            padding: '14px 16px',
+            backgroundColor: 'var(--color-surface)',
+            border: '1px solid var(--color-border)',
+          }}
+        >
+          <div className="caption" style={{ fontWeight: 700, letterSpacing: '0.04em' }}>
+            1. DIRECT PEDESTRIAN OBSERVATION
+          </div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '6px' }}>
+            <span style={{ fontSize: '28px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--color-ink)' }}>
+              {maxCount}
+            </span>
+            <span className="body-secondary" style={{ fontSize: '13px' }}>
+              peak pedestrians (Frame #{peakFrameNumber})
+            </span>
+          </div>
+          <div className="caption" style={{ marginTop: '4px' }}>
+            Range: {minCount}–{maxCount} peds • Cumulative unique track IDs: {maxUniqueIds}
+          </div>
+        </div>
+
+        <div
+          style={{
+            padding: '14px 16px',
+            backgroundColor: 'var(--color-surface)',
+            border: '1px solid var(--color-border)',
+          }}
+        >
+          <div className="caption" style={{ fontWeight: 700, letterSpacing: '0.04em' }}>
+            2. SCENE REGIME &amp; INDICATORS
+          </div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '6px' }}>
+            <span style={{ fontSize: '20px', fontWeight: 700, color: 'var(--color-ink)' }}>
+              {criticalFrames > 0
+                ? `${criticalFrames} Critical`
+                : congestingFrames > 0
+                ? `${congestingFrames} Congesting`
+                : classifiedFrames > 0
+                ? `${safeFrames}/${timeline.length} Safe`
+                : `${timeline.length}/${timeline.length} Warmup`}
+            </span>
+            <span className="body-secondary" style={{ fontSize: '12px' }}>
+              sampled frames
+            </span>
+          </div>
+          <div className="caption" style={{ marginTop: '4px' }}>
+            {classifiedFrames === 0
+              ? 'Clip has fewer sampled frames than the sequence classifier warmup window; per-frame YOLO counts & M3.5 indicators remain active.'
+              : isCalibrated
+              ? `Calibrated ground area: ${result?.calibration?.calibrated_area_m2?.toFixed(1) ?? '—'} m²`
+              : 'Uncalibrated Mode A: physical ped/m² and m/s withheld; heuristic rules evaluated on counts & pixel flow.'}
+          </div>
+        </div>
+
+        <div
+          style={{
+            padding: '14px 16px',
+            backgroundColor: 'var(--color-surface)',
+            border: '1px solid var(--color-border)',
+          }}
+        >
+          <div className="caption" style={{ fontWeight: 700, letterSpacing: '0.04em' }}>
+            3. EVIDENCE &amp; VERIFICATION BOUNDARY
+          </div>
+          <p className="caption" style={{ margin: '6px 0 0', lineHeight: 1.45, color: 'var(--color-text-secondary)' }}>
+            Bounding boxes and tracks are observed YOLO/ByteTrack outputs. Coverage proxies, risk states, and 8 M3.5 indicators are unvalidated engineering heuristics — they do not predict crowd crush, panic, or emergencies.
+          </p>
+        </div>
+      </div>
+
+      {/* Action & Navigation Bar */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          paddingTop: '4px',
+        }}
+      >
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          {onJumpToFrame && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                onJumpToFrame(maxCountSampleIdx);
+                onJumpToVideo?.();
+              }}
+              data-testid="jump-peak-frame-btn"
+            >
+              Inspect Peak Frame (#{peakFrameNumber})
+            </button>
+          )}
+          {peakElevatedIndicator && onJumpToFrame && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                onJumpToFrame((peakElevatedIndicator as { sampleIdx: number }).sampleIdx);
+                onJumpToVideo?.();
+              }}
+            >
+              Jump to Peak {(peakElevatedIndicator as { name: string }).name} (#
+              {(peakElevatedIndicator as { frameIdx: number }).frameIdx})
+            </button>
+          )}
+          <a
+            href={apiClient.getVideoUrl(job.job_id)}
+            download={`annotated_${job.job_id}.mp4`}
+            className="btn btn-outline btn-sm"
+          >
+            Download MP4
+          </a>
+          <a
+            href={apiClient.getExportCsvUrl(job.job_id)}
+            download={`crowddna_${job.job_id}.csv`}
+            className="btn btn-outline btn-sm"
+          >
+            Export CSV
+          </a>
+          <a
+            href={apiClient.getExportJsonUrl(job.job_id)}
+            download={`crowddna_${job.job_id}.json`}
+            className="btn btn-outline btn-sm"
+          >
+            Export JSON
+          </a>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          <Link to={`/analytics?job_id=${encodeURIComponent(job.job_id)}`} className="btn btn-secondary btn-sm">
+            Analytics Curves
+          </Link>
+          <Link to={`/spatial?job_id=${encodeURIComponent(job.job_id)}`} className="btn btn-secondary btn-sm">
+            Spatial &amp; Calibration
+          </Link>
+        </div>
+      </div>
+    </section>
+  );
+};
