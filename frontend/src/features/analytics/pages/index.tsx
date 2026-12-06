@@ -60,7 +60,10 @@ export function AnalyticsPage() {
     };
   }, [urlJobId]);
 
-  const timeline: TimelineEntryDTO[] = selectedJob?.result?.timeline || [];
+  const timeline: TimelineEntryDTO[] = useMemo(
+    () => selectedJob?.result?.timeline ?? [],
+    [selectedJob],
+  );
   const meta = selectedJob?.result?.metadata;
   const safeFps = meta?.fps && meta.fps > 0 ? meta.fps : 25;
   const activeFrameEntry = timeline[Math.min(activeFrameIndex, Math.max(0, timeline.length - 1))] ?? null;

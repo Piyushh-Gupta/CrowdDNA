@@ -3,12 +3,14 @@ import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
 import type { CountingModeType, JobResponse, SampleVideoInfo } from '../../../api/types';
 import { loadPreferences } from '../../../stores/preferencesStore';
+import { AnalysisSummaryHero } from '../../dashboard/components/AnalysisSummaryHero';
 import { CalibrationBanner } from '../../dashboard/components/CalibrationBanner';
 import { VideoMetadataCard } from '../../dashboard/components/VideoMetadataCard';
 import { RiskTimeline } from '../../dashboard/components/RiskTimeline';
 import { RegionRiskBreakdown } from '../../dashboard/components/RegionRiskBreakdown';
 import { CrowdIntelligenceCard } from '../../dashboard/components/CrowdIntelligenceCard';
 import { OutputVideoCard } from '../../dashboard/components/OutputVideoCard';
+import '../../dashboard/dashboard.css';
 import './InferencePage.css';
 
 /** Maximum allowed video upload size: 200 Megabytes */
@@ -76,6 +78,7 @@ export default function InferencePage(): React.ReactElement {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const videoEvidenceRef = useRef<HTMLDivElement>(null);
 
   // Upload & Form State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -780,40 +783,76 @@ export default function InferencePage(): React.ReactElement {
       {/* Integrated Completed Results Workspace */}
       {currentJob?.status === 'completed' && timeline.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="completed-results-workspace">
+          {/* A. Prominent Analysis Summary Hero — immediate clarity on findings, mode & scope */}
+          <AnalysisSummaryHero
+            job={currentJob}
+            onJumpToFrame={setActiveFrameIndex}
+            onJumpToVideo={() => {
+              videoEvidenceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+          />
+
           <CalibrationBanner
             calibration={currentJob.result?.calibration}
             modelInfo={currentJob.result?.model_info}
           />
 
-          <VideoMetadataCard metadata={metadata} />
+          {/* B. Primary Video Evidence & Synchronized Timeline */}
+          <div ref={videoEvidenceRef} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <OutputVideoCard
+              outputVideoPath={currentJob.result?.output_video_path}
+              jobId={currentJob.job_id}
+              timeline={timeline}
+              fps={fps}
+              activeFrameIndex={activeFrameIndex}
+              onFrameScrub={setActiveFrameIndex}
+            />
 
-          <OutputVideoCard
-            outputVideoPath={currentJob.result?.output_video_path}
-            jobId={currentJob.job_id}
-            timeline={timeline}
-            fps={fps}
-            activeFrameIndex={activeFrameIndex}
-            onFrameScrub={setActiveFrameIndex}
-          />
+            <RiskTimeline
+              timeline={timeline}
+              fps={fps}
+              activeFrameIndex={activeFrameIndex}
+              onSelectFrame={setActiveFrameIndex}
+            />
+          </div>
 
-          <RiskTimeline
-            timeline={timeline}
-            fps={fps}
-            activeFrameIndex={activeFrameIndex}
-            onSelectFrame={setActiveFrameIndex}
-          />
-
+          {/* C. Macroscopic Scene Flow Assessment & Confidence Provenance */}
           <RegionRiskBreakdown
             activeFrameEntry={activeFrameEntry}
             frameIndex={activeFrameIndex}
             fps={fps}
+            isCalibrated={Boolean(currentJob.result?.calibration?.is_calibrated)}
+            modelName={currentJob.result?.model_info?.name}
           />
 
+          {/* D. Categorized Telemetry & 6-Part Scientific Indicator Explanations */}
           <CrowdIntelligenceCard
             activeFrameEntry={activeFrameEntry}
             frameIndex={activeFrameIndex}
             fps={fps}
+            metadata={metadata}
           />
+
+          {/* E. Collapsible Technical Stream Metadata (progressive disclosure) */}
+          <details
+            className="card"
+            style={{ padding: '14px 18px' }}
+          >
+            <summary
+              style={{
+                cursor: 'pointer',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '12px',
+                fontWeight: 700,
+                color: 'var(--color-ink)',
+              }}
+            >
+              Technical Stream Metadata ({metadata ? `${metadata.width}×${metadata.height} • ${metadata.fps.toFixed(1)} FPS • ${metadata.frame_count} frames` : 'Expand'})
+            </summary>
+            <div style={{ marginTop: '14px' }}>
+              <VideoMetadataCard metadata={metadata} />
+            </div>
+          </details>
         </div>
       )}
     </div>

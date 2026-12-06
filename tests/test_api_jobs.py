@@ -1010,3 +1010,31 @@ def test_submit_sample_inference_validation_and_submission(
     assert body["job_id"] == "sample-job-123"
     assert body["source_filename"] == "sample_test.mp4"
     assert captured.get("enable_density_estimation") is True
+
+
+def test_job_manager_cleans_up_posix_style_tempdir_without_temp_substring(
+    clean_job_manager: JobManager,
+    monkeypatch,
+    tmp_path: Path,
+):
+    """Ensure JobManager tracks and deletes files under system tempdir even if path lacks 'temp'."""
+    import tempfile as _tempfile
+
+    posix_like_dir = tmp_path / "runner_scratch"
+    posix_like_dir.mkdir(parents=True, exist_ok=True)
+    scratch_video = posix_like_dir / "sample_clip.mp4"
+    scratch_video.write_bytes(b"video-bytes")
+
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(posix_like_dir))
+    done_evt = threading.Event()
+
+    def quick_task(job_id, video_path, enable_calibration, cancel_event):
+        done_evt.set()
+        return InferenceResultDTO(output_video_path="/out/ok.mp4")
+
+    resp = clean_job_manager.submit_job(video_path=scratch_video, task_fn=quick_task)
+    assert done_evt.wait(timeout=2.0)
+    time.sleep(0.1)
+
+    assert clean_job_manager.get_job(resp.job_id).status == JobStatusEnum.COMPLETED
+    assert not scratch_video.exists()

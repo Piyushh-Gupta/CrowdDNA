@@ -78,41 +78,41 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
       const entry = timeline[frameIdx];
       if (!entry) return;
 
-      // Top-left compact telemetry HUD banner
-      ctx.fillStyle = 'rgba(11, 15, 25, 0.84)';
-      ctx.fillRect(12, 12, 300, 64);
-      ctx.strokeStyle = 'rgba(254, 174, 15, 0.5)';
+      // Top-left compact telemetry HUD banner separating observed counts from heuristic label
+      ctx.fillStyle = 'rgba(23, 21, 18, 0.86)';
+      ctx.fillRect(12, 12, 316, 66);
+      ctx.strokeStyle = 'rgba(254, 174, 15, 0.7)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(12, 12, 300, 64);
+      ctx.strokeRect(12, 12, 316, 66);
 
       const safeFps = fps > 0 ? fps : 30;
       const actualFrameNum = entry.frame_index ?? frameIdx;
       const timeSec = (actualFrameNum / safeFps).toFixed(2);
 
-      ctx.fillStyle = '#9ca3af';
-      ctx.font = '11px "Space Mono", monospace';
-      ctx.fillText(`SAMPLED FRAME #${actualFrameNum} | T: ${timeSec}s`, 22, 28);
+      ctx.fillStyle = '#D4CFC7';
+      ctx.font = '11px "JetBrains Mono", monospace';
+      ctx.fillText(`FRAME #${actualFrameNum} | T: ${timeSec}s`, 22, 28);
 
       const pedCount =
         entry.density_assisted_count ??
         entry.pedestrian_count ??
         entry.active_tracks ??
         0;
-      ctx.fillStyle = '#f3f4f6';
-      ctx.font = 'bold 14px "Space Grotesk", sans-serif';
-      ctx.fillText(`COUNT: ${pedCount} (${entry.estimation_method || 'DISCRETE_TRACK'})`, 22, 47);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 14px "Inter", sans-serif';
+      ctx.fillText(`OBS: ${pedCount} peds (${entry.estimation_method || 'DISCRETE_TRACK'})`, 22, 47);
 
       const risk = entry.predictions?.[0];
       const riskLabel = risk?.label || entry.status || 'AVAILABLE';
       let badgeColor = '#10b981';
       if (riskLabel.toLowerCase().includes('congest')) badgeColor = '#feae0f';
-      if (riskLabel.toLowerCase().includes('critical')) badgeColor = '#ef4444';
+      if (riskLabel.toLowerCase().includes('critical') || riskLabel.toLowerCase().includes('gridlock')) badgeColor = '#ef4444';
       if (riskLabel === 'INSUFFICIENT_DATA' || riskLabel === 'UNAVAILABLE') badgeColor = '#9ca3af';
 
       ctx.fillStyle = badgeColor;
-      ctx.fillRect(22, 56, 8, 8);
-      ctx.font = 'bold 11px "Space Mono", monospace';
-      ctx.fillText(riskLabel.toUpperCase(), 36, 64);
+      ctx.fillRect(22, 57, 8, 8);
+      ctx.font = 'bold 11px "JetBrains Mono", monospace';
+      ctx.fillText(`HEURISTIC: ${riskLabel.toUpperCase()}`, 36, 65);
 
       // Top-right CSRNet density pill only when genuine CSRNet map count exists
       if (entry.density_map_count !== undefined && entry.density_map_count !== null) {
@@ -241,7 +241,7 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
           style={{
             width: '100%',
             display: videoError ? 'none' : 'block',
-            maxHeight: '460px',
+            maxHeight: '560px',
             objectFit: 'contain',
           }}
         />

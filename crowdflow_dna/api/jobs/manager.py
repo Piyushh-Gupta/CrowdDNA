@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import tempfile
 import threading
 from typing import Any, Callable, Dict, List, Optional, Union
 import uuid
@@ -239,11 +240,21 @@ class JobManager:
         now = datetime.now(timezone.utc)
         video_path_obj = Path(video_path)
 
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        try:
+            in_temp_dir = video_path_obj.resolve().is_relative_to(temp_root)
+        except (OSError, ValueError):
+            in_temp_dir = False
+
+        normalized_path = str(video_path_obj).replace("\\", "/").lower()
         tracked_files: List[Path] = []
         if temp_files is not None:
             tracked_files = [Path(f) for f in temp_files]
         elif video_path_obj.exists() and (
-            "temp" in str(video_path_obj).lower() or "upload" in str(video_path_obj).lower()
+            in_temp_dir
+            or "/tmp/" in normalized_path
+            or "temp" in normalized_path
+            or "upload" in normalized_path
         ):
             tracked_files = [video_path_obj]
 
