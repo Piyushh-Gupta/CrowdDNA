@@ -105,6 +105,29 @@ class VideoIngestor:
         )
         return frames_iterator, metadata
 
+    def iter_sampled_frames(
+        self,
+        video_path: str,
+        deadline: float,
+    ) -> Tuple[Iterator[Tuple[int, int, float, np.ndarray]], Dict[str, Any]]:
+        """Load video and yield ``(source_zero_idx, source_one_idx, timestamp_s, frame)``.
+
+        Preserves exact source frame indices and presentation timestamps derived from
+        original source FPS regardless of sampling interval ``sample_rate``.
+        """
+        frames_iter, metadata = self.load(video_path, deadline)
+        fps = float(metadata.get("fps", 25.0))
+        sample_rate = max(1, int(metadata.get("sample_rate", 1)))
+
+        def _indexed_iter() -> Iterator[Tuple[int, int, float, np.ndarray]]:
+            for proc_idx, frame in enumerate(frames_iter):
+                src_zero = proc_idx * sample_rate
+                src_one = src_zero + 1
+                ts_s = round(float(src_zero) / fps, 6) if fps > 0.0 else float(proc_idx)
+                yield src_zero, src_one, ts_s, frame
+
+        return _indexed_iter(), metadata
+
     def _validate_extension(self, path: Path) -> None:
         ext = path.suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:

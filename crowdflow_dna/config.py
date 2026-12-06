@@ -14,11 +14,24 @@ Do not collapse this boundary.
 # Video Ingestion
 MAX_FILE_SIZE_MB = 200
 MAX_DURATION_SECONDS = 300
-FRAME_SAMPLE_RATE = 5  # Process every 5th frame to meet latency targets
+FRAME_SAMPLE_RATE = 3  # Process every 3rd frame (e.g., 8.33 FPS at 25 FPS)
 
 # Detection & Tracking
-CONFIDENCE_THRESHOLD = 0.5
+DETECTOR_MODEL_PATH = "yolov8s.pt"
+DETECTOR_FALLBACK_MODEL_PATH = "yolov8n.pt"
+DETECTOR_IMGSZ = 1600
+DETECTOR_CPU_IMGSZ = 1280
+CONFIDENCE_THRESHOLD = 0.12
+NMS_IOU_THRESHOLD = 0.65
+DETECTOR_MAX_DET = 1000
 IOU_THRESHOLD = 0.45
+TRACKER_TYPE = "botsort"
+TRACKER_HIGH_THRESH = 0.16
+TRACKER_LOW_THRESH = 0.10
+TRACKER_NEW_THRESH = 0.14
+TRACKER_BUFFER = 45
+TRACKER_MATCH_THRESH = 0.88
+TRACKER_FUSE_SCORE = False
 
 # Graph Construction
 PROXIMITY_RADIUS = 50.0  # Pixels (distance threshold for edges)
