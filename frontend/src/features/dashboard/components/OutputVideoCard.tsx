@@ -10,6 +10,7 @@ export interface OutputVideoCardProps {
   fps?: number;
   onFrameScrub?: (frameIndex: number) => void;
   activeFrameIndex?: number;
+  hasMotTracks?: boolean;
 }
 
 export const OutputVideoCard: FC<OutputVideoCardProps> = ({
@@ -19,6 +20,7 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({
   fps = 25,
   onFrameScrub,
   activeFrameIndex,
+  hasMotTracks = true,
 }) => {
   const [copied, setCopied] = useState(false);
 
@@ -48,7 +50,7 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({
             Annotated Video Evidence &amp; Telemetry Overlay
           </h2>
           <p className="caption" style={{ margin: '4px 0 0' }}>
-            YOLOv8n detections, ByteTrack IDs, and synchronized frame telemetry overlaid along playback.
+            Detections, active track IDs, and synchronized frame telemetry overlaid along playback.
           </p>
         </div>
         {outputVideoPath ? (
@@ -125,6 +127,25 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({
                   >
                     Full JSON
                   </a>
+                  {hasMotTracks ? (
+                    <a
+                      href={apiClient.getExportMotUrl(jobId)}
+                      download={`crowddna_job_${jobId}_mot.txt`}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      MOT Tracks (.txt)
+                    </a>
+                  ) : (
+                    <span
+                      className="btn btn-secondary btn-sm"
+                      data-testid="video-mot-unavailable"
+                      aria-disabled="true"
+                      style={{ opacity: 0.55, cursor: 'not-allowed' }}
+                      title="MOT track predictions are unavailable for this historical or density-only job"
+                    >
+                      MOT Tracks Unavailable
+                    </span>
+                  )}
                 </>
               )}
             </div>

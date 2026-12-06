@@ -86,8 +86,8 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
       ctx.strokeRect(12, 12, 316, 66);
 
       const safeFps = fps > 0 ? fps : 30;
-      const actualFrameNum = entry.frame_index ?? frameIdx;
-      const timeSec = (actualFrameNum / safeFps).toFixed(2);
+      const actualFrameNum = entry.source_frame_index ?? entry.frame_index ?? frameIdx;
+      const timeSec = (entry.timestamp_s != null ? entry.timestamp_s : (entry.frame_index ?? frameIdx) / safeFps).toFixed(2);
 
       ctx.fillStyle = '#D4CFC7';
       ctx.font = '11px "JetBrains Mono", monospace';
@@ -293,6 +293,9 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
 
         <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)' }}>
           SAMPLE {timeline.length > 0 ? currentFrame + 1 : 0} / {timeline.length}
+          {timeline[currentFrame]?.source_frame_index != null
+            ? ` • SRC #${timeline[currentFrame].source_frame_index}`
+            : ''}
         </span>
       </div>
     </div>

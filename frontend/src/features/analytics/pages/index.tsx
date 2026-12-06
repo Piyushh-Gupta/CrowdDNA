@@ -110,7 +110,13 @@ export function AnalyticsPage() {
       const method = entry.estimation_method || 'discrete_detection';
       methodCounts[method] = (methodCounts[method] || 0) + 1;
 
-      const label = entry.predictions?.[0]?.label || 'Safe';
+      const primaryPred = entry.predictions?.[0];
+      const label =
+        entry.status === 'CALIBRATION_REQUIRED' ||
+        primaryPred?.status === 'CALIBRATION_REQUIRED' ||
+        primaryPred?.label === 'CALIBRATION_REQUIRED'
+          ? 'CALIBRATION_REQUIRED'
+          : primaryPred?.label || entry.status || 'UNAVAILABLE';
       riskCounts[label] = (riskCounts[label] || 0) + 1;
     });
 

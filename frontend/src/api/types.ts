@@ -66,6 +66,9 @@ export interface IndicatorDTO {
   window_duration_s: number;
   explanation: string;
   confidence: number;
+  evidence_quality?: string | null;
+  confidence_semantics?: string | null;
+  validation_status?: string | null;
   evidence: Record<string, unknown>;
 }
 
@@ -93,6 +96,8 @@ export interface VirtualLineDTO {
 
 export interface TimelineEntryDTO {
   frame_index: number;
+  source_frame_index?: number | null;
+  timestamp_s?: number | null;
   predictions: RiskPredictionDTO[];
   status?: PredictionStatusType;
   scope?: PredictionScopeType;
@@ -120,6 +125,12 @@ export interface VideoMetadataDTO {
   frame_count: number;
   duration_seconds: number;
   sample_rate: number;
+  effective_fps?: number | null;
+  analyzed_frames?: number | null;
+  detector_model?: string | null;
+  detector_imgsz?: number | null;
+  detector_conf?: number | null;
+  tracker_type?: string | null;
 }
 
 export interface InferenceResultDTO {
@@ -131,6 +142,8 @@ export interface InferenceResultDTO {
   virtual_lines?: VirtualLineDTO[];
   active_indicators?: IndicatorDTO[];
   measurement_summary?: Record<string, unknown> | null;
+  mot_predictions?: Array<Record<string, unknown>> | null;
+  has_mot_predictions?: boolean | null;
 }
 
 export interface JobResponse {

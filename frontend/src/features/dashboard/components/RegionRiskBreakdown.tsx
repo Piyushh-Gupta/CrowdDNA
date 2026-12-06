@@ -43,8 +43,12 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
 }) => {
   const predictions: RiskPredictionDTO[] = activeFrameEntry?.predictions || [];
   const safeFps = fps > 0 ? fps : 30;
-  const frameNum = activeFrameEntry?.frame_index ?? frameIndex;
-  const timestamp = (frameNum / safeFps).toFixed(2);
+  const frameNum = activeFrameEntry?.source_frame_index ?? activeFrameEntry?.frame_index ?? frameIndex;
+  const timestamp = (
+    activeFrameEntry?.timestamp_s != null
+      ? activeFrameEntry.timestamp_s
+      : (activeFrameEntry?.frame_index ?? frameIndex) / safeFps
+  ).toFixed(2);
 
   const isSceneScope =
     predictions.length > 0 &&
@@ -98,13 +102,17 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
         <div className="scene-assessment-container" data-testid="scene-risk-card">
           {(() => {
             const p = predictions[0];
-            const confPct = Math.min(100, Math.max(0, p.confidence * 100));
-            const color = getRiskColor(p.label);
-            const isCalReq =
-              !isCalibrated ||
+            const isGateActive =
               p.status === 'CALIBRATION_REQUIRED' ||
+              p.label === 'CALIBRATION_REQUIRED' ||
               activeFrameEntry?.status === 'CALIBRATION_REQUIRED';
-            const confAudit = auditSceneConfidence(!isCalReq, modelName, p.confidence);
+            const isCalReq = isGateActive || !isCalibrated;
+            const displayLabel = isGateActive ? 'CALIBRATION_REQUIRED' : p.label;
+            const confPct = isGateActive ? 0 : Math.min(100, Math.max(0, p.confidence * 100));
+            const color = isGateActive
+              ? { fill: 'var(--color-border-strong, #9ca3af)', text: 'var(--color-text-secondary)' }
+              : getRiskColor(displayLabel);
+            const confAudit = auditSceneConfidence(!isCalReq, modelName, isGateActive ? 0 : p.confidence);
 
             return (
               <div className="region-item-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -114,21 +122,27 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                       Global Scene Flow Assessment
                     </span>
                     <div className="caption">
-                      Evaluated across full camera view • Classification is{' '}
-                      {isCalReq ? 'uncalibrated heuristic' : 'calibrated metric classification'}
+                      Evaluated across full camera view •{' '}
+                      {isGateActive
+                        ? 'Classification gated (Calibration Required)'
+                        : isCalReq
+                        ? 'Uncalibrated heuristic'
+                        : 'Calibrated metric classification'}
                     </div>
                   </div>
                   <span
                     className={`badge ${
-                      p.label.toLowerCase().includes('critical') || p.label.toLowerCase().includes('gridlock')
+                      isGateActive
+                        ? 'badge-warning'
+                        : displayLabel.toLowerCase().includes('critical') || displayLabel.toLowerCase().includes('gridlock')
                         ? 'badge-critical'
-                        : p.label.toLowerCase().includes('congest')
+                        : displayLabel.toLowerCase().includes('congest')
                         ? 'badge-warning'
                         : 'badge-safe'
                     }`}
                     data-testid="scene-risk-label"
                   >
-                    {p.label}
+                    {displayLabel}
                   </span>
                 </div>
 
@@ -138,14 +152,18 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                     className="callout callout-warning"
                     style={{ margin: 0, padding: '10px 12px', fontSize: '12px' }}
                   >
-                    <strong>Camera uncalibrated (Mode A):</strong> Physical density (ped/m²) and speed (m/s) remain unavailable. Classification falls back to pixel-count Fruin rule heuristics (&lt;10 Safe, 10–29 Congesting).
+                    <strong>Camera uncalibrated (Mode A):</strong> Physical density (ped/m²) and speed (m/s) are unavailable. Fail-closed gating withholds Safe/Congesting/Critical labels until verified ground-plane calibration is supplied.
                   </div>
                 )}
 
                 <div className="confidence-bar-container">
                   <div className="confidence-bar-header">
                     <span>
-                      {isCalReq ? 'Rule Output Score (Not System Accuracy)' : 'Classifier Confidence Score'}
+                      {isGateActive
+                        ? 'Classification Gate Status (Gated)'
+                        : isCalReq
+                        ? 'Rule Output Score (Not System Accuracy)'
+                        : 'Classifier Confidence Score'}
                     </span>
                     <span
                       data-testid="scene-risk-confidence"
@@ -155,26 +173,28 @@ export const RegionRiskBreakdown: FC<RegionRiskBreakdownProps> = ({
                         color: color.text,
                       }}
                     >
-                      {confPct.toFixed(1)}%
+                      {isGateActive ? 'Unavailable (Calibration Required)' : `${confPct.toFixed(1)}%`}
                     </span>
                   </div>
 
-                  <div
-                    className="confidence-bar-track"
-                    role="progressbar"
-                    aria-valuenow={Math.round(confPct)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`Scene risk score: ${confPct.toFixed(1)}%`}
-                  >
+                  {!isGateActive && (
                     <div
-                      className="confidence-bar-fill"
-                      style={{
-                        width: `${confPct}%`,
-                        backgroundColor: color.fill,
-                      }}
-                    />
-                  </div>
+                      className="confidence-bar-track"
+                      role="progressbar"
+                      aria-valuenow={Math.round(confPct)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-label={`Scene risk score: ${confPct.toFixed(1)}%`}
+                    >
+                      <div
+                        className="confidence-bar-fill"
+                        style={{
+                          width: `${confPct}%`,
+                          backgroundColor: color.fill,
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {(p.estimated_density != null || p.mean_speed != null) && (

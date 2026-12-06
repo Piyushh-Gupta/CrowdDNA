@@ -490,6 +490,24 @@ export default function InferencePage(): React.ReactElement {
               >
                 ⬇ Export JSON
               </a>
+              {currentJob.result?.has_mot_predictions ||
+              (currentJob.result?.mot_predictions && currentJob.result.mot_predictions.length > 0) ? (
+                <a
+                  href={apiClient.getExportMotUrl(currentJob.job_id)}
+                  download={`crowddna_${currentJob.job_id}_mot.txt`}
+                  className="banner-secondary-btn"
+                >
+                  ⬇ Export MOT (.txt)
+                </a>
+              ) : (
+                <span
+                  className="banner-secondary-btn"
+                  aria-disabled="true"
+                  style={{ opacity: 0.55, cursor: 'not-allowed' }}
+                >
+                  MOT Unavailable
+                </span>
+              )}
               <Link
                 to={`/analytics?job_id=${encodeURIComponent(currentJob.job_id)}`}
                 className="banner-secondary-btn"
@@ -611,8 +629,8 @@ export default function InferencePage(): React.ReactElement {
               className="select"
               style={{ maxWidth: '520px' }}
             >
-              <option value="discrete_tracking">Discrete Tracking (YOLOv8n + ByteTrack) — Sparse / Open Scenes</option>
-              <option value="hybrid">Density-Assisted Hybrid (Gated Reconciled Blend) — Dense / Occluded</option>
+              <option value="discrete_tracking">Discrete Tracking (YOLOv8s + BoT-SORT) — Sparse / Open Scenes</option>
+              <option value="hybrid">Density-Assisted Hybrid (YOLOv8s + BoT-SORT + CSRNet) — Dense / Occluded</option>
               <option value="standalone_density">Standalone Density (CSRNet Continuous VGG) — High Density Surveillance</option>
             </select>
           </div>
@@ -806,6 +824,10 @@ export default function InferencePage(): React.ReactElement {
               fps={fps}
               activeFrameIndex={activeFrameIndex}
               onFrameScrub={setActiveFrameIndex}
+              hasMotTracks={Boolean(
+                currentJob.result?.has_mot_predictions ||
+                  (currentJob.result?.mot_predictions && currentJob.result.mot_predictions.length > 0)
+              )}
             />
 
             <RiskTimeline

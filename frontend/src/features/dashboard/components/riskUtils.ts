@@ -16,11 +16,19 @@ export function getFrameRisk(entry?: TimelineEntryDTO): RiskLevel {
     entry.status &&
     (entry.status === 'UNAVAILABLE' ||
       entry.status === 'INSUFFICIENT_DATA' ||
-      entry.status === 'MODEL_ERROR')
+      entry.status === 'MODEL_ERROR' ||
+      entry.status === 'CALIBRATION_REQUIRED')
   ) {
     return 'Unavailable';
   }
   if (!entry.predictions || entry.predictions.length === 0) {
+    return 'Unavailable';
+  }
+  if (
+    entry.predictions.some(
+      (p) => p.status === 'CALIBRATION_REQUIRED' || p.label === 'CALIBRATION_REQUIRED'
+    )
+  ) {
     return 'Unavailable';
   }
   const labels = entry.predictions.map((p) => p.label.toLowerCase());

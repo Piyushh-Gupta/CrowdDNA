@@ -44,8 +44,12 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
     return null;
   }
 
-  const actualFrameNum = activeFrameEntry.frame_index ?? frameIndex;
-  const timestampSeconds = (actualFrameNum / (fps > 0 ? fps : 25)).toFixed(2);
+  const actualFrameNum = activeFrameEntry.source_frame_index ?? activeFrameEntry.frame_index ?? frameIndex;
+  const timestampSeconds = (
+    activeFrameEntry.timestamp_s != null
+      ? activeFrameEntry.timestamp_s
+      : (activeFrameEntry.frame_index ?? frameIndex) / (fps > 0 ? fps : 25)
+  ).toFixed(2);
   const pedCount = activeFrameEntry.pedestrian_count ?? null;
   const activeTracks = activeFrameEntry.active_tracks ?? null;
   const uniqueIds = activeFrameEntry.unique_identities ?? null;
@@ -107,7 +111,11 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
           </p>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <span className="badge badge-neutral">YOLOv8n + ByteTrack</span>
+          <span className="badge badge-neutral">
+            {metadata?.detector_model
+              ? `${metadata.detector_model.toUpperCase()} + ${metadata.tracker_type === 'botsort' ? 'BoT-SORT' : metadata.tracker_type || 'Tracker'}`
+              : 'Detection + Multi-Object Tracker'}
+          </span>
           {densityMode === 'IMAGE_PROXY' ? (
             <span
               className="badge badge-warning"
@@ -179,7 +187,9 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
                 >
                   {activeTracks !== null ? activeTracks : '—'}
                 </div>
-                <div className="caption" style={{ fontSize: '11px' }}>ByteTrack IDs</div>
+                <div className="caption" style={{ fontSize: '11px' }}>
+                  {metadata?.tracker_type === 'botsort' ? 'BoT-SORT IDs' : 'Tracker IDs'}
+                </div>
               </div>
 
               <div>
@@ -544,7 +554,11 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
                           {profile.limitations}
                         </p>
                         <p style={{ margin: 0, fontSize: '12px', lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
-                          <strong>Why {(ind.confidence * 100).toFixed(0)}% Confidence is shown:</strong> {profile.confidenceExplanation}
+                          <strong>
+                            Why {(ind.confidence * 100).toFixed(0)}%{' '}
+                            {ind.confidence_semantics === 'DATA_SUFFICIENCY_RATIO' ? 'Data Sufficiency' : 'Confidence'} is shown:
+                          </strong>{' '}
+                          {profile.confidenceExplanation}
                         </p>
                       </div>
 
@@ -565,13 +579,16 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
                             color: 'var(--color-ink)',
                           }}
                         >
-                          6. Traceable Technical Details ({ind.indicator_id} • Confidence:{' '}
+                          6. Traceable Technical Details ({ind.indicator_id} •{' '}
+                          {ind.confidence_semantics === 'DATA_SUFFICIENCY_RATIO' ? 'Sufficiency' : 'Confidence'}:{' '}
                           {(ind.confidence * 100).toFixed(0)}% • Region: {ind.region_id} • Window:{' '}
                           {ind.window_duration_s}s)
                         </summary>
                         <div style={{ marginTop: '10px', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
                           <div className="mono-value" style={{ marginBottom: '6px' }}>
-                            Validation State: {profile.validationStatus} | Timestamp: {ind.timestamp_s.toFixed(2)}s | Window: {ind.window_duration_s}s
+                            Validation: {ind.validation_status || profile.validationStatus}
+                            {ind.evidence_quality ? ` • Quality: ${ind.evidence_quality}` : ''} | Timestamp:{' '}
+                            {ind.timestamp_s.toFixed(2)}s | Window: {ind.window_duration_s}s
                           </div>
                           <pre
                             style={{

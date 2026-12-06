@@ -10,8 +10,8 @@ export interface AnalysisSummaryHeroProps {
 }
 
 const MODE_LABELS: Record<string, string> = {
-  discrete_tracking: 'Discrete Tracking (YOLOv8n + ByteTrack)',
-  hybrid: 'Density-Assisted Hybrid (YOLOv8n + ByteTrack + CSRNet)',
+  discrete_tracking: 'Discrete Tracking (Multi-Object)',
+  hybrid: 'Density-Assisted Hybrid (Tracking + CSRNet)',
   standalone_density: 'Standalone Density Map (CSRNet VGG-16)',
 };
 
@@ -25,6 +25,14 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
   const meta = result?.metadata;
   const isCalibrated = Boolean(result?.calibration?.is_calibrated);
   const countingMode = (job.counting_mode as CountingModeType) || 'discrete_tracking';
+  const hasMotTracks = Boolean(
+    result?.has_mot_predictions || (result?.mot_predictions && result.mot_predictions.length > 0)
+  );
+  const isLegacyPreM5 =
+    timeline.length > 0 &&
+    timeline[0]?.source_frame_index == null &&
+    timeline[0]?.timestamp_s == null &&
+    !meta?.detector_model;
 
   // Derive strictly from backend timeline observations (no invented metrics)
   let minCount = Infinity;
@@ -58,10 +66,18 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
       maxCsrnetCount = Math.max(maxCsrnetCount, entry.density_map_count);
     }
 
-    const label = (entry.predictions?.[0]?.label || '').toLowerCase();
-    if (label.includes('critical') || label.includes('gridlock')) criticalFrames += 1;
-    else if (label.includes('congest')) congestingFrames += 1;
-    else if (label.includes('safe')) safeFrames += 1;
+    const pred = entry.predictions?.[0];
+    const isGatedCal =
+      !pred ||
+      pred.status === 'CALIBRATION_REQUIRED' ||
+      entry.status === 'CALIBRATION_REQUIRED' ||
+      pred.label === 'CALIBRATION_REQUIRED';
+    if (!isGatedCal && pred) {
+      const label = pred.label.toLowerCase();
+      if (label.includes('critical') || label.includes('gridlock')) criticalFrames += 1;
+      else if (label.includes('congest')) congestingFrames += 1;
+      else if (label.includes('safe')) safeFrames += 1;
+    }
 
     (entry.indicators || []).forEach((ind) => {
       if (ind.state === 'CRITICAL' || ind.state === 'HIGH' || ind.state === 'ELEVATED') {
@@ -71,7 +87,7 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
             name: ind.name,
             state: ind.state,
             sampleIdx: idx,
-            frameIdx: entry.frame_index ?? idx,
+            frameIdx: entry.source_frame_index ?? entry.frame_index ?? idx,
           };
         }
       }
@@ -88,10 +104,12 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
       ? 'Transient Congestion Heuristic Flagged'
       : safeFrames > 0
       ? 'Nominal Uncongested Flow Regime (Heuristic)'
+      : !isCalibrated
+      ? 'Risk Classification Gated (Calibration Required) — Pedestrian Telemetry Complete'
       : 'Pedestrian Tracking Complete (Classifier Window Warmup)';
 
   const peakSample = timeline[maxCountSampleIdx];
-  const peakFrameNumber = peakSample?.frame_index ?? maxCountSampleIdx;
+  const peakFrameNumber = peakSample?.source_frame_index ?? peakSample?.frame_index ?? maxCountSampleIdx;
   const durationDisplay = meta ? `${meta.duration_seconds.toFixed(2)}s` : '—';
 
   return (
@@ -130,6 +148,15 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
           <span className="badge badge-neutral" title="Risk states and M3.5 indicators are uncalibrated heuristics">
             UNVALIDATED_EXPERIMENTAL_HEURISTIC
           </span>
+          {isLegacyPreM5 && (
+            <span
+              className="badge badge-warning"
+              data-testid="legacy-job-notice"
+              title="Pre-M5 historical job: source-frame timestamps, model provenance, and MOT track exports were not recorded"
+            >
+              LEGACY PRE-M5 RECORD (LIMITED PROVENANCE)
+            </span>
+          )}
         </div>
 
         <span
@@ -137,6 +164,9 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
           style={{ fontSize: '11px', color: 'var(--color-text-secondary)' }}
         >
           {MODE_LABELS[countingMode] || countingMode}
+          {meta?.detector_model || meta?.tracker_type
+            ? ` • ${meta.detector_model || 'YOLOv8'}${meta.detector_imgsz ? `@${meta.detector_imgsz}` : ''} + ${meta.tracker_type === 'botsort' ? 'BoT-SORT' : meta.tracker_type || 'Tracker'}`
+            : ''}
         </span>
       </div>
 
@@ -150,9 +180,11 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
         </h2>
         <p style={{ margin: 0, fontSize: '14px', color: 'var(--color-text-secondary)', lineHeight: 1.55, maxWidth: '88ch' }}>
           Across <strong>{timeline.length} sampled frames</strong>
-          {meta ? ` (${durationDisplay} @ ${meta.fps.toFixed(1)} FPS, ${meta.width}×${meta.height}, sample step ${meta.sample_rate}×)` : ''},
-          CrowdDNA directly detected between <strong>{minCount}</strong> and <strong>{maxCount}</strong> pedestrians per frame
-          {maxUniqueIds > 0 ? ` (${maxUniqueIds} cumulative ByteTrack identities across the clip)` : ''}.
+          {meta
+            ? ` (${durationDisplay} @ ${meta.fps.toFixed(1)} FPS source, ${meta.width}×${meta.height}, step ${meta.sample_rate}×${meta.effective_fps ? ` / ${meta.effective_fps.toFixed(1)} FPS analyzed` : ''})`
+            : ''}
+          , CrowdDNA detected between <strong>{minCount}</strong> and <strong>{maxCount}</strong> pedestrians per frame
+          {maxUniqueIds > 0 ? ` (${maxUniqueIds} cumulative ${meta?.tracker_type === 'botsort' ? 'BoT-SORT' : 'tracker'} identities across the clip)` : ''}.
           {hasCsrnet ? ` CSRNet density map integral peaked at ${maxCsrnetCount.toFixed(1)} heads.` : ''}
           {' '}Peak image-space bounding-box saturation reached <strong>{maxCoveragePct.toFixed(1)}%</strong>.
           {peakElevatedIndicator && (
@@ -212,18 +244,20 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
                 ? `${congestingFrames} Congesting`
                 : classifiedFrames > 0
                 ? `${safeFrames}/${timeline.length} Safe`
+                : !isCalibrated
+                ? 'Calibration Required'
                 : `${timeline.length}/${timeline.length} Warmup`}
             </span>
             <span className="body-secondary" style={{ fontSize: '12px' }}>
-              sampled frames
+              {classifiedFrames === 0 && !isCalibrated ? 'risk classification gated' : 'sampled frames'}
             </span>
           </div>
           <div className="caption" style={{ marginTop: '4px' }}>
-            {classifiedFrames === 0
+            {!isCalibrated
+              ? 'Fail-closed gating active: Safe/Congesting/Critical risk labels are withheld until verified ground-plane calibration is supplied; detections, tracking & indicators remain active.'
+              : classifiedFrames === 0
               ? 'Clip has fewer sampled frames than the sequence classifier warmup window; per-frame YOLO counts & M3.5 indicators remain active.'
-              : isCalibrated
-              ? `Calibrated ground area: ${result?.calibration?.calibrated_area_m2?.toFixed(1) ?? '—'} m²`
-              : 'Uncalibrated Mode A: physical ped/m² and m/s withheld; heuristic rules evaluated on counts & pixel flow.'}
+              : `Calibrated ground area: ${result?.calibration?.calibrated_area_m2?.toFixed(1) ?? '—'} m²`}
           </div>
         </div>
 
@@ -238,7 +272,7 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
             3. EVIDENCE &amp; VERIFICATION BOUNDARY
           </div>
           <p className="caption" style={{ margin: '6px 0 0', lineHeight: 1.45, color: 'var(--color-text-secondary)' }}>
-            Bounding boxes and tracks are observed YOLO/ByteTrack outputs. Coverage proxies, risk states, and 8 M3.5 indicators are unvalidated engineering heuristics — they do not predict crowd crush, panic, or emergencies.
+            Bounding boxes and tracks are observed YOLO/{meta?.tracker_type === 'botsort' ? 'BoT-SORT' : 'tracker'} outputs. Coverage proxies, risk states, and 8 M3.5 indicators are unvalidated engineering heuristics — they do not predict crowd crush, panic, or emergencies.
           </p>
         </div>
       </div>
@@ -302,6 +336,25 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
           >
             Export JSON
           </a>
+          {hasMotTracks ? (
+            <a
+              href={apiClient.getExportMotUrl(job.job_id)}
+              download={`crowddna_${job.job_id}_mot.txt`}
+              className="btn btn-outline btn-sm"
+            >
+              Export MOT (.txt)
+            </a>
+          ) : (
+            <span
+              className="btn btn-outline btn-sm"
+              data-testid="mot-export-unavailable"
+              aria-disabled="true"
+              style={{ opacity: 0.55, cursor: 'not-allowed' }}
+              title="Per-object MOT predictions were not recorded for this job (historical or density-only run)"
+            >
+              MOT Export Unavailable
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
