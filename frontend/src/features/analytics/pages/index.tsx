@@ -83,17 +83,28 @@ export function AnalyticsPage() {
 
     let peakCount = 0;
     let sumCount = 0;
+    let peakRawDet = 0;
+    let peakActiveTracks = 0;
     let peakStag = 0;
     let sumOrder = 0;
     let orderCount = 0;
     let hasDensityMap = false;
+    let hasActiveTracks = false;
     const methodCounts: Record<string, number> = {};
     const riskCounts: Record<string, number> = { Safe: 0, Congesting: 0, Critical: 0 };
 
     timeline.forEach((entry) => {
-      const cnt = entry.pedestrian_count ?? 0;
+      const cnt = entry.density_assisted_count ?? entry.active_tracks ?? entry.pedestrian_count ?? 0;
       peakCount = Math.max(peakCount, cnt);
       sumCount += cnt;
+
+      if (typeof entry.pedestrian_count === 'number') {
+        peakRawDet = Math.max(peakRawDet, entry.pedestrian_count);
+      }
+      if (typeof entry.active_tracks === 'number') {
+        hasActiveTracks = true;
+        peakActiveTracks = Math.max(peakActiveTracks, entry.active_tracks);
+      }
 
       const stag = (entry.stagnant_ratio ?? 0) * 100;
       peakStag = Math.max(peakStag, stag);
@@ -107,7 +118,7 @@ export function AnalyticsPage() {
         hasDensityMap = true;
       }
 
-      const method = entry.estimation_method || 'discrete_detection';
+      const method = entry.estimation_method || 'DISCRETE_TRACK';
       methodCounts[method] = (methodCounts[method] || 0) + 1;
 
       const primaryPred = entry.predictions?.[0];
@@ -123,15 +134,18 @@ export function AnalyticsPage() {
     return {
       peakCount,
       meanCount: sumCount / timeline.length,
+      peakRawDet,
+      peakActiveTracks,
       peakStagnationPct: peakStag,
       meanOrderParam: orderCount > 0 ? sumOrder / orderCount : 0,
       hasDensityMap,
+      hasActiveTracks,
       methodCounts,
       riskCounts,
     };
   }, [timeline]);
 
-  // SVG Series Builder for Discrete vs Density-assisted headcount
+  // SVG Series Builder separating Raw Detections, Active Tracks, and CSRNet/Hybrid Headcount
   const chartGeometry = useMemo(() => {
     if (timeline.length === 0) return null;
     const w = 720;
@@ -146,6 +160,7 @@ export function AnalyticsPage() {
       ...timeline.map((t) =>
         Math.max(
           t.pedestrian_count ?? 0,
+          t.active_tracks ?? 0,
           t.density_assisted_count ?? 0,
           t.density_map_count ?? 0,
         ),
@@ -161,15 +176,18 @@ export function AnalyticsPage() {
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     };
 
-    const discretePts = timeline.map((t, i) => toPoint(i, t.pedestrian_count ?? 0)).join(' ');
+    const rawDetPts = timeline.map((t, i) => toPoint(i, t.pedestrian_count ?? 0)).join(' ');
+    const activeTrackPts = summaryStats.hasActiveTracks
+      ? timeline.map((t, i) => toPoint(i, t.active_tracks ?? t.pedestrian_count ?? 0)).join(' ')
+      : null;
     const csrnetPts = summaryStats.hasDensityMap
       ? timeline
-          .map((t, i) => toPoint(i, t.density_map_count ?? t.density_assisted_count ?? t.pedestrian_count ?? 0))
+          .map((t, i) => toPoint(i, t.density_map_count ?? t.density_assisted_count ?? t.active_tracks ?? 0))
           .join(' ')
       : null;
 
-    return { w, h, padX, padY, innerW, innerH, maxVal, discretePts, csrnetPts };
-  }, [timeline, summaryStats.hasDensityMap]);
+    return { w, h, padX, padY, innerW, innerH, maxVal, rawDetPts, activeTrackPts, csrnetPts };
+  }, [timeline, summaryStats.hasDensityMap, summaryStats.hasActiveTracks]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="analytics-page">
@@ -212,8 +230,8 @@ export function AnalyticsPage() {
 
       <div className="callout callout-warning">
         <strong>Scientific Honesty Notice (UNVALIDATED_EXPERIMENTAL_HEURISTIC):</strong>{' '}
-        Every curve and aggregate below comes directly from real M4 backend outputs (`GET /jobs/{'{id}'}`).
-        Derived risk classifications (`Safe`, `Congesting`, `Critical`) and macro crowd indicators are empirical/heuristic proxies pending site-specific validation.
+        Every curve and aggregate below comes directly from persisted CrowdDNA backend outputs (GET /jobs/{'{id}'}).
+        Derived risk classifications (Safe, Congesting, Critical) and macro crowd indicators remain empirical heuristics gated behind calibration verification.
       </div>
 
       {loading && !selectedJob ? (
@@ -235,10 +253,10 @@ export function AnalyticsPage() {
           {/* KPI Strip */}
           <div className="grid-4">
             <MetricCard
-              label="Peak Headcount"
+              label="Peak Mode Estimate"
               value={summaryStats.peakCount}
               unit="peds"
-              subtext={`Mean: ${summaryStats.meanCount.toFixed(1)} peds/sample`}
+              subtext={`Mean: ${summaryStats.meanCount.toFixed(1)} • Active tracks peak: ${summaryStats.peakActiveTracks} • Raw det peak: ${summaryStats.peakRawDet}`}
             />
             <MetricCard
               label="Sampled Timeline Frames"
@@ -273,8 +291,8 @@ export function AnalyticsPage() {
               <div>
                 <h2 className="card-title">Headcount &amp; CSRNet Density Curve (Real Frame Series)</h2>
                 <div className="card-subtitle">
-                  Plotting `pedestrian_count` across {timeline.length} sampled frames
-                  {summaryStats.hasDensityMap ? ' alongside CSRNet density estimation' : ''}.
+                  Comparing raw YOLOv8 detections (pedestrian_count), persistent BoT-SORT active tracks (active_tracks) across {timeline.length} sampled frames
+                  {summaryStats.hasDensityMap ? ', and CSRNet density estimation' : ''}.
                 </div>
               </div>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -329,8 +347,17 @@ export function AnalyticsPage() {
                     stroke="#FEAE0F"
                     strokeWidth="2.5"
                     strokeLinejoin="round"
-                    points={chartGeometry.discretePts}
+                    points={chartGeometry.rawDetPts}
                   />
+                  {chartGeometry.activeTrackPts && (
+                    <polyline
+                      fill="none"
+                      stroke="#10B981"
+                      strokeWidth="2"
+                      strokeLinejoin="round"
+                      points={chartGeometry.activeTrackPts}
+                    />
+                  )}
                   {chartGeometry.csrnetPts && (
                     <polyline
                       fill="none"
@@ -346,12 +373,18 @@ export function AnalyticsPage() {
                 <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '8px', fontSize: '12px' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                     <span style={{ width: '14px', height: '3px', background: '#FEAE0F', display: 'inline-block' }} />
-                    Tracked / Discrete Count (`pedestrian_count`)
+                    Raw YOLO Detections (pedestrian_count)
                   </span>
+                  {chartGeometry.activeTrackPts && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ width: '14px', height: '3px', background: '#10B981', display: 'inline-block' }} />
+                      Active Persistent Tracks (active_tracks)
+                    </span>
+                  )}
                   {chartGeometry.csrnetPts && (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                       <span style={{ width: '14px', height: '3px', background: '#2563EB', display: 'inline-block' }} />
-                      CSRNet Density Integral (`density_map_count` / assisted)
+                      CSRNet Density Integral / Final Mode Estimate
                     </span>
                   )}
                 </div>
@@ -453,7 +486,14 @@ export function AnalyticsPage() {
                 <tbody>
                   {jobs.slice(0, 8).map((job) => {
                     const tl = job.result?.timeline || [];
-                    const peak = tl.reduce((acc, cur) => Math.max(acc, cur.pedestrian_count ?? 0), 0);
+                    const peak = tl.reduce(
+                      (acc, cur) =>
+                        Math.max(
+                          acc,
+                          cur.density_assisted_count ?? cur.active_tracks ?? cur.pedestrian_count ?? 0,
+                        ),
+                      0,
+                    );
                     return (
                       <tr key={job.job_id}>
                         <td>

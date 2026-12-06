@@ -131,13 +131,16 @@ class TimelineEntryDTO(BaseModel):
         default=None, description="Continuous mean speed in m/s."
     )
     pedestrian_count: Optional[int] = Field(
-        default=None, description="Active pedestrian detection count."
+        default=None,
+        description="Raw per-frame YOLOv8 pedestrian detections (class=person, before tracker filtering).",
     )
     active_tracks: Optional[int] = Field(
-        default=None, description="Active persistent track count."
+        default=None,
+        description="Active persistent multi-object tracking identities on this frame (tracker output).",
     )
     unique_identities: Optional[int] = Field(
-        default=None, description="Cumulative unique pedestrian identities to date."
+        default=None,
+        description="Cumulative unique tracking identities observed from frame 0 through this frame.",
     )
     bbox_coverage_proxy: Optional[float] = Field(
         default=None, description="Global image-space bounding box coverage ratio."
@@ -161,13 +164,22 @@ class TimelineEntryDTO(BaseModel):
         default_factory=list, description="Evaluated interpretable crowd risk indicators."
     )
     density_assisted_count: Optional[int] = Field(
-        default=None, description="Gated density-assisted hybrid count for dense occluded crowds."
+        default=None,
+        description=(
+            "Final mode-selected headcount estimate (active_tracks in discrete_tracking, "
+            "gated positive-residual hybrid count in hybrid, or rounded density_map_count in standalone_density)."
+        ),
     )
     density_map_count: Optional[float] = Field(
-        default=None, description="Continuous integral of CSRNet spatial density map."
+        default=None,
+        description="Continuous spatial integral of the CSRNet crowd density map (estimated headcount).",
     )
     estimation_method: Optional[str] = Field(
-        default="DISCRETE_TRACK", description="Counting method: DISCRETE_TRACK or DENSITY_ASSISTED_HYBRID."
+        default="DISCRETE_TRACK",
+        description=(
+            "Frame-level counting strategy used for density_assisted_count: "
+            "DISCRETE_TRACK, DENSITY_ASSISTED_HYBRID, or STANDALONE_DENSITY."
+        ),
     )
 
 

@@ -206,7 +206,11 @@ export function JobHistoryPage() {
               {filteredJobs.map((job) => {
                 const timeline = job.result?.timeline || [];
                 const maxCount = timeline.reduce(
-                  (acc, cur) => Math.max(acc, cur.pedestrian_count || 0),
+                  (acc, cur) =>
+                    Math.max(
+                      acc,
+                      cur.density_assisted_count ?? cur.active_tracks ?? cur.pedestrian_count ?? 0,
+                    ),
                   0,
                 );
                 const isCompleted = job.status === 'completed';

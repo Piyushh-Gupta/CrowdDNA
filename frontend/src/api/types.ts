@@ -103,8 +103,11 @@ export interface TimelineEntryDTO {
   scope?: PredictionScopeType;
   density_ped_m2?: number | null;
   mean_speed_mps?: number | null;
+  /** Raw per-frame YOLOv8 pedestrian detections (class=person, before tracker filtering). */
   pedestrian_count?: number | null;
+  /** Active persistent multi-object tracking identities on this frame (BoT-SORT / tracker). */
   active_tracks?: number | null;
+  /** Cumulative unique tracking identities observed up to this frame. */
   unique_identities?: number | null;
   bbox_coverage_proxy?: number | null;
   flow_order_param?: number | null;
@@ -113,8 +116,11 @@ export interface TimelineEntryDTO {
   density_mode?: string | null;
   region_measurements?: RegionMeasurementDTO[];
   indicators?: IndicatorDTO[];
+  /** Final mode-selected headcount estimate (discrete_tracking, gated hybrid, or standalone density). */
   density_assisted_count?: number | null;
+  /** Continuous spatial integral of CSRNet crowd density map (estimated heads). */
   density_map_count?: number | null;
+  /** Frame-level strategy: DISCRETE_TRACK | DENSITY_ASSISTED_HYBRID | STANDALONE_DENSITY. */
   estimation_method?: string | null;
 }
 

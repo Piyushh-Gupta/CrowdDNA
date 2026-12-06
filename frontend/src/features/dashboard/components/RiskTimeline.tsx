@@ -312,9 +312,11 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
                 ? 'timeline-segment-safe'
                 : 'timeline-segment-neutral';
 
-            const pedCount = entry.density_assisted_count ?? entry.pedestrian_count ?? entry.active_tracks ?? '—';
-            const fNum = entry.frame_index ?? idx;
-            const tSec = (fNum / safeFps).toFixed(2);
+            const pedCount = entry.density_assisted_count ?? entry.active_tracks ?? entry.pedestrian_count ?? '—';
+            const fNum = entry.source_frame_index ?? entry.frame_index ?? idx;
+            const tSec = (
+              entry.timestamp_s != null ? entry.timestamp_s : (entry.frame_index ?? idx) / safeFps
+            ).toFixed(2);
 
             return (
               <div

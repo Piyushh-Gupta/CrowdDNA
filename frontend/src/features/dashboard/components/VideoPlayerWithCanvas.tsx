@@ -95,8 +95,8 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
 
       const pedCount =
         entry.density_assisted_count ??
-        entry.pedestrian_count ??
         entry.active_tracks ??
+        entry.pedestrian_count ??
         0;
       ctx.fillStyle = '#FFFFFF';
       ctx.font = 'bold 14px "Inter", sans-serif';

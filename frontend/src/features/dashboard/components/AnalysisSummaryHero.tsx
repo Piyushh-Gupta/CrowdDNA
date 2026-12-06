@@ -38,6 +38,8 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
   let minCount = Infinity;
   let maxCount = 0;
   let maxCountSampleIdx = 0;
+  let maxRawDet = 0;
+  let maxActiveTracks = 0;
   let maxUniqueIds = 0;
   let maxCoveragePct = 0;
   let hasCsrnet = false;
@@ -49,11 +51,17 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
   let peakElevatedIndicator: { name: string; state: string; sampleIdx: number; frameIdx: number } | null = null;
 
   timeline.forEach((entry, idx) => {
-    const obsCount = entry.density_assisted_count ?? entry.pedestrian_count ?? entry.active_tracks ?? 0;
+    const obsCount = entry.density_assisted_count ?? entry.active_tracks ?? entry.pedestrian_count ?? 0;
     if (obsCount < minCount) minCount = obsCount;
     if (obsCount > maxCount) {
       maxCount = obsCount;
       maxCountSampleIdx = idx;
+    }
+    if (typeof entry.pedestrian_count === 'number') {
+      maxRawDet = Math.max(maxRawDet, entry.pedestrian_count);
+    }
+    if (typeof entry.active_tracks === 'number') {
+      maxActiveTracks = Math.max(maxActiveTracks, entry.active_tracks);
     }
     if (typeof entry.unique_identities === 'number' && entry.unique_identities > maxUniqueIds) {
       maxUniqueIds = entry.unique_identities;
@@ -183,9 +191,12 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
           {meta
             ? ` (${durationDisplay} @ ${meta.fps.toFixed(1)} FPS source, ${meta.width}×${meta.height}, step ${meta.sample_rate}×${meta.effective_fps ? ` / ${meta.effective_fps.toFixed(1)} FPS analyzed` : ''})`
             : ''}
-          , CrowdDNA detected between <strong>{minCount}</strong> and <strong>{maxCount}</strong> pedestrians per frame
-          {maxUniqueIds > 0 ? ` (${maxUniqueIds} cumulative ${meta?.tracker_type === 'botsort' ? 'BoT-SORT' : 'tracker'} identities across the clip)` : ''}.
-          {hasCsrnet ? ` CSRNet density map integral peaked at ${maxCsrnetCount.toFixed(1)} heads.` : ''}
+          , final mode headcount ranged between <strong>{minCount}</strong> and <strong>{maxCount}</strong> pedestrians per frame
+          {maxRawDet > 0 || maxActiveTracks > 0
+            ? ` (raw YOLO detections peaked at ${maxRawDet}; active ${meta?.tracker_type === 'botsort' ? 'BoT-SORT' : 'tracker'} tracks peaked at ${maxActiveTracks}`
+            : ''}
+          {maxUniqueIds > 0 ? `${maxRawDet > 0 || maxActiveTracks > 0 ? ', ' : ' ('}${maxUniqueIds} cumulative unique track IDs)` : (maxRawDet > 0 || maxActiveTracks > 0 ? ')' : '')}.
+          {hasCsrnet ? ` CSRNet density-estimated headcount peaked at ${maxCsrnetCount.toFixed(1)} heads.` : ''}
           {' '}Peak image-space bounding-box saturation reached <strong>{maxCoveragePct.toFixed(1)}%</strong>.
           {peakElevatedIndicator && (
             <>
@@ -211,18 +222,23 @@ export const AnalysisSummaryHero: FC<AnalysisSummaryHeroProps> = ({
           }}
         >
           <div className="caption" style={{ fontWeight: 700, letterSpacing: '0.04em' }}>
-            1. DIRECT PEDESTRIAN OBSERVATION
+            {countingMode === 'hybrid'
+              ? '1. FINAL HYBRID HEADCOUNT ESTIMATE'
+              : countingMode === 'standalone_density'
+              ? '1. STANDALONE DENSITY HEADCOUNT'
+              : '1. ACTIVE TRACKED PEDESTRIANS'}
           </div>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '6px' }}>
             <span style={{ fontSize: '28px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--color-ink)' }}>
               {maxCount}
             </span>
             <span className="body-secondary" style={{ fontSize: '13px' }}>
-              peak pedestrians (Frame #{peakFrameNumber})
+              peak headcount (Frame #{peakFrameNumber})
             </span>
           </div>
           <div className="caption" style={{ marginTop: '4px' }}>
-            Range: {minCount}–{maxCount} peds • Cumulative unique track IDs: {maxUniqueIds}
+            Range: {minCount}–{maxCount} • Active tracks peak: {maxActiveTracks} • Raw YOLO peak: {maxRawDet} • Cumulative unique IDs: {maxUniqueIds}
+            {hasCsrnet ? ` • CSRNet integral peak: ${maxCsrnetCount.toFixed(1)}` : ''}
           </div>
         </div>
 

@@ -196,4 +196,66 @@ describe('M5 Accuracy, Source Timestamps & Fail-Closed Gating UI', () => {
     expect(screen.getByTestId('video-mot-unavailable')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Export MOT/i })).not.toBeInTheDocument();
   });
+
+  it('distinguishes raw YOLO detections, active tracks, CSRNet integral, final hybrid estimate, and standalone density', () => {
+    const hybridEntry: TimelineEntryDTO = {
+      ...entryWithExactTimestamps,
+      frame_index: 0,
+      source_frame_index: 1,
+      timestamp_s: 0.0,
+      pedestrian_count: 30,
+      active_tracks: 27,
+      unique_identities: 27,
+      density_map_count: 36.66,
+      density_assisted_count: 37,
+      estimation_method: 'DENSITY_ASSISTED_HYBRID',
+    };
+    const hybridJob: JobResponse = {
+      ...m5Job,
+      job_id: 'hybrid-semantics-job',
+      counting_mode: 'hybrid',
+      result: {
+        ...m5Job.result!,
+        timeline: [hybridEntry],
+      },
+    };
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <AnalysisSummaryHero job={hybridJob} />
+        <CrowdIntelligenceCard
+          activeFrameEntry={hybridEntry}
+          frameIndex={0}
+          fps={25}
+          metadata={hybridJob.result?.metadata}
+        />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByText(/1\. FINAL HYBRID HEADCOUNT ESTIMATE/i)).toBeInTheDocument();
+    expect(screen.getByText(/Active tracks peak: 27 • Raw YOLO peak: 30/i)).toBeInTheDocument();
+    expect(screen.getByTestId('telemetry-ped-count')).toHaveTextContent('30');
+    expect(screen.getByTestId('telemetry-active-tracks')).toHaveTextContent('27');
+    expect(screen.getByTestId('telemetry-unique-ids')).toHaveTextContent('27');
+    expect(screen.getByTestId('telemetry-density-breakdown')).toHaveTextContent(
+      /Density-Estimated Headcount \(CSRNet\): 36\.7 heads/i
+    );
+    expect(screen.getByTestId('telemetry-density-breakdown')).toHaveTextContent(/Final Hybrid Headcount: 37/i);
+
+    const standaloneEntry: TimelineEntryDTO = {
+      ...hybridEntry,
+      estimation_method: 'STANDALONE_DENSITY',
+    };
+    rerender(
+      <MemoryRouter>
+        <CrowdIntelligenceCard
+          activeFrameEntry={standaloneEntry}
+          frameIndex={0}
+          fps={25}
+          metadata={hybridJob.result?.metadata}
+        />
+      </MemoryRouter>
+    );
+    expect(screen.getByTestId('telemetry-density-breakdown')).toHaveTextContent(/Standalone Density Headcount: 37/i);
+  });
 });

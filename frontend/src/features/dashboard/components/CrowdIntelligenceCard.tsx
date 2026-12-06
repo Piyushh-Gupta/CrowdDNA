@@ -169,14 +169,14 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
               <div>
-                <div className="caption">Detected</div>
+                <div className="caption">Raw Detections</div>
                 <div
                   data-testid="telemetry-ped-count"
                   style={{ fontSize: '22px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--color-ink)' }}
                 >
                   {pedCount !== null ? pedCount : '—'}
                 </div>
-                <div className="caption" style={{ fontSize: '11px' }}>YOLO cls=0</div>
+                <div className="caption" style={{ fontSize: '11px' }}>YOLO cls=0 (pre-track)</div>
               </div>
 
               <div>
@@ -193,28 +193,45 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
               </div>
 
               <div>
-                <div className="caption">Cumulative IDs</div>
+                <div className="caption">Cumulative Unique IDs</div>
                 <div
                   data-testid="telemetry-unique-ids"
                   style={{ fontSize: '22px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--color-ink)' }}
                 >
                   {uniqueIds !== null ? uniqueIds : '—'}
                 </div>
-                <div className="caption" style={{ fontSize: '11px' }}>Seen to frame</div>
+                <div className="caption" style={{ fontSize: '11px' }}>Seen through frame</div>
               </div>
             </div>
 
-            {densityMapCount !== null && (
+            {(densityMapCount !== null || densityAssistedCount !== null) && (
               <div
+                data-testid="telemetry-density-breakdown"
                 style={{
                   borderTop: '1px solid var(--color-border-subtle)',
                   paddingTop: '8px',
                   fontSize: '12px',
                   color: 'var(--color-text-secondary)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '10px',
                 }}
               >
-                CSRNet Density Map Integral: <strong>{densityMapCount.toFixed(1)} heads</strong>
-                {densityAssistedCount !== null ? ` • Hybrid Estimate: ${densityAssistedCount}` : ''}
+                {densityMapCount !== null && (
+                  <span>
+                    Density-Estimated Headcount (CSRNet): <strong>{densityMapCount.toFixed(1)} heads</strong>
+                  </span>
+                )}
+                {densityAssistedCount !== null && (
+                  <span>
+                    {activeFrameEntry.estimation_method === 'STANDALONE_DENSITY'
+                      ? 'Standalone Density Headcount'
+                      : activeFrameEntry.estimation_method === 'DENSITY_ASSISTED_HYBRID'
+                      ? 'Final Hybrid Headcount'
+                      : 'Final Mode Count'}
+                    : <strong>{densityAssistedCount}</strong>
+                  </span>
+                )}
               </div>
             )}
           </div>

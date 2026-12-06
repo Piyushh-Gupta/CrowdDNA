@@ -461,3 +461,14 @@ def test_detector_corrupt_missing_raises_cleanly(tmp_path: Path) -> None:
     missing = tmp_path / "subdir" / "missing_weights.pt"
     with pytest.raises(ModelInferenceError):
         Yolov8Detector(model_path=str(missing), device="cpu")
+
+
+def test_timeline_dto_counting_field_descriptions_unambiguous() -> None:
+    """TimelineEntryDTO metadata descriptions must clearly distinguish raw, tracked, density, hybrid, and ID counts."""
+    fields = TimelineEntryDTO.model_fields
+    assert "raw" in (fields["pedestrian_count"].description or "").lower()
+    assert "persistent" in (fields["active_tracks"].description or "").lower()
+    assert "cumulative" in (fields["unique_identities"].description or "").lower()
+    assert "csrnet" in (fields["density_map_count"].description or "").lower()
+    assert "mode-selected" in (fields["density_assisted_count"].description or "").lower()
+    assert "STANDALONE_DENSITY" in (fields["estimation_method"].description or "")

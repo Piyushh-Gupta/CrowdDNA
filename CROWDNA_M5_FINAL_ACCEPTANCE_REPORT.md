@@ -12,7 +12,7 @@ Locked across [`crowdflow_dna/config.py`](file:///c:/Users/piyus/Downloads/Crowd
 - **Detector:** `yolov8s.pt` (repo-root resolved with explicit `yolov8n.pt` fallback + accurate `metadata["detector_model"]` provenance), `DETECTOR_IMGSZ = 1600` (`DETECTOR_CPU_IMGSZ = 1280`), `CONFIDENCE_THRESHOLD = 0.12`, `NMS_IOU_THRESHOLD = 0.65`, `DETECTOR_MAX_DET = 1000`, `classes = [0]` (person only).
 - **Tracker:** `BoTSORTTracker` (`track_high_thresh = 0.16`, `track_low_thresh = 0.10`, `new_track_thresh = 0.14`, `track_buffer = 45`, `match_thresh = 0.88`, `fuse_score = False`, `gmc_method = "none"`), with `_ensure_lap_module()` SciPy fallback.
 - **Temporal Cadence & Density:** `FRAME_SAMPLE_RATE = 3`, CSRNet `(1280, 720)` target resolution in `hybrid` and `standalone_density` modes.
-- **Scientific & UI Guardrails:** Uncalibrated risk gating (`CALIBRATION_REQUIRED` — `"Safe"` labels suppressed), `has_valid_kinematics` / `has_valid_directional_flow` preventing newborn Frame-0 stagnation/divergence false alarms, exact `source_frame_index` and `timestamp_s` synchronization, and `has_mot_predictions` legacy gating for pre-M5 jobs.
+- **Scientific & UI Guardrails:** Uncalibrated risk gating (`CALIBRATION_REQUIRED` — `"Safe"` labels suppressed), `has_valid_kinematics` / `has_valid_directional_flow` preventing newborn Frame-0 stagnation/divergence false alarms, exact `source_frame_index` and `timestamp_s` synchronization, `has_mot_predictions` legacy gating for pre-M5 jobs, and explicit separation of `pedestrian_count` (raw YOLOv8 detections, `MAE 5.16` on Hybrid `MOT20-01` job `684079ee`), `active_tracks` (BoT-SORT confirmed IDs, `MAE 13.38`), `density_map_count` (CSRNet integral, `MAE 7.95`), `density_assisted_count` (mode-selected final estimate, `MAE 7.90`), and `unique_identities` (cumulative unique IDs).
 
 ---
 
@@ -62,11 +62,11 @@ Locked across [`crowdflow_dna/config.py`](file:///c:/Users/piyus/Downloads/Crowd
 
 - **Backend Quality & Tests:**
   - `python -m ruff check crowdflow_dna/ tests/ training/` -> **0 errors**.
-  - `python -m pytest tests/ -rs -q` (Python `3.11.0`) -> **`863 passed, 9 skipped`** (the 9 skipped tests are pre-existing optional `deployment.pt` integration tests in `test_phase9_integration.py`).
+  - `python -m pytest tests/ -rs -q` (Python `3.11.0`) -> **`864 passed, 9 skipped`** (the 9 skipped tests are pre-existing optional `deployment.pt` integration tests in `test_phase9_integration.py`).
   - `.venv-gpu` `pytest tests/test_m5_benchmark_and_scientific_validity.py tests/test_api_jobs.py -rs -q` -> **`47 passed`** (sampling alignment `sr=1,2,3,5`, historical legacy gating, MOT export, tracker SciPy fallback, Frame-0 indicator gating, corrupt/missing model errors).
 - **Frontend Build, Unit Tests & Lint:**
-  - `npm run build` (`tsc -b && vite build`) -> **passed (`159 ms`)**.
-  - `npm test` (`vitest run`) -> **`10 test files, 74 tests passed`**.
+  - `npm run build` (`tsc -b && vite build`) -> **passed (`141 ms`)**.
+  - `npm test` (`vitest run`) -> **`10 test files, 75 tests passed`**.
   - `npm run lint` (`oxlint`) -> **0 errors** (9 pre-existing warnings).
 - **Live Browser Acceptance (`http://127.0.0.1:8000`, 8 Scenarios):**
   - `/`, `/models`, unsupported `.txt` blocking, `corrupt_fake_video.mp4` clean FFprobe failure handling, sparse `pets09_s2l1_real_sample.mp4` (`discrete_tracking`, `CALIBRATION_REQUIRED`, `Explain Evidence`, `<video>` scrubbing, CSV/JSON/MOT `200 OK`), dense `mot20_01_sample_60f.mp4` sequential `hybrid` (`DENSITY_ASSISTED_HYBRID`) and `standalone_density` (`STANDALONE_DENSITY`), held-out `mot20_02_sample_150f.mp4` (`hybrid`, `60` unique IDs), mid-flight `MOT20-01.mp4` cancellation (`DELETE /jobs/{id}` -> `cancelled`), and legacy pre-M5 job `?job_id=0d66b091-b940-4c00-85bf-1cad258f51fd` all passed with **0 console errors and 0 unexpected HTTP failures**.
