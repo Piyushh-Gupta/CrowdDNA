@@ -477,16 +477,46 @@ def export_job_csv(
         "risk_label",
         "risk_confidence",
         "status",
+        "source_frame_index",
     ])
 
-    fps = 30.0
-    if job.result.metadata and job.result.metadata.fps > 0:
-        fps = job.result.metadata.fps
+    source_fps = 30.0
+    sample_rate = 1
+    if job.result.metadata:
+        if job.result.metadata.fps > 0:
+            source_fps = float(job.result.metadata.fps)
+        if job.result.metadata.sample_rate and job.result.metadata.sample_rate > 0:
+            sample_rate = int(job.result.metadata.sample_rate)
+    effective_fps = source_fps / float(sample_rate)
+    is_calibrated = bool(job.result.calibration and job.result.calibration.is_calibrated)
 
     for entry in job.result.timeline:
-        t_s = round(entry.frame_index / fps, 3)
-        risk_label = entry.predictions[0].label if entry.predictions else "INSUFFICIENT_DATA"
-        risk_conf = entry.predictions[0].confidence if entry.predictions else 0.0
+        if getattr(entry, "timestamp_s", None) is not None:
+            t_s = round(float(entry.timestamp_s), 3)  # type: ignore[arg-type]
+        else:
+            t_s = round(float(entry.frame_index) / max(1e-6, effective_fps), 3)
+        src_frame_idx = (
+            int(entry.source_frame_index)
+            if getattr(entry, "source_frame_index", None) is not None
+            else (int(entry.frame_index) * sample_rate + 1)
+        )
+
+        if entry.predictions:
+            pred0 = entry.predictions[0]
+            pred_status = str(getattr(pred0, "status", "AVAILABLE"))
+            if (
+                pred_status == "CALIBRATION_REQUIRED"
+                or str(pred0.label).upper() == "CALIBRATION_REQUIRED"
+                or (job.result.calibration is not None and not is_calibrated and pred_status != "AVAILABLE")
+            ):
+                risk_label = "CALIBRATION_REQUIRED"
+                risk_conf_val: Any = ""
+            else:
+                risk_label = pred0.label
+                risk_conf_val = round(pred0.confidence, 3)
+        else:
+            risk_label = entry.status or "INSUFFICIENT_DATA"
+            risk_conf_val = ""
 
         writer.writerow([
             entry.frame_index,
@@ -504,8 +534,9 @@ def export_job_csv(
             round(entry.stagnant_ratio, 4) if entry.stagnant_ratio is not None else "",
             round(entry.counterflow_ratio, 4) if entry.counterflow_ratio is not None else "",
             risk_label,
-            round(risk_conf, 3),
+            risk_conf_val,
             entry.status,
+            src_frame_idx,
         ])
 
     csv_data = output.getvalue()
@@ -554,6 +585,56 @@ def export_job_json(
         content=json_str,
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_results.json"'},
+    )
+
+
+@router.get(
+    "/jobs/{job_id}/export/mot",
+    status_code=status.HTTP_200_OK,
+    summary="Export per-object tracking predictions in MOTChallenge format",
+)
+def export_job_mot(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> Response:
+    """Export standard MOTChallenge tracking predictions using 1-based source frame indices."""
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{job_id}' not found.",
+        )
+    if job.status != JobStatusEnum.COMPLETED or not job.result:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job '{job_id}' is in status '{job.status.value}'. MOT export is available only for completed jobs.",
+        )
+
+    mot_rows = getattr(job.result, "mot_predictions", None) or []
+    if mot_rows:
+        lines = [
+            f"{int(r.get('frame', 0))},{int(r.get('track_id', -1))},"
+            f"{float(r.get('x', 0.0)):.2f},{float(r.get('y', 0.0)):.2f},"
+            f"{float(r.get('w', 0.0)):.2f},{float(r.get('h', 0.0)):.2f},"
+            f"{float(r.get('conf', 0.0)):.4f},-1,-1,-1\n"
+            for r in sorted(mot_rows, key=lambda r: (int(r.get("frame", 0)), int(r.get("track_id", -1))))
+        ]
+        mot_text = "".join(lines)
+    else:
+        storage_dir = getattr(job_manager, "_storage_dir", None)
+        mot_file = Path(storage_dir) / job_id / "predictions_mot.txt" if storage_dir else None
+        if mot_file and mot_file.is_file():
+            mot_text = mot_file.read_text(encoding="utf-8")
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Per-object MOT predictions were not recorded for job '{job_id}'.",
+            )
+
+    return Response(
+        content=mot_text,
+        media_type="text/plain",
+        headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_mot.txt"'},
     )
 
 

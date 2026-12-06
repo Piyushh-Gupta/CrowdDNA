@@ -141,6 +141,10 @@ class JobManager:
                         annotated_file = job_dir / "annotated.mp4"
                         if annotated_file.is_file():
                             result.output_video_path = str(annotated_file)
+                        mot_file = job_dir / "predictions_mot.txt"
+                        result.has_mot_predictions = bool(
+                            getattr(result, "mot_predictions", None) or mot_file.is_file()
+                        )
 
                     record = JobRecord(
                         job_id=resp.job_id,
@@ -188,6 +192,22 @@ class JobManager:
                 elif dst_vid.is_file():
                     resp.result.output_video_path = str(dst_vid)
                     record.result = resp.result
+
+            # Persist MOT predictions to predictions_mot.txt alongside job.json when available
+            if resp.result and getattr(resp.result, "mot_predictions", None):
+                mot_file = job_dir / "predictions_mot.txt"
+                lines = []
+                for row in sorted(
+                    resp.result.mot_predictions,
+                    key=lambda r: (int(r.get("frame", 0)), int(r.get("track_id", -1))),
+                ):
+                    lines.append(
+                        f"{int(row.get('frame', 0))},{int(row.get('track_id', -1))},"
+                        f"{float(row.get('x', 0.0)):.2f},{float(row.get('y', 0.0)):.2f},"
+                        f"{float(row.get('w', 0.0)):.2f},{float(row.get('h', 0.0)):.2f},"
+                        f"{float(row.get('conf', 0.0)):.4f},-1,-1,-1\n"
+                    )
+                mot_file.write_text("".join(lines), encoding="utf-8")
 
             job_file = job_dir / "job.json"
             temp_file = job_dir / "job.json.tmp"

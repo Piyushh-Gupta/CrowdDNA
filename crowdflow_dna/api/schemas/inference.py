@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class JobStatusEnum(str, Enum):
@@ -65,7 +65,10 @@ class IndicatorDTO(BaseModel):
     timestamp_s: float = Field(default=0.0, description="Timestamp in seconds.")
     window_duration_s: float = Field(default=3.0, description="Observation window in seconds.")
     explanation: str = Field(..., description="Traceable human-readable explanation.")
-    confidence: float = Field(default=0.9, ge=0.0, le=1.0, description="Measurement confidence.")
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0, description="Evidence data-sufficiency ratio.")
+    evidence_quality: Optional[str] = Field(default=None, description="UNAVAILABLE, PARTIAL, or COMPLETE.")
+    confidence_semantics: Optional[str] = Field(default=None, description="Provenance semantics for confidence score.")
+    validation_status: Optional[str] = Field(default="UNVALIDATED_EXPERIMENTAL_HEURISTIC")
     evidence: dict = Field(default_factory=dict, description="Supporting evidence dictionary.")
 
 
@@ -104,7 +107,13 @@ class TimelineEntryDTO(BaseModel):
 
     model_config = ConfigDict(from_attributes=True, extra="allow")
 
-    frame_index: int = Field(..., ge=0, description="Zero-based frame index.")
+    frame_index: int = Field(..., ge=0, description="Zero-based processed frame index.")
+    source_frame_index: Optional[int] = Field(
+        default=None, ge=1, description="1-based frame index in original source stream."
+    )
+    timestamp_s: Optional[float] = Field(
+        default=None, ge=0.0, description="Exact source video presentation timestamp in seconds."
+    )
     predictions: List[RiskPredictionDTO] = Field(
         default_factory=list,
         description="List of risk predictions across regions in this frame.",
@@ -239,6 +248,20 @@ class InferenceResultDTO(BaseModel):
         default=None,
         description="Overall summary statistics for counting, flow, and risk.",
     )
+    mot_predictions: List[dict] = Field(
+        default_factory=list,
+        description="Per-object MOT-compatible bounding boxes anchored to source_frame_index.",
+    )
+    has_mot_predictions: bool = Field(
+        default=False,
+        description="Whether per-object MOT tracking predictions are available for export.",
+    )
+
+    @model_validator(mode="after")
+    def _sync_has_mot_predictions(self) -> "InferenceResultDTO":
+        if self.mot_predictions and not self.has_mot_predictions:
+            self.has_mot_predictions = True
+        return self
 
 
 class JobResponse(BaseModel):
