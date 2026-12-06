@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from crowdflow_dna.errors import CrowdFlowError
-from crowdflow_dna.schemas import RiskPrediction, TrackItem
+from crowdflow_dna.schemas import PredictionScope, RiskPrediction, TrackItem
 
 logger = logging.getLogger(__name__)
 
@@ -84,14 +84,17 @@ class FrameAnnotator:
         if not tracks:
             return canvas
 
-        # Build a lookup from track_id → risk label for O(1) matching.
+        # Support both track-specific / regional predictions and macroscopic scene predictions
+        scene_pred: Optional[RiskPrediction] = next(
+            (p for p in predictions if getattr(p, "scope", None) == PredictionScope.SCENE), None
+        )
         risk_map: Dict[int, RiskPrediction] = {
-            p.region_id: p for p in predictions
+            p.region_id: p for p in predictions if getattr(p, "scope", None) != PredictionScope.SCENE
         }
 
         try:
             for track in tracks:
-                pred: Optional[RiskPrediction] = risk_map.get(track.track_id)
+                pred: Optional[RiskPrediction] = risk_map.get(track.track_id) or scene_pred
                 colour = (
                     _RISK_COLOURS.get(pred.label, _DEFAULT_COLOUR)
                     if pred is not None

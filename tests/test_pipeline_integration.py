@@ -28,6 +28,7 @@ from crowdflow_dna.inference import (
 )
 from crowdflow_dna.errors import ModelInferenceError
 from crowdflow_dna.pipeline import CrowdFlowPipeline, PipelineResult
+from crowdflow_dna.schemas import PredictionScope
 from crowdflow_dna.schemas import TrackItem
 
 
@@ -195,21 +196,25 @@ class TestSequenceBuffer:
 
 
 class TestResultToPredictions:
-    def test_maps_to_all_tracks(self):
+    def test_maps_to_single_scene_prediction(self):
         result = _mock_inference_result(predicted_class=2)  # Critical
         tracks = [_make_track(1), _make_track(2)]
 
         preds = CrowdFlowPipeline._result_to_predictions(result, tracks)
 
-        assert len(preds) == 2
-        assert all(p.label == "Critical" for p in preds)
-        assert all(p.confidence == pytest.approx(1.0) for p in preds)
-        assert {p.region_id for p in preds} == {1, 2}
+        assert len(preds) == 1
+        assert preds[0].label == "Critical"
+        assert preds[0].confidence == pytest.approx(1.0)
+        assert preds[0].region_id == 0
+        assert preds[0].scope == PredictionScope.SCENE
 
-    def test_returns_empty_when_no_tracks(self):
+    def test_returns_safe_when_no_tracks(self):
         result = _mock_inference_result(predicted_class=0)
         preds = CrowdFlowPipeline._result_to_predictions(result, [])
-        assert preds == []
+        assert len(preds) == 1
+        assert preds[0].label == "Safe"
+        assert preds[0].confidence == 1.0
+        assert preds[0].region_id == 0
 
     def test_all_risk_labels(self):
         tracks = [_make_track()]

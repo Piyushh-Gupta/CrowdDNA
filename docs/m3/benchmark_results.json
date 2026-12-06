@@ -1,0 +1,131 @@
+{
+  "PETS09-S2L1": {
+    "metadata": {
+      "sequence_id": "PETS09-S2L1",
+      "processed_frames": 795,
+      "total_time_s": 50.57,
+      "avg_fps": 15.72,
+      "detection_latency_ms": 60.85,
+      "tracking_latency_ms": 0.19,
+      "detector_model": "yolov8n",
+      "tracker_algorithm": "Hungarian-IoU (ByteTrack variant)"
+    },
+    "detection": {
+      "tp": 4225,
+      "fp": 303,
+      "fn": 425,
+      "precision": 0.9331,
+      "recall": 0.9086,
+      "f1": 0.9207,
+      "ap50": 0.879,
+      "total_gt": 4650,
+      "total_detections": 4528
+    },
+    "tracking": {
+      "mota": 0.7935,
+      "motp": 0.7603,
+      "idf1": 0.3271,
+      "idp": 0.3315,
+      "idr": 0.3228,
+      "hota": 0.4282,
+      "deta": 0.853,
+      "assa": 0.2149,
+      "id_switches": 232,
+      "fragmentations": 116,
+      "mostly_tracked": 16,
+      "partially_tracked": 3,
+      "mostly_lost": 0,
+      "total_gt_tracks": 19,
+      "total_pred_tracks": 264,
+      "total_gt_boxes": 4650,
+      "total_pred_boxes": 4528,
+      "track_purity": 0.8544
+    }
+  },
+  "MOT20-01": {
+    "metadata": {
+      "sequence_id": "MOT20-01",
+      "processed_frames": 429,
+      "total_time_s": 27.88,
+      "avg_fps": 15.39,
+      "detection_latency_ms": 57.13,
+      "tracking_latency_ms": 0.26,
+      "detector_model": "yolov8n",
+      "tracker_algorithm": "Hungarian-IoU (ByteTrack variant)"
+    },
+    "detection": {
+      "tp": 4443,
+      "fp": 33,
+      "fn": 12049,
+      "precision": 0.9926,
+      "recall": 0.2694,
+      "f1": 0.4238,
+      "ap50": 0.267,
+      "total_gt": 16492,
+      "total_detections": 4553
+    },
+    "tracking": {
+      "mota": 0.2432,
+      "motp": 0.7912,
+      "idf1": 0.2317,
+      "idp": 0.5355,
+      "idr": 0.1478,
+      "hota": 0.2831,
+      "deta": 0.2713,
+      "assa": 0.2955,
+      "id_switches": 418,
+      "fragmentations": 406,
+      "mostly_tracked": 8,
+      "partially_tracked": 19,
+      "mostly_lost": 47,
+      "total_gt_tracks": 74,
+      "total_pred_tracks": 468,
+      "total_gt_boxes": 16492,
+      "total_pred_boxes": 4553,
+      "track_purity": 0.934
+    }
+  },
+  "MOT20-02": {
+    "metadata": {
+      "sequence_id": "MOT20-02",
+      "processed_frames": 500,
+      "total_time_s": 32.4,
+      "avg_fps": 15.43,
+      "detection_latency_ms": 56.87,
+      "tracking_latency_ms": 0.48,
+      "detector_model": "yolov8n",
+      "tracker_algorithm": "Hungarian-IoU (ByteTrack variant)"
+    },
+    "detection": {
+      "tp": 5604,
+      "fp": 201,
+      "fn": 11355,
+      "precision": 0.9654,
+      "recall": 0.3304,
+      "f1": 0.4924,
+      "ap50": 0.331,
+      "total_gt": 16959,
+      "total_detections": 6063
+    },
+    "tracking": {
+      "mota": 0.2847,
+      "motp": 0.7881,
+      "idf1": 0.2536,
+      "idp": 0.4814,
+      "idr": 0.1721,
+      "hota": 0.2893,
+      "deta": 0.327,
+      "assa": 0.256,
+      "id_switches": 455,
+      "fragmentations": 455,
+      "mostly_tracked": 10,
+      "partially_tracked": 24,
+      "mostly_lost": 37,
+      "total_gt_tracks": 71,
+      "total_pred_tracks": 544,
+      "total_gt_boxes": 16959,
+      "total_pred_boxes": 6063,
+      "track_purity": 0.8614
+    }
+  }
+}

@@ -149,3 +149,67 @@ class ErrorResponse(BaseModel):
         ...,
         description="HTTP status code.",
     )
+
+
+class CheckpointInfo(BaseModel):
+    """Availability and size metadata for a local model checkpoint."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(..., description="Unique checkpoint identifier.")
+    name: str = Field(..., description="Human-readable checkpoint name.")
+    path: str = Field(..., description="Relative checkpoint file path.")
+    exists: bool = Field(..., description="Whether the checkpoint file exists on disk.")
+    size_mb: Optional[float] = Field(
+        default=None, description="File size in megabytes if present."
+    )
+    role: str = Field(..., description="Pipeline role served by this artifact.")
+
+
+class SampleVideoInfo(BaseModel):
+    """Metadata for a verified sample video available locally under data/raw."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(..., description="Safe sample video identifier.")
+    filename: str = Field(..., description="Video filename.")
+    relative_path: str = Field(..., description="Relative repository path.")
+    size_mb: float = Field(..., description="File size in megabytes.")
+
+
+class DeviceDiagnosticsDTO(BaseModel):
+    """Structured hardware and PyTorch runtime diagnostics."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    python_version: str = Field(..., description="Active Python interpreter version.")
+    torch_version: str = Field(..., description="Installed PyTorch version.")
+    cuda_build: Optional[str] = Field(default=None, description="PyTorch CUDA build tag.")
+    cuda_available: bool = Field(..., description="Whether CUDA device is visible.")
+    gpu_name: Optional[str] = Field(default=None, description="Detected GPU device name.")
+    compute_capability: Optional[List[int]] = Field(
+        default=None, description="Detected GPU compute capability [major, minor]."
+    )
+    requested_device: str = Field(default="auto", description="Requested device setting.")
+    selected_device: str = Field(..., description="Validated execution device ('cuda' or 'cpu').")
+    reason: str = Field(..., description="Explanation of device selection or fallback.")
+
+
+class SystemDiagnosticsResponse(BaseModel):
+    """Aggregated factual system diagnostics without fabricated metrics or eager ML loading."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    device: DeviceDiagnosticsDTO = Field(..., description="Compute hardware diagnostics.")
+    checkpoints: List[CheckpointInfo] = Field(
+        default_factory=list, description="Local model checkpoint inventory."
+    )
+    samples: List[SampleVideoInfo] = Field(
+        default_factory=list, description="Local verified sample MP4/AVI files."
+    )
+    persisted_job_count: int = Field(
+        default=0, ge=0, description="Number of persisted jobs under data/jobs."
+    )
+    max_file_size_mb: int = Field(..., description="Maximum upload size limit in MB.")
+    frame_sample_rate: int = Field(..., description="Configured video frame sampling rate.")
+    confidence_threshold: float = Field(..., description="Configured detection confidence threshold.")

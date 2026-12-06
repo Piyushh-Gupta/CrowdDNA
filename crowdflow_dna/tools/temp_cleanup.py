@@ -128,26 +128,25 @@ def clean_temp_outputs() -> int:
     with _MANIFEST_LOCK:
         manifest = _load_manifest()
 
-    deleted = 0
-    to_remove: set = set()
+        deleted = 0
+        to_remove: set = set()
 
-    # Iterate over all .mp4 files in the dedicated output directory.
-    for candidate in sorted(_TEMP_BASE_DIR.glob("*.mp4")):
-        name = candidate.name
-        if name in manifest:
-            # Only delete if it's still on disk and registered.
-            try:
-                candidate.unlink()
-                deleted += 1
-                logger.info("Deleted Crowdflow temp output: %s", candidate)
-            except OSError as exc:
-                logger.warning("Could not delete temp output %s: %s", candidate, exc)
-                # Keep the entry so a future run can retry.
-                continue
-            # Remove entry after successful deletion.
-            to_remove.add(name)
+        # Iterate over all .mp4 files in the dedicated output directory.
+        for candidate in sorted(_TEMP_BASE_DIR.glob("*.mp4")):
+            name = candidate.name
+            if name in manifest:
+                # Only delete if it's still on disk and registered.
+                try:
+                    candidate.unlink()
+                    deleted += 1
+                    logger.info("Deleted Crowdflow temp output: %s", candidate)
+                except OSError as exc:
+                    logger.warning("Could not delete temp output %s: %s", candidate, exc)
+                    # Keep the entry so a future run can retry.
+                    continue
+                # Remove entry after successful deletion.
+                to_remove.add(name)
 
-    with _MANIFEST_LOCK:
         if to_remove:
             current = _load_manifest()
             for name in to_remove:

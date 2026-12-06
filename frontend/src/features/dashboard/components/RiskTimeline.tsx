@@ -22,10 +22,11 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
   const safeFps = fps > 0 ? fps : 30;
 
   // Compute frame-by-frame risk categories and summary statistics
-  const { frameRisks, safeCount, congestingCount, criticalCount } = useMemo(() => {
+  const { frameRisks, safeCount, congestingCount, criticalCount, unavailableCount } = useMemo(() => {
     let s = 0;
     let c = 0;
     let cr = 0;
+    let u = 0;
     const risks: RiskLevel[] = [];
 
     for (let i = 0; i < timeline.length; i++) {
@@ -33,7 +34,8 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
       risks.push(risk);
       if (risk === 'Critical') cr++;
       else if (risk === 'Congesting') c++;
-      else s++;
+      else if (risk === 'Safe') s++;
+      else u++;
     }
 
     return {
@@ -41,6 +43,7 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
       safeCount: s,
       congestingCount: c,
       criticalCount: cr,
+      unavailableCount: u,
     };
   }, [timeline]);
 
@@ -49,11 +52,13 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
     totalFrames > 0 ? ((congestingCount / totalFrames) * 100).toFixed(1) : '0';
   const criticalPct =
     totalFrames > 0 ? ((criticalCount / totalFrames) * 100).toFixed(1) : '0';
+  const unavailablePct =
+    totalFrames > 0 ? ((unavailableCount / totalFrames) * 100).toFixed(1) : '0';
 
   // Active frame calculations
   const clampedIndex = Math.max(0, Math.min(activeFrameIndex, Math.max(0, totalFrames - 1)));
   const activeEntry = timeline[clampedIndex];
-  const activeRisk = frameRisks[clampedIndex] || 'Safe';
+  const activeRisk = frameRisks[clampedIndex] || 'Unavailable';
   const activeFrameNumber = activeEntry?.frame_index ?? clampedIndex;
   const activeTimestamp = (activeFrameNumber / safeFps).toFixed(2);
 
@@ -132,7 +137,9 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
                 ? 'badge-risk-critical'
                 : activeRisk === 'Congesting'
                 ? 'badge-risk-congesting'
-                : 'badge-risk-safe'
+                : activeRisk === 'Safe'
+                ? 'badge-risk-safe'
+                : 'badge-risk-neutral'
             }`}
             data-testid="active-frame-risk-badge"
           >
@@ -226,6 +233,54 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
             {criticalCount} ({criticalPct}%)
           </span>
         </div>
+
+        {unavailableCount > 0 && (
+          <div
+            className="stat-pill"
+            style={{ borderColor: 'rgba(148, 163, 184, 0.4)' }}
+            title="Frames where risk prediction was unavailable or warming up"
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
+                backgroundColor: '#94a3b8',
+              }}
+            />
+            <span className="stat-pill-label">Unavailable:</span>
+            <span
+              className="stat-pill-value"
+              style={{ color: '#94a3b8' }}
+              data-testid="stat-unavailable-count"
+            >
+              {unavailableCount} ({unavailablePct}%)
+            </span>
+          </div>
+        )}
+
+        {activeEntry && (activeEntry.density_ped_m2 != null || activeEntry.mean_speed_mps != null) && (
+          <div
+            className="stat-pill"
+            style={{ borderColor: 'var(--border-subtle)' }}
+            title="Calibrated macroscopic physical indicators for active frame"
+            data-testid="active-frame-macro-metrics"
+          >
+            {activeEntry.density_ped_m2 != null && (
+              <span style={{ marginRight: '8px' }}>
+                <span className="stat-pill-label">Density: </span>
+                <span className="stat-pill-value">{activeEntry.density_ped_m2.toFixed(2)} ped/m²</span>
+              </span>
+            )}
+            {activeEntry.mean_speed_mps != null && (
+              <span>
+                <span className="stat-pill-label">Speed: </span>
+                <span className="stat-pill-value">{activeEntry.mean_speed_mps.toFixed(2)} m/s</span>
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Interactive Timeline Heatmap Bar */}
@@ -251,7 +306,9 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
                 ? 'timeline-segment-critical'
                 : r === 'Congesting'
                 ? 'timeline-segment-congesting'
-                : 'timeline-segment-safe';
+                : r === 'Safe'
+                ? 'timeline-segment-safe'
+                : 'timeline-segment-neutral';
 
             return (
               <div

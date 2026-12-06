@@ -1,0 +1,18 @@
+{
+  "dataset_name": "nygc",
+  "official_source_url": "http://mmlab.ie.cuhk.edu.hk/projects/grandcentral.html",
+  "license_type": "CUHK Academic Research Agreement",
+  "archive_sha256": "38d4e0e0a58296eb4c718b5de984bbcdbc8bcf37c0f16bf8a1b5d19db4ea5768",
+  "total_sequences": 1,
+  "total_frames": 50010,
+  "fps": 25.0,
+  "resolution": [
+    720,
+    480
+  ],
+  "is_calibrated": false,
+  "annotation_types": [
+    "track_id",
+    "trajectory"
+  ]
+}

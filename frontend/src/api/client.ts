@@ -13,6 +13,8 @@ import type {
   JobResponse,
   LiveStatus,
   ReadyStatus,
+  SampleInferenceRequest,
+  SystemDiagnosticsResponse,
   VersionInfo,
 } from './types';
 
@@ -111,23 +113,54 @@ export async function getVersion(signal?: AbortSignal): Promise<VersionInfo> {
   return apiClient.get<VersionInfo>('/version', signal);
 }
 
+/**
+ * Retrieve factual local hardware, checkpoint, sample, and storage diagnostics.
+ */
+export async function getSystemDiagnostics(
+  signal?: AbortSignal
+): Promise<SystemDiagnosticsResponse> {
+  return apiClient.get<SystemDiagnosticsResponse>('/system/diagnostics', signal);
+}
+
+/**
+ * Submit a verified local sample video for asynchronous inference (POST /inference/sample).
+ */
+export async function submitSampleInference(
+  payload: SampleInferenceRequest,
+  signal?: AbortSignal
+): Promise<JobResponse> {
+  const url = buildUrl('/inference/sample');
+  const config = requestInterceptor({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  const response = await fetch(url, config);
+  return responseInterceptor<JobResponse>(response);
+}
+
 // ============================================================================
 // Inference API
 // ============================================================================
 
 /**
  * Submit a video file for asynchronous crowd risk inference.
- * Sends multipart/form-data with 'file' and 'enable_calibration'.
+ * Sends multipart/form-data with 'file', 'enable_calibration', 'enable_density_estimation', and 'counting_mode'.
  * Handles 202 Accepted response.
  */
 export async function submitInference(
   file: File,
   enableCalibration: boolean = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  enableDensityEstimation: boolean = false,
+  countingMode: string = 'discrete_tracking'
 ): Promise<JobResponse> {
   const formData = new FormData();
   formData.append('file', file);
   formData.append('enable_calibration', String(Boolean(enableCalibration)));
+  formData.append('enable_density_estimation', String(Boolean(enableDensityEstimation)));
+  formData.append('counting_mode', countingMode);
 
   const url = buildUrl('/inference');
   // Note: Do not set Content-Type header manually; browser/fetch assigns multipart boundary
@@ -139,6 +172,13 @@ export async function submitInference(
 
   const response = await fetch(url, config);
   return responseInterceptor<JobResponse>(response);
+}
+
+/**
+ * Retrieve all registered jobs in history.
+ */
+export async function listJobs(signal?: AbortSignal): Promise<JobResponse[]> {
+  return apiClient.get<JobResponse[]>('/jobs', signal);
 }
 
 /**
@@ -156,10 +196,31 @@ export async function cancelJob(jobId: string, signal?: AbortSignal): Promise<Jo
 }
 
 /**
+ * Purge a job and delete its persisted disk files (DELETE /jobs/{jobId}/purge).
+ */
+export async function purgeJob(jobId: string, signal?: AbortSignal): Promise<{ job_id: string; purged: boolean }> {
+  return apiClient.delete<{ job_id: string; purged: boolean }>(`/jobs/${encodeURIComponent(jobId)}/purge`, signal);
+}
+
+/**
  * Construct URL for streaming the annotated output video of a completed job (GET /jobs/{jobId}/video).
  */
 export function getVideoUrl(jobId: string): string {
   return buildUrl(`/jobs/${encodeURIComponent(jobId)}/video`);
+}
+
+/**
+ * Construct URL for downloading frame-by-frame metrics as CSV.
+ */
+export function getExportCsvUrl(jobId: string): string {
+  return buildUrl(`/jobs/${encodeURIComponent(jobId)}/export/csv`);
+}
+
+/**
+ * Construct URL for downloading complete analysis results as JSON.
+ */
+export function getExportJsonUrl(jobId: string): string {
+  return buildUrl(`/jobs/${encodeURIComponent(jobId)}/export/json`);
 }
 
 /**
@@ -235,10 +296,16 @@ export const apiClient = {
   getLive,
   getReady,
   getVersion,
+  getSystemDiagnostics,
   submitInference,
+  submitSampleInference,
+  listJobs,
   getJob,
   getVideoUrl,
+  getExportCsvUrl,
+  getExportJsonUrl,
   cancelJob,
+  purgeJob,
   pollJob,
 };
 

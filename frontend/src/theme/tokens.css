@@ -1,77 +1,111 @@
-/* CrowdDNA Design System Tokens */
+/* ==========================================================================
+   CrowdDNA Industrial Design Tokens
+   Warm neutral surfaces, high-contrast ink, #FEAE0F golden accent,
+   sharp 0px structural geometry, and deep dark video/chart viewports.
+   Includes compatibility aliases for M3/M4 dashboard components.
+   ========================================================================== */
+
 :root {
-  /* Color Palette - Light */
-  --cdna-primary: #6366f1;
-  --cdna-primary-hover: #4f46e5;
-  --cdna-primary-subtle: rgba(99, 102, 241, 0.1);
+  /* Brand Accent */
+  --color-primary: #feae0f;
+  --color-primary-hover: #e59c07;
+  --color-primary-active: #cc8900;
+  --color-on-primary: #1c1917;
 
-  --cdna-surface-primary: #ffffff;
-  --cdna-surface-secondary: #f8fafc;
-  --cdna-surface-tertiary: #f1f5f9;
-  --cdna-surface-hover: #e2e8f0;
+  /* Light Surfaces & Canvas */
+  --color-canvas: #ffffff;
+  --color-surface: #f5f4f1;
+  --color-surface-raised: #ecebe8;
+  --color-surface-container: #faecdc;
+  --color-surface-container-high: #f4e6d6;
+  --color-surface-container-low: #fff1e3;
+  --color-surface-bright: #fff8f4;
 
-  --cdna-text-main: #0f172a;
-  --cdna-text-muted: #64748b;
-  --cdna-text-subtle: #94a3b8;
-  --cdna-border-main: #e2e8f0;
-  --cdna-border-subtle: #f1f5f9;
+  /* Typography / Inks */
+  --color-ink: #1c1917;
+  --color-on-surface: #211a11;
+  --color-text-muted: #6b6a68;
+  --color-text-secondary: #5c5852;
 
-  /* Status Tokens */
-  --status-queued-text: #1d4ed8;
-  --status-queued-bg: #eff6ff;
-  --status-queued-border: #bfdbfe;
+  /* Borders */
+  --color-border: #e0ddd5;
+  --color-border-subtle: #e5e7eb;
+  --color-border-dark: #3a3731;
 
-  --status-running-text: #b45309;
-  --status-running-bg: #fffbeb;
-  --status-running-border: #fde68a;
+  /* Dark Viewport (Video Player, Charts, Telemetry Canvas) */
+  --color-viewport-bg: #0b0f19;
+  --color-viewport-surface: #151b28;
+  --color-viewport-border: #222738;
+  --color-viewport-ink: #f3f4f6;
+  --color-viewport-muted: #9ca3af;
 
-  --status-completed-text: #15803d;
-  --status-completed-bg: #f0fdf4;
-  --status-completed-border: #bbf7d0;
+  /* Semantic Status Indicators */
+  --color-status-safe: #10b981;
+  --color-status-safe-bg: #ecfdf5;
+  --color-status-safe-border: #a7f3d0;
+  --color-status-safe-text: #065f46;
 
-  --status-failed-text: #b91c1c;
-  --status-failed-bg: #fef2f2;
-  --status-failed-border: #fecaca;
+  --color-status-warning: #d97706;
+  --color-status-warning-bg: #fffbeb;
+  --color-status-warning-border: #fde68a;
+  --color-status-warning-text: #92400e;
 
-  --status-cancelled-text: #475569;
-  --status-cancelled-bg: #f8fafc;
-  --status-cancelled-border: #cbd5e1;
-}
+  --color-status-critical: #ef4444;
+  --color-status-critical-bg: #fef2f2;
+  --color-status-critical-border: #fecaca;
+  --color-status-critical-text: #991b1b;
 
-[data-theme='dark'] {
-  --cdna-primary: #818cf8;
-  --cdna-primary-hover: #6366f1;
-  --cdna-primary-subtle: rgba(129, 140, 248, 0.15);
+  --color-status-info: #0284c7;
+  --color-status-info-bg: #f0f9ff;
+  --color-status-info-border: #bae6fd;
+  --color-status-info-text: #0369a1;
 
-  --cdna-surface-primary: #181924;
-  --cdna-surface-secondary: #12131a;
-  --cdna-surface-tertiary: #232534;
-  --cdna-surface-hover: #2b2e42;
+  /* Geometry */
+  --radius-none: 0px;
+  --radius-xs: 4px;
+  --radius-button: 4px;
+  --radius-sm: 2px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
 
-  --cdna-text-main: #f8fafc;
-  --cdna-text-muted: #94a3b8;
-  --cdna-text-subtle: #64748b;
-  --cdna-border-main: #2b2e42;
-  --cdna-border-subtle: #202230;
+  /* Shadows */
+  --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05);
+  --shadow-md: 0 4px 12px rgba(28, 25, 23, 0.08);
+  --shadow-nav: 0 1px 4px rgba(28, 25, 23, 0.06);
 
-  /* Status Tokens - Dark */
-  --status-queued-text: #93c5fd;
-  --status-queued-bg: rgba(30, 64, 175, 0.25);
-  --status-queued-border: rgba(59, 130, 246, 0.4);
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
 
-  --status-running-text: #fcd34d;
-  --status-running-bg: rgba(180, 83, 9, 0.25);
-  --status-running-border: rgba(245, 158, 11, 0.4);
+  /* Typography */
+  --font-display: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-body: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'Space Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  --mono: var(--font-mono);
 
-  --status-completed-text: #86efac;
-  --status-completed-bg: rgba(21, 128, 61, 0.25);
-  --status-completed-border: rgba(34, 197, 94, 0.4);
+  /* Legacy M3/M4 Compatibility Aliases mapped cleanly onto Light Industrial System */
+  --bg-glass: #ffffff;
+  --bg-glass-subtle: #f5f4f1;
+  --bg-surface: #f5f4f1;
+  --border-glass: #e0ddd5;
+  --border-light: #e0ddd5;
+  --text-primary: #1c1917;
+  --text-secondary: #5c5852;
+  --text-muted: #6b6a68;
+  --accent: #feae0f;
 
-  --status-failed-text: #fca5a5;
-  --status-failed-bg: rgba(185, 28, 28, 0.25);
-  --status-failed-border: rgba(239, 68, 68, 0.4);
-
-  --status-cancelled-text: #cbd5e1;
-  --status-cancelled-bg: rgba(71, 85, 105, 0.25);
-  --status-cancelled-border: rgba(148, 163, 184, 0.4);
+  --risk-safe: #059669;
+  --risk-safe-bg: #ecfdf5;
+  --risk-safe-border: #a7f3d0;
+  --risk-congesting: #d97706;
+  --risk-congesting-bg: #fffbeb;
+  --risk-congesting-border: #fde68a;
+  --risk-critical: #dc2626;
+  --risk-critical-bg: #fef2f2;
+  --risk-critical-border: #fecaca;
 }

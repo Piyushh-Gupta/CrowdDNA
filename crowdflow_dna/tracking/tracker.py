@@ -247,3 +247,221 @@ class ByteTracker:
 
         logger.debug("ByteTracker: %d active track(s) this frame", len(items))
         return items
+
+
+class _DetResultsAdapter:
+    """Adapts List[BoundingBox] into the format expected by ultralytics BYTETracker."""
+
+    def __init__(self, detections: List[BoundingBox]) -> None:
+        if not detections:
+            self.xywh = np.zeros((0, 4), dtype=np.float32)
+            self.conf = np.zeros((0,), dtype=np.float32)
+            self.cls = np.zeros((0,), dtype=np.float32)
+        else:
+            arr = np.array(detections, dtype=np.float32)
+            x1, y1, x2, y2 = arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3]
+            w = x2 - x1
+            h = y2 - y1
+            cx = x1 + w / 2.0
+            cy = y1 + h / 2.0
+            self.xywh = np.stack([cx, cy, w, h], axis=1)
+            self.conf = arr[:, 4]
+            self.cls = arr[:, 5]
+
+
+class TwoStageByteTracker:
+    """Production two-stage Kalman BYTETracker (Zhang et al. ECCV 2022).
+
+    Integrates two-stage association (high-confidence + low-confidence)
+    and Kalman filter motion prediction with a temporal track buffer to
+    maintain track continuity across occlusions and dense pedestrian crossings.
+
+    Produces List[TrackItem] with identical interface contract to ByteTracker.
+    """
+
+    def __init__(
+        self,
+        track_high_thresh: float = 0.40,
+        track_low_thresh: float = 0.10,
+        new_track_thresh: float = 0.45,
+        track_buffer: int = 30,
+        match_thresh: float = 0.80,
+        frame_rate: int = 30,
+        occlusion_grace_frames: int = 0,
+        frame_bounds: Optional[Tuple[int, int]] = None,
+    ) -> None:
+        """Initialise two-stage Kalman BYTETracker.
+
+        Args:
+            track_high_thresh: Minimum confidence threshold for first-stage association.
+            track_low_thresh: Minimum confidence threshold for second-stage association.
+            new_track_thresh: Minimum confidence threshold to initialize a new tracklet.
+            track_buffer: Number of frames to retain lost tracks before permanent removal.
+            match_thresh: IoU assignment threshold for matching tracks to detections.
+            frame_rate: Video frame rate for Kalman transition scaling.
+            occlusion_grace_frames: Optional max frames (default 0 = strict ByteTrack)
+                during which briefly occluded lost tracks retain Kalman-projected output
+                inside frame bounds.
+            frame_bounds: Optional (width, height) bounds used to clip/filter predicted boxes
+                when occlusion_grace_frames > 0.
+        """
+        from types import SimpleNamespace
+        from ultralytics.trackers.byte_tracker import BYTETracker as _Ultrabytetracker
+
+        self._ultra_cls = _Ultrabytetracker
+        self.track_high_thresh = float(track_high_thresh)
+        self.track_low_thresh = float(track_low_thresh)
+        self.new_track_thresh = float(new_track_thresh)
+        self.track_buffer = int(track_buffer)
+        self.match_thresh = float(match_thresh)
+        self.frame_rate = int(frame_rate)
+        self.occlusion_grace_frames = max(0, int(occlusion_grace_frames))
+        self.frame_bounds = frame_bounds
+
+        self._args = SimpleNamespace(
+            track_high_thresh=self.track_high_thresh,
+            track_low_thresh=self.track_low_thresh,
+            new_track_thresh=self.new_track_thresh,
+            track_buffer=self.track_buffer,
+            match_thresh=self.match_thresh,
+            fuse_score=True,
+        )
+        self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
+        self._prev_centroids: Dict[int, Tuple[float, float]] = {}
+        self._last_seen: Dict[int, int] = {}
+        self._frame_count: int = 0
+        logger.info(
+            "TwoStageByteTracker initialised (high_thresh=%.2f, low_thresh=%.2f, new=%.2f, buffer=%d, grace=%d)",
+            self.track_high_thresh,
+            self.track_low_thresh,
+            self.new_track_thresh,
+            self.track_buffer,
+            self.occlusion_grace_frames,
+        )
+
+    def reset(self) -> None:
+        """Reset internal Kalman tracker state cleanly between independent sequences."""
+        self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
+        self._prev_centroids.clear()
+        self._last_seen.clear()
+        self._frame_count = 0
+
+    def update(self, detections: List[BoundingBox]) -> List[TrackItem]:
+        """Update tracker with detections for current frame.
+
+        Args:
+            detections: List of BoundingBox tuples (x1, y1, x2, y2, confidence, class_id).
+
+        Returns:
+            List of TrackItem dataclasses for all confirmed, active tracks.
+        """
+        try:
+            return self._update(detections)
+        except Exception as exc:
+            raise ModelInferenceError(
+                f"TwoStageByteTracker.update() failed unexpectedly: {exc}"
+            ) from exc
+
+    def _update(self, detections: List[BoundingBox]) -> List[TrackItem]:
+        self._frame_count += 1
+        adapter = _DetResultsAdapter(detections)
+        raw_tracks = self._tracker.update(adapter)
+
+        items: List[TrackItem] = []
+        active_tids: set[int] = set()
+
+        for row in raw_tracks:
+            x1, y1, x2, y2 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+            tid = int(row[4])
+            active_tids.add(tid)
+            cx = (x1 + x2) / 2.0
+            cy = (y1 + y2) / 2.0
+
+            if tid in self._prev_centroids:
+                prev_cx, prev_cy = self._prev_centroids[tid]
+                vx = cx - prev_cx
+                vy = cy - prev_cy
+            else:
+                vx = 0.0
+                vy = 0.0
+
+            self._prev_centroids[tid] = (cx, cy)
+            self._last_seen[tid] = self._frame_count
+
+            items.append(
+                TrackItem(
+                    track_id=tid,
+                    bbox=(x1, y1, x2, y2),
+                    centroid=(cx, cy),
+                    velocity=(vx, vy),
+                )
+            )
+
+        if self.occlusion_grace_frames > 0:
+            for strack in getattr(self._tracker, "lost_stracks", []):
+                tid = int(getattr(strack, "track_id", -1))
+                if tid < 0 or tid in active_tids:
+                    continue
+                frames_lost = self._frame_count - int(getattr(strack, "frame_id", self._frame_count))
+                if 1 <= frames_lost <= self.occlusion_grace_frames:
+                    xyxy = getattr(strack, "xyxy", None)
+                    if xyxy is None or len(xyxy) < 4:
+                        continue
+                    x1, y1, x2, y2 = float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])
+                    if x2 <= x1 or y2 <= y1:
+                        continue
+                    cx = (x1 + x2) / 2.0
+                    cy = (y1 + y2) / 2.0
+                    # Extract velocity from Kalman state [vx, vy] when available,
+                    # falling back to finite centroid difference.
+                    mean = getattr(strack, "mean", None)
+                    if mean is not None and len(mean) >= 6:
+                        vx, vy = float(mean[4]), float(mean[5])
+                    elif tid in self._prev_centroids:
+                        prev_cx, prev_cy = self._prev_centroids[tid]
+                        vx = cx - prev_cx
+                        vy = cy - prev_cy
+                    else:
+                        vx, vy = 0.0, 0.0
+
+                    if self.frame_bounds is not None:
+                        fw, fh = self.frame_bounds
+                        # Axis-normalized margins (2.0% of width/height, min 10px) combined with
+                        # motion-aware outward egress gating so parallel walkers / entering
+                        # pedestrians near edges retain occlusion grace while exiting tracks
+                        # or border-clipped boxes terminate immediately.
+                        margin_x = max(10.0, fw * 0.020)
+                        margin_y = max(10.0, fh * 0.020)
+                        at_hard_border = (
+                            x1 <= 2.0 or y1 <= 2.0 or x2 >= (fw - 2.0) or y2 >= (fh - 2.0)
+                        )
+                        outward_tol = 0.20
+                        exiting_margin = (
+                            (x1 <= margin_x and vx < -outward_tol)
+                            or (x2 >= (fw - margin_x) and vx > outward_tol)
+                            or (y1 <= margin_y and vy < -outward_tol)
+                            or (y2 >= (fh - margin_y) and vy > outward_tol)
+                        )
+                        if at_hard_border or exiting_margin:
+                            continue
+
+                    self._prev_centroids[tid] = (cx, cy)
+                    active_tids.add(tid)
+                    items.append(
+                        TrackItem(
+                            track_id=tid,
+                            bbox=(x1, y1, x2, y2),
+                            centroid=(cx, cy),
+                            velocity=(vx, vy),
+                        )
+                    )
+
+        stale_cutoff = self._frame_count - (2 * self.track_buffer)
+        stale_ids = [
+            tid for tid, seen in self._last_seen.items() if seen < stale_cutoff
+        ]
+        for tid in stale_ids:
+            self._prev_centroids.pop(tid, None)
+            self._last_seen.pop(tid, None)
+
+        return items

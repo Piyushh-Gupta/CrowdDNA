@@ -1,0 +1,7 @@
+{
+  "train_accuracy": 1.0,
+  "test_accuracy": 0.9393939393939394,
+  "test_macro_f1": 0.8944444444444445,
+  "train_samples": 132,
+  "test_samples": 33
+}

@@ -227,4 +227,129 @@ describe('DashboardPage Component Integration Tests', () => {
     });
     expect(screen.getByTestId('dashboard-empty-state')).toBeInTheDocument();
   });
+  it('correctly handles M2 macroscopic metrics and unavailable status in timeline', async () => {
+    const m2Job: JobResponse = {
+      job_id: 'job-m2-test',
+      status: 'completed',
+      created_at: new Date().toISOString(),
+      result: {
+        timeline: [
+          {
+            frame_index: 0,
+            status: 'INSUFFICIENT_DATA',
+            predictions: [],
+          },
+          {
+            frame_index: 1,
+            status: 'AVAILABLE',
+            predictions: [{ region_id: 1, label: 'Congesting', confidence: 0.88 }],
+            density_ped_m2: 2.45,
+            mean_speed_mps: 0.65,
+          },
+        ],
+      },
+    };
+
+    vi.spyOn(apiClient, 'getJob').mockResolvedValue(m2Job);
+
+    renderDashboard();
+
+    const input = screen.getByLabelText(/job id to inspect/i);
+    fireEvent.change(input, { target: { value: 'job-m2-test' } });
+    fireEvent.click(screen.getByRole('button', { name: /inspect job/i }));
+
+    expect(await screen.findByTestId('stat-unavailable-count')).toHaveTextContent('1 (50.0%)');
+    expect(screen.getByTestId('active-frame-risk-badge')).toHaveTextContent('Frame #0: Unavailable');
+
+    // Step to frame 1
+    const nextBtn = screen.getByTitle('Next Frame');
+    fireEvent.click(nextBtn);
+
+    expect(screen.getByTestId('active-frame-risk-badge')).toHaveTextContent('Frame #1: Congesting');
+    expect(screen.getByTestId('active-frame-macro-metrics')).toHaveTextContent('2.45 ped/m²');
+    expect(screen.getByTestId('active-frame-macro-metrics')).toHaveTextContent('0.65 m/s');
+  });
+
+  it('renders scene assessment card when prediction scope is SCENE', async () => {
+    const sceneJob: JobResponse = {
+      job_id: 'job-scene-test',
+      status: 'completed',
+      created_at: new Date().toISOString(),
+      result: {
+        timeline: [
+          {
+            frame_index: 0,
+            status: 'AVAILABLE',
+            scope: 'SCENE',
+            density_ped_m2: 1.85,
+            mean_speed_mps: 0.75,
+            predictions: [
+              {
+                region_id: 0,
+                label: 'Congesting',
+                confidence: 0.92,
+                status: 'AVAILABLE',
+                scope: 'SCENE',
+                estimated_density: 1.85,
+                mean_speed: 0.75,
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    vi.spyOn(apiClient, 'getJob').mockResolvedValue(sceneJob);
+
+    renderDashboard();
+
+    const input = screen.getByLabelText(/job id to inspect/i);
+    fireEvent.change(input, { target: { value: 'job-scene-test' } });
+    fireEvent.click(screen.getByRole('button', { name: /inspect job/i }));
+
+    expect(await screen.findByTestId('scene-risk-card')).toBeInTheDocument();
+    expect(screen.getByTestId('scene-risk-label')).toHaveTextContent('Congesting');
+    expect(screen.getByTestId('scene-risk-confidence')).toHaveTextContent('92.0%');
+    expect(screen.getByTestId('scene-density-metric')).toHaveTextContent('1.85 ped/m²');
+    expect(screen.getByTestId('scene-speed-metric')).toHaveTextContent('0.75 m/s');
+    expect(screen.queryByTestId('regions-grid')).not.toBeInTheDocument();
+  });
+
+  it('renders calibration required warning for uncalibrated camera input', async () => {
+    const uncalJob: JobResponse = {
+      job_id: 'job-uncal-test',
+      status: 'completed',
+      created_at: new Date().toISOString(),
+      result: {
+        timeline: [
+          {
+            frame_index: 0,
+            status: 'CALIBRATION_REQUIRED',
+            scope: 'SCENE',
+            predictions: [
+              {
+                region_id: 0,
+                label: 'Safe',
+                confidence: 1.0,
+                status: 'CALIBRATION_REQUIRED',
+                scope: 'SCENE',
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    vi.spyOn(apiClient, 'getJob').mockResolvedValue(uncalJob);
+
+    renderDashboard();
+
+    const input = screen.getByLabelText(/job id to inspect/i);
+    fireEvent.change(input, { target: { value: 'job-uncal-test' } });
+    fireEvent.click(screen.getByRole('button', { name: /inspect job/i }));
+
+    expect(await screen.findByTestId('scene-risk-card')).toBeInTheDocument();
+    expect(screen.getByTestId('uncalibrated-warning')).toBeInTheDocument();
+    expect(screen.getByText(/Camera uncalibrated/i)).toBeInTheDocument();
+  });
 });

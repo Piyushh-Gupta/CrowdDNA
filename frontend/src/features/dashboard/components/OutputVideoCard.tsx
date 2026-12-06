@@ -1,14 +1,26 @@
 import { useState, type FC } from 'react';
 import { apiClient } from '../../../api/client';
+import { VideoPlayerWithCanvas } from './VideoPlayerWithCanvas';
+import type { TimelineEntryDTO } from '../../../api/types';
 
 export interface OutputVideoCardProps {
   outputVideoPath?: string | null;
   jobId?: string;
+  timeline?: TimelineEntryDTO[];
+  fps?: number;
+  onFrameScrub?: (frameIndex: number) => void;
+  activeFrameIndex?: number;
 }
 
-export const OutputVideoCard: FC<OutputVideoCardProps> = ({ outputVideoPath, jobId }) => {
+export const OutputVideoCard: FC<OutputVideoCardProps> = ({
+  outputVideoPath,
+  jobId,
+  timeline = [],
+  fps = 25,
+  onFrameScrub,
+  activeFrameIndex,
+}) => {
   const [copied, setCopied] = useState(false);
-  const [videoLoadFailed, setVideoLoadFailed] = useState(false);
 
   const handleCopy = () => {
     if (outputVideoPath) {
@@ -33,7 +45,7 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({ outputVideoPath, job
     <section className="glass-panel dash-card" aria-labelledby="output-video-heading">
       <div className="dash-card-header">
         <h2 id="output-video-heading" className="dash-card-title">
-          <span aria-hidden="true">🎥</span> Output Annotated Video
+          <span aria-hidden="true">🎥</span> Output Annotated Video & Telemetry Overlay
         </h2>
         {outputVideoPath ? (
           <span className="badge-risk badge-risk-safe" style={{ fontSize: '11px' }}>
@@ -47,48 +59,34 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({ outputVideoPath, job
       {outputVideoPath ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <p style={{ fontSize: '13px', color: 'var(--text-secondary)', margin: 0 }}>
-            Annotated bounding boxes, regional density heatmaps, and crowd danger classifications have been
-            rendered to the inference output stream.
+            Annotated pedestrian bounding boxes, track IDs, motion vectors, and crowd risk levels are rendered with synchronized canvas overlays.
           </p>
 
-          {/* Video Player */}
-          {videoStreamUrl && (
+          {/* Interactive Canvas Video Player */}
+          {videoStreamUrl ? (
             <div className="output-video-player-container" style={{ position: 'relative' }}>
-              <video
-                controls
-                playsInline
-                preload="metadata"
-                src={videoStreamUrl}
-                data-testid="output-video-player"
-                style={{
-                  width: '100%',
-                  maxHeight: '420px',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: '#0a0d14',
-                  border: '1px solid var(--border-glass)',
-                  display: videoLoadFailed ? 'none' : 'block',
-                }}
-                onError={() => setVideoLoadFailed(true)}
-              >
-                Your browser does not support the video tag.
-              </video>
-
-              {videoLoadFailed && (
-                <div
-                  className="video-fallback-banner"
-                  data-testid="video-fallback-banner"
-                  style={{
-                    padding: 'var(--space-3)',
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: 'var(--bg-glass-subtle)',
-                    fontSize: '13px',
-                    color: 'var(--text-secondary)',
-                    border: '1px dashed var(--border-glass)',
-                  }}
-                >
-                  ℹ️ In-browser video streaming is not supported for offline mock jobs, or video codec is unsupported. You can copy the local filesystem path below.
-                </div>
-              )}
+              <VideoPlayerWithCanvas
+                videoUrl={videoStreamUrl}
+                timeline={timeline}
+                fps={fps}
+                onFrameScrub={onFrameScrub}
+                activeFrameIndex={activeFrameIndex}
+              />
+            </div>
+          ) : (
+            <div
+              className="video-fallback-banner"
+              data-testid="video-fallback-banner"
+              style={{
+                padding: 'var(--space-4)',
+                borderRadius: 'var(--radius-md)',
+                backgroundColor: 'rgba(30, 41, 59, 0.6)',
+                fontSize: '13px',
+                color: 'var(--text-secondary)',
+                border: '1px dashed rgba(255, 255, 255, 0.15)',
+              }}
+            >
+              ℹ️ Simulated demonstration mode. Video playback is active for uploaded real video analysis jobs.
             </div>
           )}
 
@@ -98,39 +96,59 @@ export const OutputVideoCard: FC<OutputVideoCardProps> = ({ outputVideoPath, job
               style={{
                 color: 'var(--text-primary)',
                 wordBreak: 'break-all',
+                fontSize: '12px',
+                fontFamily: 'var(--font-mono)',
               }}
               data-testid="output-video-path"
             >
               {outputVideoPath}
             </span>
-            <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="glass-button"
                 onClick={handleCopy}
-                style={{ padding: '4px 10px', fontSize: '12px' }}
-                aria-label="Copy output video file path"
+                style={{ fontSize: '12px', padding: '4px 10px' }}
+                data-testid="copy-video-path-button"
               >
-                {copied ? '✓ Copied' : 'Copy Path'}
+                {copied ? '✓ Copied' : '📋 Copy Path'}
               </button>
-              {isHttpUrl && (
-                <a
-                  href={outputVideoPath}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="glass-button glass-button-primary"
-                  style={{ padding: '4px 10px', fontSize: '12px' }}
-                >
-                  Open ↗
-                </a>
+
+              {jobId && (
+                <>
+                  <a
+                    href={apiClient.getVideoUrl(jobId)}
+                    download={`crowddna_job_${jobId}_annotated.mp4`}
+                    className="glass-button glass-button-primary"
+                    style={{ fontSize: '12px', padding: '4px 12px', textDecoration: 'none' }}
+                  >
+                    ⬇ MP4 Video
+                  </a>
+                  <a
+                    href={apiClient.getExportCsvUrl(jobId)}
+                    download={`crowddna_job_${jobId}_telemetry.csv`}
+                    className="glass-button"
+                    style={{ fontSize: '12px', padding: '4px 12px', textDecoration: 'none' }}
+                  >
+                    📊 CSV Telemetry
+                  </a>
+                  <a
+                    href={apiClient.getExportJsonUrl(jobId)}
+                    download={`crowddna_job_${jobId}_results.json`}
+                    className="glass-button"
+                    style={{ fontSize: '12px', padding: '4px 12px', textDecoration: 'none' }}
+                  >
+                    📋 Full JSON
+                  </a>
+                </>
               )}
             </div>
           </div>
         </div>
       ) : (
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>
-          No annotated video output was produced for this job, or the job is still queued/running.
-        </p>
+        <div style={{ padding: 'var(--space-4)', color: 'var(--text-muted)', fontSize: '13px' }}>
+          No annotated video is associated with this job record.
+        </div>
       )}
     </section>
   );

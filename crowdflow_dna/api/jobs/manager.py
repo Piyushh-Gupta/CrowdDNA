@@ -9,8 +9,11 @@ from __future__ import annotations
 import concurrent.futures
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import inspect
 import logging
+import os
 from pathlib import Path
+import shutil
 import threading
 from typing import Any, Callable, Dict, List, Optional, Union
 import uuid
@@ -44,6 +47,8 @@ class JobRecord:
     job_id: str
     status: JobStatusEnum
     created_at: datetime
+    source_filename: Optional[str] = None
+    counting_mode: Optional[str] = None
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     error: Optional[str] = None
@@ -57,6 +62,8 @@ class JobRecord:
         return JobResponse(
             job_id=self.job_id,
             status=self.status,
+            source_filename=self.source_filename,
+            counting_mode=self.counting_mode,
             created_at=self.created_at,
             started_at=self.started_at,
             completed_at=self.completed_at,
@@ -77,6 +84,7 @@ class JobManager:
         self,
         max_workers: int = 2,
         inference_service: Optional[Any] = None,
+        storage_dir: Optional[Union[str, Path]] = None,
     ) -> None:
         """Initialise the JobManager.
 
@@ -84,6 +92,8 @@ class JobManager:
             max_workers: Maximum number of concurrent background execution threads.
             inference_service: Optional InferenceService instance. If not provided,
                 lazily loaded upon request.
+            storage_dir: Optional persistent directory on disk for storing job JSON
+                metadata and output videos. If None, operates purely in memory.
         """
         self._max_workers = max_workers
         self._executor = concurrent.futures.ThreadPoolExecutor(
@@ -93,19 +103,130 @@ class JobManager:
         self._jobs: Dict[str, JobRecord] = {}
         self._lock = threading.RLock()
         self._inference_service = inference_service
+        self._storage_dir: Optional[Path] = (
+            Path(storage_dir) if storage_dir is not None else None
+        )
+        if self._storage_dir is not None:
+            self._storage_dir.mkdir(parents=True, exist_ok=True)
+            self._load_persisted_jobs()
+
+    def _load_persisted_jobs(self) -> None:
+        """Load previously persisted jobs from disk into memory."""
+        if self._storage_dir is None or not self._storage_dir.is_dir():
+            return
+        with self._lock:
+            for job_dir in self._storage_dir.iterdir():
+                if not job_dir.is_dir():
+                    continue
+                job_file = job_dir / "job.json"
+                if not job_file.is_file():
+                    continue
+                try:
+                    raw_text = job_file.read_text(encoding="utf-8")
+                    resp = JobResponse.model_validate_json(raw_text)
+
+                    # Reconcile interrupted states from prior server process
+                    status = resp.status
+                    error = resp.error
+                    completed_at = resp.completed_at
+                    if status in (JobStatusEnum.QUEUED, JobStatusEnum.RUNNING):
+                        status = JobStatusEnum.FAILED
+                        error = "Job interrupted by server restart."
+                        completed_at = datetime.now(timezone.utc)
+
+                    # Ensure output video path points to persistent annotated.mp4 if present
+                    result = resp.result
+                    if result is not None:
+                        annotated_file = job_dir / "annotated.mp4"
+                        if annotated_file.is_file():
+                            result.output_video_path = str(annotated_file)
+
+                    record = JobRecord(
+                        job_id=resp.job_id,
+                        status=status,
+                        created_at=resp.created_at,
+                        source_filename=resp.source_filename,
+                        counting_mode=resp.counting_mode,
+                        started_at=resp.started_at,
+                        completed_at=completed_at,
+                        error=error,
+                        result=result,
+                    )
+                    self._jobs[resp.job_id] = record
+                except Exception as exc:
+                    logger.warning("Failed to load persisted job from %s: %s", job_file, exc)
+
+    def _persist_job(self, record: JobRecord) -> None:
+        """Persist job state and output video to storage directory."""
+        if self._storage_dir is None:
+            return
+        try:
+            job_dir = self._storage_dir / record.job_id
+            job_dir.mkdir(parents=True, exist_ok=True)
+
+            resp = record.to_response()
+
+            # If job has an output video, preserve it in the job directory
+            if resp.result and resp.result.output_video_path:
+                src_vid = Path(resp.result.output_video_path)
+                dst_vid = job_dir / "annotated.mp4"
+                if (
+                    src_vid.is_file()
+                    and src_vid.resolve() != dst_vid.resolve()
+                    and not dst_vid.exists()
+                ):
+                    try:
+                        shutil.copy2(src_vid, dst_vid)
+                        resp.result.output_video_path = str(dst_vid)
+                        record.result = resp.result
+                    except Exception as copy_exc:
+                        logger.warning(
+                            "Failed to copy annotated video to persistent storage: %s",
+                            copy_exc,
+                        )
+                elif dst_vid.is_file():
+                    resp.result.output_video_path = str(dst_vid)
+                    record.result = resp.result
+
+            job_file = job_dir / "job.json"
+            temp_file = job_dir / "job.json.tmp"
+            temp_file.write_text(resp.model_dump_json(indent=2), encoding="utf-8")
+            temp_file.replace(job_file)
+        except Exception as exc:
+            logger.warning("Failed to persist job %s: %s", record.job_id, exc)
+
+    def delete_job(self, job_id: str) -> bool:
+        """Remove a job from memory and delete its persisted disk files."""
+        with self._lock:
+            record = self._jobs.pop(job_id, None)
+            if self._storage_dir is not None:
+                job_dir = self._storage_dir / job_id
+                if job_dir.exists():
+                    try:
+                        shutil.rmtree(job_dir, ignore_errors=True)
+                    except Exception as exc:
+                        logger.warning(
+                            "Failed to delete job directory %s: %s", job_dir, exc
+                        )
+            return record is not None
 
     def submit_job(
         self,
         video_path: Union[str, Path],
         enable_calibration: bool = False,
+        enable_density_estimation: bool = False,
+        counting_mode: str = "discrete_tracking",
         task_fn: Optional[Callable[..., Any]] = None,
         temp_files: Optional[List[Union[str, Path]]] = None,
+        source_filename: Optional[str] = None,
     ) -> JobResponse:
         """Create and enqueue a new inference job.
 
         Args:
             video_path: Path to the input video file.
             enable_calibration: Flag indicating whether ground-plane calibration is enabled.
+            enable_density_estimation: Flag indicating whether continuous density estimation is enabled.
+            counting_mode: Counting strategy ('discrete_tracking', 'standalone_density', or 'hybrid').
             task_fn: Optional custom callable to execute in background thread. If None,
                 defaults to InferenceService.run_inference.
             temp_files: Optional list of temporary file paths to track and clean up
@@ -119,9 +240,11 @@ class JobManager:
         video_path_obj = Path(video_path)
 
         tracked_files: List[Path] = []
-        if temp_files:
+        if temp_files is not None:
             tracked_files = [Path(f) for f in temp_files]
-        elif video_path_obj.exists():
+        elif video_path_obj.exists() and (
+            "temp" in str(video_path_obj).lower() or "upload" in str(video_path_obj).lower()
+        ):
             tracked_files = [video_path_obj]
 
         with self._lock:
@@ -129,9 +252,12 @@ class JobManager:
                 job_id=job_id,
                 status=JobStatusEnum.QUEUED,
                 created_at=now,
+                source_filename=source_filename or video_path_obj.name,
+                counting_mode=counting_mode,
                 temp_files=tracked_files,
             )
             self._jobs[job_id] = record
+            self._persist_job(record)
 
             # Target function to run in background worker
             target = task_fn or self._get_default_task_fn()
@@ -142,6 +268,8 @@ class JobManager:
                 target=target,
                 video_path=str(video_path),
                 enable_calibration=enable_calibration,
+                enable_density_estimation=enable_density_estimation,
+                counting_mode=counting_mode,
                 cancel_event=record.cancel_event,
             )
             record.future = future
@@ -161,7 +289,9 @@ class JobManager:
         target: Callable[..., Any],
         video_path: str,
         enable_calibration: bool,
+        enable_density_estimation: bool,
         cancel_event: threading.Event,
+        counting_mode: str = "discrete_tracking",
     ) -> None:
         """Background worker execution wrapper with lifecycle and error handling."""
         with self._lock:
@@ -171,17 +301,38 @@ class JobManager:
             if record.status == JobStatusEnum.CANCELLED or cancel_event.is_set():
                 logger.info("Job %s was cancelled before worker started.", job_id)
                 self._cleanup_temp_files_locked(record)
+                self._persist_job(record)
                 return
             record.status = JobStatusEnum.RUNNING
             record.started_at = datetime.now(timezone.utc)
+            self._persist_job(record)
 
         try:
-            result = target(
-                job_id=job_id,
-                video_path=video_path,
-                enable_calibration=enable_calibration,
-                cancel_event=cancel_event,
-            )
+            target_kwargs: Dict[str, Any] = {
+                "job_id": job_id,
+                "video_path": video_path,
+                "enable_calibration": enable_calibration,
+                "cancel_event": cancel_event,
+            }
+            underlying = getattr(target, "side_effect", None) or target
+            try:
+                sig = inspect.signature(underlying)
+                params = sig.parameters
+                has_kwargs = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+                if enable_density_estimation and (
+                    "enable_density_estimation" in params or has_kwargs
+                ):
+                    target_kwargs["enable_density_estimation"] = enable_density_estimation
+                if "counting_mode" in params or has_kwargs:
+                    target_kwargs["counting_mode"] = counting_mode
+            except (ValueError, TypeError):
+                if enable_density_estimation:
+                    target_kwargs["enable_density_estimation"] = enable_density_estimation
+                target_kwargs["counting_mode"] = counting_mode
+
+            result = target(**target_kwargs)
 
             with self._lock:
                 record = self._jobs.get(job_id)
@@ -194,6 +345,7 @@ class JobManager:
                         record.completed_at = datetime.now(timezone.utc)
                         if isinstance(result, InferenceResultDTO):
                             record.result = result
+                    self._persist_job(record)
 
         except Exception as exc:
             with self._lock:
@@ -206,6 +358,7 @@ class JobManager:
                         record.status = JobStatusEnum.FAILED
                         record.completed_at = datetime.now(timezone.utc)
                         record.error = str(exc)
+                    self._persist_job(record)
             logger.exception("Job %s failed with exception: %s", job_id, exc)
 
         finally:
@@ -262,6 +415,7 @@ class JobManager:
             record.completed_at = datetime.now(timezone.utc)
             if not was_running:
                 self._cleanup_temp_files_locked(record)
+            self._persist_job(record)
             return record.to_response()
 
     def mark_running(self, job_id: str) -> None:
@@ -271,6 +425,7 @@ class JobManager:
             if record is not None and record.status == JobStatusEnum.QUEUED:
                 record.status = JobStatusEnum.RUNNING
                 record.started_at = datetime.now(timezone.utc)
+                self._persist_job(record)
 
     def mark_completed(
         self, job_id: str, result: Optional[InferenceResultDTO] = None
@@ -283,6 +438,7 @@ class JobManager:
                 record.completed_at = datetime.now(timezone.utc)
                 if result is not None:
                     record.result = result
+                self._persist_job(record)
 
     def mark_failed(self, job_id: str, error: str) -> None:
         """Mark a job as FAILED and record error message."""
@@ -292,6 +448,7 @@ class JobManager:
                 record.status = JobStatusEnum.FAILED
                 record.completed_at = datetime.now(timezone.utc)
                 record.error = error
+                self._persist_job(record)
 
     def mark_cancelled(self, job_id: str) -> None:
         """Mark a job as CANCELLED."""
@@ -301,6 +458,7 @@ class JobManager:
                 record.cancel_event.set()
                 record.status = JobStatusEnum.CANCELLED
                 record.completed_at = datetime.now(timezone.utc)
+                self._persist_job(record)
 
     def is_cancelled(self, job_id: str) -> bool:
         """Check whether a job has been requested to cancel."""
@@ -341,9 +499,11 @@ class JobManager:
         record.temp_files = remaining
 
     def list_jobs(self) -> List[JobResponse]:
-        """List all current jobs in memory."""
+        """List all current jobs in memory, sorted by created_at descending."""
         with self._lock:
-            return [record.to_response() for record in self._jobs.values()]
+            jobs = [record.to_response() for record in self._jobs.values()]
+            jobs.sort(key=lambda j: j.created_at, reverse=True)
+            return jobs
 
     def shutdown(self, wait: bool = True) -> None:
         """Shut down the background thread pool executor."""
@@ -358,6 +518,7 @@ class JobManager:
                     record.completed_at = datetime.now(timezone.utc)
                     if not was_running:
                         self._cleanup_temp_files_locked(record)
+                    self._persist_job(record)
         self._executor.shutdown(wait=wait)
 
 
@@ -366,11 +527,12 @@ _job_manager_lock = threading.Lock()
 
 
 def get_job_manager() -> JobManager:
-    """Return the singleton instance of JobManager."""
+    """Return the singleton instance of JobManager with persistent disk backing."""
     global _job_manager
     with _job_manager_lock:
         if _job_manager is None:
-            _job_manager = JobManager()
+            jobs_dir = os.environ.get("CROWDDNA_JOBS_DIR", "data/jobs")
+            _job_manager = JobManager(storage_dir=Path(jobs_dir))
         return _job_manager
 
 

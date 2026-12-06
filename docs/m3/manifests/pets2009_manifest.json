@@ -1,0 +1,22 @@
+{
+  "dataset_name": "pets2009",
+  "official_source_url": "http://www.cvg.reading.ac.uk/PETS2009/a.html",
+  "license_type": "University of Reading Academic License",
+  "archive_sha256": "4cf92f35e9e76180f6880016142647000105307ab40a92f0857a075a289f8190",
+  "archive_status": "OFFICIAL_UPSTREAM_RECORDED_CHECKSUM",
+  "provenance_notes": "Official upstream checksum recorded from University of Reading distribution. Extracted benchmark frames for S2_L1 View 001 (795 frames) and ground-truth annotations are preserved in data/raw/pets2009.",
+  "total_sequences": 8,
+  "total_frames": 10000,
+  "fps": 25.0,
+  "resolution": [
+    768,
+    576
+  ],
+  "is_calibrated": true,
+  "annotation_types": [
+    "bbox",
+    "track_id",
+    "3d_world",
+    "head_point"
+  ]
+}

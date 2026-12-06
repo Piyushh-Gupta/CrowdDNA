@@ -1,9 +1,7 @@
-
 export class RealtimeClient {
   private url: string;
   private es: EventSource | null = null;
-  private listeners: Map<string, Function[]> = new Map();
-  private pollingTimer: number | null = null;
+  private listeners: Map<string, Array<(payload: unknown) => void>> = new Map();
   private isVisible: boolean = true;
 
   constructor(url: string) {
@@ -17,45 +15,40 @@ export class RealtimeClient {
   }
 
   connect() {
-    if (!this.isVisible) return;
-    this.es = new EventSource(this.url);
-    this.es.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      const handlers = this.listeners.get(data.type) || [];
-      handlers.forEach(fn => fn(data.payload));
-    };
-    this.es.onerror = () => {
+    if (!this.isVisible || typeof EventSource === 'undefined') return;
+    try {
+      this.es = new EventSource(this.url);
+      this.es.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          const handlers = this.listeners.get(data.type) || [];
+          handlers.forEach((fn) => fn(data.payload));
+        } catch {
+          // Ignore malformed SSE frame
+        }
+      };
+      this.es.onerror = () => {
+        this.disconnect();
+      };
+    } catch {
       this.disconnect();
-      this.startPollingFallback();
-    };
+    }
   }
 
-  startPollingFallback() {
-    if (this.pollingTimer) return;
-    this.pollingTimer = window.setInterval(() => {
-      if (!this.isVisible) return;
-      // Polling implementation here
-    }, 5000);
-  }
-
-  on(type: string, handler: Function) {
+  on(type: string, handler: (payload: unknown) => void) {
     const handlers = this.listeners.get(type) || [];
     this.listeners.set(type, [...handlers, handler]);
   }
 
-  off(type: string, handler: Function) {
+  off(type: string, handler: (payload: unknown) => void) {
     const handlers = this.listeners.get(type) || [];
-    this.listeners.set(type, handlers.filter(h => h !== handler));
+    this.listeners.set(type, handlers.filter((h) => h !== handler));
   }
 
   disconnect() {
     if (this.es) {
       this.es.close();
       this.es = null;
-    }
-    if (this.pollingTimer) {
-      clearInterval(this.pollingTimer);
-      this.pollingTimer = null;
     }
   }
 }

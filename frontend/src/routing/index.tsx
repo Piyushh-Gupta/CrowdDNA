@@ -1,47 +1,102 @@
 import React, { Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
-import { ProtectedRoute } from './ProtectedRoute';
+import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom';
+import { Header } from '../components/layout/Header';
 import * as Lazy from './lazy';
-import { featureFlags } from '../config/featureFlags';
 
-export class GlobalErrorBoundary extends React.Component<{children: React.ReactNode}, {hasError: boolean}> {
-  state = { hasError: false };
-  static getDerivedStateFromError() { return { hasError: true }; }
-  render() {
-    if (this.state.hasError) return <div role="alert">Something went wrong.</div>;
+export class GlobalErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; error: Error | null }
+> {
+  override state = { hasError: false, error: null as Error | null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, error };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <div className="card" style={{ margin: '32px', padding: '24px' }} role="alert">
+          <h2 style={{ fontFamily: 'var(--font-mono)', color: 'var(--color-status-critical-text)', marginTop: 0 }}>
+            APPLICATION RUNTIME ERROR
+          </h2>
+          <pre style={{ backgroundColor: 'var(--color-surface)', padding: '14px', overflow: 'auto', fontSize: '12px' }}>
+            {this.state.error?.message || 'Unexpected rendering error.'}
+          </pre>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => window.location.reload()}
+          >
+            Reload Application
+          </button>
+        </div>
+      );
+    }
     return this.props.children;
   }
 }
 
-const NotFound = () => <div>404 Not Found</div>;
-const Login = () => <div>Login Page</div>;
+const NotFound = () => (
+  <div className="card" style={{ padding: '48px', textAlign: 'center' }}>
+    <div style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', color: 'var(--color-text-secondary)' }}>
+      HTTP 404 // UNKNOWN ROUTE
+    </div>
+    <h2 style={{ fontSize: '26px', margin: '8px 0 12px', color: 'var(--color-ink)' }}>
+      Workspace Route Not Found
+    </h2>
+    <p style={{ color: 'var(--color-text-secondary)', marginBottom: '20px', fontSize: '14px' }}>
+      The requested CrowdDNA route does not exist.
+    </p>
+    <Link to="/" className="btn btn-primary">
+      Return to Overview
+    </Link>
+  </div>
+);
 
 export const AppRouter = () => (
   <BrowserRouter>
     <GlobalErrorBoundary>
-      <Suspense fallback={<div aria-busy="true">Loading...</div>}>
-        <div className="app-layout">
-          <nav className="sidebar" aria-label="Main Navigation">
-            <h2>CrowdDNA</h2>
-            <ul>
-              <li><Link to="/">Dashboard</Link></li>
-              <li><Link to="/workflows">Workflows</Link></li>
-              <li><Link to="/inference">Inference</Link></li>
-              {featureFlags.enableExplainability && <li><Link to="/explainability">Explainability</Link></li>}
-            </ul>
-          </nav>
-          <main className="content">
-            <Routes>
-              <Route path="/login" element={<Login />} />
-              <Route path="/" element={<Lazy.Dashboard />} />
-              <Route path="/workflows" element={<ProtectedRoute><Lazy.Workflows /></ProtectedRoute>} />
-              <Route path="/inference" element={<Lazy.Inference />} />
-              {featureFlags.enableExplainability && <Route path="/explainability" element={<ProtectedRoute><Lazy.Explainability /></ProtectedRoute>} />}
-              <Route path="*" element={<NotFound />} />
-            </Routes>
-          </main>
-        </div>
-      </Suspense>
+      <div className="app-container">
+        <Header />
+        <main className="main-layout" role="main">
+          <div className="content-workspace">
+            <Suspense
+              fallback={
+                <div
+                  className="card"
+                  style={{
+                    padding: '40px',
+                    fontFamily: 'var(--font-mono)',
+                    textAlign: 'center',
+                    color: 'var(--color-text-secondary)',
+                  }}
+                  aria-busy="true"
+                >
+                  LOADING WORKSPACE...
+                </div>
+              }
+            >
+              <Routes>
+                <Route path="/" element={<Lazy.Overview />} />
+                <Route path="/overview" element={<Navigate to="/" replace />} />
+                <Route path="/video-analysis" element={<Lazy.Inference />} />
+                <Route path="/inference" element={<Lazy.Inference />} />
+                <Route path="/dashboard" element={<Lazy.Dashboard />} />
+                <Route path="/analytics" element={<Lazy.Analytics />} />
+                <Route path="/spatial" element={<Lazy.Spatial />} />
+                <Route path="/models" element={<Lazy.Models />} />
+                <Route path="/live" element={<Lazy.Live />} />
+                <Route path="/history" element={<Lazy.History />} />
+                <Route path="/settings" element={<Lazy.Settings />} />
+                <Route path="/workflows" element={<Navigate to="/video-analysis" replace />} />
+                <Route path="/explainability" element={<Navigate to="/analytics" replace />} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+            </Suspense>
+          </div>
+        </main>
+      </div>
     </GlobalErrorBoundary>
   </BrowserRouter>
 );

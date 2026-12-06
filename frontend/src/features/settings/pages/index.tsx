@@ -1,1 +1,324 @@
-export default function SettingsPage() { return <div>Settings</div>; }
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { apiClient } from '../../../api/client';
+import type {
+  CountingModeType,
+  HealthStatus,
+  LiveStatus,
+  ReadyStatus,
+  SystemDiagnosticsResponse,
+  VersionInfo,
+} from '../../../api/types';
+import { SubBar } from '../../../components/layout/SubBar';
+import { StatusBadge } from '../../../components/ui/StatusBadge';
+import {
+  type CrowdDNAPreferences,
+  DEFAULT_PREFERENCES,
+  loadPreferences,
+  savePreferences,
+} from '../../../stores/preferencesStore';
+
+export function SettingsPage() {
+  const [prefs, setPrefs] = useState<CrowdDNAPreferences>(() => loadPreferences());
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [live, setLive] = useState<LiveStatus | null>(null);
+  const [ready, setReady] = useState<ReadyStatus | null>(null);
+  const [version, setVersion] = useState<VersionInfo | null>(null);
+  const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsResponse | null>(null);
+
+  const [probing, setProbing] = useState(true);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [lastProbeAt, setLastProbeAt] = useState<string | null>(null);
+
+  const pingProbes = useCallback(async () => {
+    setProbing(true);
+    setProbeError(null);
+
+    const [hRes, lRes, rRes, vRes, dRes] = await Promise.allSettled([
+      apiClient.getHealth(),
+      apiClient.getLive(),
+      apiClient.getReady(),
+      apiClient.getVersion(),
+      apiClient.getSystemDiagnostics(),
+    ]);
+
+    let failures = 0;
+    if (hRes.status === 'fulfilled') setHealth(hRes.value);
+    else {
+      setHealth(null);
+      failures += 1;
+    }
+
+    if (lRes.status === 'fulfilled') setLive(lRes.value);
+    else setLive(null);
+
+    if (rRes.status === 'fulfilled') setReady(rRes.value);
+    else {
+      setReady(null);
+      failures += 1;
+    }
+
+    if (vRes.status === 'fulfilled') setVersion(vRes.value);
+    else setVersion(null);
+
+    if (dRes.status === 'fulfilled') setDiagnostics(dRes.value);
+    else setDiagnostics(null);
+
+    if (failures > 0) {
+      setProbeError('One or more backend endpoints did not respond. Verify FastAPI is running on port 8000.');
+    }
+
+    setLastProbeAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    setProbing(false);
+  }, []);
+
+  useEffect(() => {
+    void pingProbes();
+  }, [pingProbes]);
+
+  const handleSavePrefs = () => {
+    savePreferences(prefs);
+    setSavedNotice('Preferences persisted locally in browser storage.');
+    setTimeout(() => setSavedNotice(null), 2500);
+  };
+
+  const handleResetPrefs = () => {
+    setPrefs(DEFAULT_PREFERENCES);
+    savePreferences(DEFAULT_PREFERENCES);
+    setSavedNotice('Preferences reset to CrowdDNA defaults.');
+    setTimeout(() => setSavedNotice(null), 2500);
+  };
+
+  const activeDevice = diagnostics?.device.selected_device || ready?.device || 'cpu';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="settings-page">
+      <SubBar
+        breadcrumbs={['CrowdDNA', 'Settings & Probes']}
+        title="Local Product Settings & Diagnostics"
+        stationName="HP Omen 16 / Local Browser Preferences"
+        runtimeInfo={`Runtime: ${activeDevice.toUpperCase()}`}
+        syncInfo={lastProbeAt ? `Last Probe: ${lastProbeAt}` : 'Probing…'}
+        actions={
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void pingProbes()}
+            disabled={probing}
+          >
+            {probing ? 'Pinging Probes…' : 'Ping Probes Now'}
+          </button>
+        }
+      />
+
+      {probeError && (
+        <div className="callout callout-critical">
+          <strong>Backend Probe Failed:</strong> {probeError}
+        </div>
+      )}
+
+      {savedNotice && (
+        <div className="callout callout-info">
+          <strong>Saved:</strong> {savedNotice}
+        </div>
+      )}
+
+      <div className="grid-2">
+        {/* Left: Real Endpoint Health Probes */}
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Live FastAPI Health &amp; Readiness Probes</h2>
+              <div className="card-subtitle">Real HTTP requests — failures are reported accurately without mock 200 fallbacks.</div>
+            </div>
+            <StatusBadge
+              status={health && ready ? 'Online' : 'Offline'}
+              variant={health && ready ? 'safe' : 'critical'}
+            />
+          </div>
+
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Endpoint</th>
+                  <th>Observed Result</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="mono-value">GET /health</td>
+                  <td className="mono-value">
+                    {health ? `${health.status} (v${health.version})` : 'Unreachable'}
+                  </td>
+                  <td>
+                    <StatusBadge
+                      status={health ? '200 OK' : 'OFFLINE'}
+                      variant={health ? 'safe' : 'critical'}
+                    />
+                  </td>
+                </tr>
+                <tr>
+                  <td className="mono-value">GET /health/live</td>
+                  <td className="mono-value">{live ? live.status : 'Unreachable'}</td>
+                  <td>
+                    <StatusBadge
+                      status={live ? 'ALIVE' : 'OFFLINE'}
+                      variant={live ? 'safe' : 'critical'}
+                    />
+                  </td>
+                </tr>
+                <tr>
+                  <td className="mono-value">GET /health/ready</td>
+                  <td className="mono-value">
+                    {ready
+                      ? `Device: ${ready.device} • model_loaded=${String(ready.model_loaded)}`
+                      : 'Device: cpu (Unreachable)'}
+                  </td>
+                  <td>
+                    <StatusBadge
+                      status={ready ? ready.status : 'UNREACHABLE'}
+                      variant={ready ? 'safe' : 'critical'}
+                    />
+                  </td>
+                </tr>
+                <tr>
+                  <td className="mono-value">GET /version</td>
+                  <td className="mono-value">
+                    {version ? `API ${version.api_version} • Engine ${version.engine_version}` : 'Unreachable'}
+                  </td>
+                  <td>
+                    <StatusBadge
+                      status={version ? 'VERIFIED' : 'OFFLINE'}
+                      variant={version ? 'info' : 'neutral'}
+                    />
+                  </td>
+                </tr>
+                <tr>
+                  <td className="mono-value">GET /system/diagnostics</td>
+                  <td className="mono-value">
+                    {diagnostics
+                      ? `${diagnostics.device.selected_device} • ${diagnostics.persisted_job_count} jobs`
+                      : 'Unavailable'}
+                  </td>
+                  <td>
+                    <StatusBadge
+                      status={diagnostics ? 'INSPECTED' : 'UNAVAILABLE'}
+                      variant={diagnostics ? 'safe' : 'warning'}
+                    />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Right: Real Persisted Browser Preferences */}
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Pipeline &amp; Perception Preferences</h2>
+              <div className="card-subtitle">Saved to localStorage and applied across Video Analysis defaults.</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div>
+              <label htmlFor="pref-counting-mode" style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}>
+                Default Counting Mode
+              </label>
+              <select
+                id="pref-counting-mode"
+                className="select"
+                style={{ width: '100%' }}
+                value={prefs.defaultCountingMode}
+                onChange={(e) =>
+                  setPrefs((prev) => ({
+                    ...prev,
+                    defaultCountingMode: e.target.value as CountingModeType,
+                  }))
+                }
+              >
+                <option value="discrete_tracking">Discrete Tracking (YOLOv8n + ByteTrack)</option>
+                <option value="hybrid">Hybrid Density + Tracking (YOLOv8n + ByteTrack + CSRNet)</option>
+                <option value="standalone_density">Standalone Density (CSRNet Continuous Map)</option>
+              </select>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={prefs.autoScrubVideo}
+                onChange={(e) => setPrefs((prev) => ({ ...prev, autoScrubVideo: e.target.checked }))}
+              />
+              <span>Auto-sync Risk Timeline clicks with Video Player playback position</span>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={prefs.showOverlayHud}
+                onChange={(e) => setPrefs((prev) => ({ ...prev, showOverlayHud: e.target.checked }))}
+              />
+              <span>Show synchronized live telemetry HUD overlay inside Video Player</span>
+            </label>
+
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', paddingTop: '6px' }}>
+              <button type="button" className="btn btn-primary" onClick={handleSavePrefs}>
+                Save Preferences
+              </button>
+              <button type="button" className="btn btn-outline" onClick={handleResetPrefs}>
+                Reset Defaults
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Local Storage & Provenance Audit */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Local Storage &amp; Provenance Audit</h2>
+            <div className="card-subtitle">Every completed job writes immutable JSON results and annotated MP4s to disk.</div>
+          </div>
+          <Link to="/history" className="btn btn-secondary btn-sm">
+            Manage Job Archive
+          </Link>
+        </div>
+
+        <div className="grid-4">
+          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
+            <div className="caption">PERSISTENCE DIRECTORY</div>
+            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>data/jobs/&lt;uuid&gt;/</div>
+          </div>
+          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
+            <div className="caption">INDEXED JOBS ON DISK</div>
+            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>
+              {diagnostics ? `${diagnostics.persisted_job_count} persisted jobs` : 'Awaiting backend probe'}
+            </div>
+          </div>
+          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
+            <div className="caption">VERIFIED CHECKPOINTS</div>
+            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>
+              {diagnostics
+                ? `${diagnostics.checkpoints.filter((c) => c.exists).length} / ${diagnostics.checkpoints.length} found`
+                : 'Awaiting backend probe'}
+            </div>
+          </div>
+          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
+            <div className="caption">SAMPLE VIDEOS DISCOVERED</div>
+            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>
+              {diagnostics ? `${diagnostics.samples.length} local MP4 clips` : 'Awaiting backend probe'}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default SettingsPage;

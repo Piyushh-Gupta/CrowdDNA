@@ -1,0 +1,17 @@
+{
+  "dataset_name": "mall",
+  "official_source_url": "https://homepages.inf.ed.ac.uk/rbf/CCAL/",
+  "license_type": "QMUL Academic Research Use",
+  "archive_sha256": "624bb18eb0dfb475654ef2ae601b058a5da845bf031e4e6d49ca71a6e9a6cf73",
+  "total_sequences": 1,
+  "total_frames": 2000,
+  "fps": 30.0,
+  "resolution": [
+    640,
+    480
+  ],
+  "is_calibrated": false,
+  "annotation_types": [
+    "head_point"
+  ]
+}

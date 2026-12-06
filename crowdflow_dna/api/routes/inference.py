@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import logging
+import os
 from pathlib import Path
+import shutil
 import tempfile
+from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.responses import FileResponse
 
 from crowdflow_dna import config
@@ -15,7 +30,13 @@ from crowdflow_dna.api.jobs.manager import (
     JobManager,
     get_job_manager,
 )
-from crowdflow_dna.api.schemas.inference import JobResponse, JobStatusEnum
+from crowdflow_dna.api.routes.system import discover_local_samples
+from crowdflow_dna.api.schemas.inference import (
+    InferenceResultDTO,
+    JobResponse,
+    JobStatusEnum,
+    SampleInferenceRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +44,27 @@ router = APIRouter(tags=["Inference"])
 
 ALLOWED_EXTENSIONS = frozenset({".mp4", ".avi"})
 MAX_UPLOAD_SIZE_BYTES = config.MAX_FILE_SIZE_MB * 1024 * 1024
+
+
+@router.get(
+    "/jobs",
+    response_model=List[JobResponse],
+    status_code=status.HTTP_200_OK,
+    summary="List all inference jobs",
+    description="Returns all registered jobs sorted by creation timestamp descending.",
+)
+def list_jobs(
+    job_manager: JobManager = Depends(get_job_manager),
+) -> List[JobResponse]:
+    """Retrieve all jobs in history.
+
+    Args:
+        job_manager: Injected JobManager instance.
+
+    Returns:
+        List of JobResponse objects sorted newest first.
+    """
+    return job_manager.list_jobs()
 
 
 @router.post(
@@ -37,6 +79,14 @@ async def submit_inference(
     enable_calibration: bool = Form(
         False, description="Whether to apply ground-plane metric calibration"
     ),
+    enable_density_estimation: bool = Form(
+        False,
+        description="Whether to enable CSRNet continuous density estimation for dense crowd counting",
+    ),
+    counting_mode: str = Form(
+        "discrete_tracking",
+        description="Counting mode: discrete_tracking, standalone_density, or hybrid",
+    ),
     job_manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
     """Handle video upload and enqueue an asynchronous inference job.
@@ -44,6 +94,8 @@ async def submit_inference(
     Args:
         file: Multipart uploaded video file.
         enable_calibration: Optional boolean flag to enable metric calibration.
+        enable_density_estimation: Optional boolean flag to enable continuous density estimation.
+        counting_mode: Counting strategy: 'discrete_tracking', 'standalone_density', or 'hybrid'.
         job_manager: Injected JobManager instance.
 
     Returns:
@@ -109,11 +161,21 @@ async def submit_inference(
             detail=f"Failed to store uploaded video: {exc}",
         ) from exc
 
+    effective_density = enable_density_estimation or (
+        counting_mode in ("standalone_density", "hybrid")
+    )
+    effective_mode = counting_mode
+    if enable_density_estimation and counting_mode == "discrete_tracking":
+        effective_mode = "hybrid"
+
     try:
         return job_manager.submit_job(
             video_path=temp_path,
             enable_calibration=enable_calibration,
+            enable_density_estimation=effective_density,
+            counting_mode=effective_mode,
             temp_files=[temp_path],
+            source_filename=Path(filename).name if filename else temp_path.name,
         )
     except Exception as exc:
         try:
@@ -124,6 +186,64 @@ async def submit_inference(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to enqueue inference job: {exc}",
+        ) from exc
+
+
+@router.post(
+    "/inference/sample",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Submit a verified local sample video for asynchronous crowd inference",
+)
+def submit_sample_inference(
+    payload: SampleInferenceRequest,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> JobResponse:
+    """Enqueue an asynchronous inference job using a verified local sample video."""
+    allowed_modes = {"discrete_tracking", "standalone_density", "hybrid"}
+    if payload.counting_mode not in allowed_modes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported counting_mode '{payload.counting_mode}'. Allowed: {', '.join(sorted(allowed_modes))}.",
+        )
+
+    samples = discover_local_samples()
+    sample_path = samples.get(payload.sample_id)
+    if sample_path is None or not sample_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Sample video '{payload.sample_id}' not found under data/raw.",
+        )
+
+    upload_dir = Path(tempfile.gettempdir()) / "crowddna_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    fd, temp_path_str = tempfile.mkstemp(
+        prefix="crowddna_sample_",
+        suffix=sample_path.suffix.lower(),
+        dir=str(upload_dir),
+    )
+    os.close(fd)
+    temp_path = Path(temp_path_str)
+    shutil.copy2(sample_path, temp_path)
+
+    effective_density = payload.enable_density_estimation or (
+        payload.counting_mode in ("standalone_density", "hybrid")
+    )
+    try:
+        return job_manager.submit_job(
+            video_path=temp_path,
+            enable_calibration=payload.enable_calibration,
+            enable_density_estimation=effective_density,
+            counting_mode=payload.counting_mode,
+            temp_files=[temp_path],
+            source_filename=sample_path.name,
+        )
+    except Exception as exc:
+        temp_path.unlink(missing_ok=True)
+        logger.exception("Failed to enqueue sample inference job: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to enqueue sample inference job: {exc}",
         ) from exc
 
 
@@ -156,6 +276,43 @@ def get_job(
             detail=f"Job '{job_id}' not found.",
         )
     return job
+
+
+@router.get(
+    "/jobs/{job_id}/results",
+    response_model=InferenceResultDTO,
+    status_code=status.HTTP_200_OK,
+    summary="Get detailed inference results for a completed job",
+)
+def get_job_results(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> InferenceResultDTO:
+    """Retrieve detailed inference results for a specific completed job.
+
+    Args:
+        job_id: UUID string identifying the job.
+        job_manager: Injected JobManager instance.
+
+    Returns:
+        InferenceResultDTO containing timeline, metadata, model_info, and calibration status.
+
+    Raises:
+        HTTPException: 404 if the job_id does not exist.
+        HTTPException: 400 if the job is not yet completed.
+    """
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{job_id}' not found.",
+        )
+    if job.status != JobStatusEnum.COMPLETED or job.result is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job '{job_id}' is in status '{job.status.value}'. Results are available only when completed.",
+        )
+    return job.result
 
 
 @router.get(
@@ -255,3 +412,179 @@ def cancel_job(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+
+@router.get(
+    "/jobs/{job_id}/video/annotated",
+    status_code=status.HTTP_200_OK,
+    summary="Download or stream annotated video",
+)
+def get_job_video_annotated(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> FileResponse:
+    """Convenience alias for /jobs/{job_id}/video."""
+    return get_job_video(job_id=job_id, job_manager=job_manager)
+
+
+@router.get(
+    "/jobs/{job_id}/export/csv",
+    status_code=status.HTTP_200_OK,
+    summary="Export frame-by-frame inference metrics to CSV",
+)
+def export_job_csv(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> Response:
+    """Export frame-by-frame crowd dynamics metrics as a downloadable CSV file.
+
+    Args:
+        job_id: Unique UUID string identifying the job.
+        job_manager: Injected JobManager instance.
+
+    Returns:
+        CSV Response with Content-Disposition header.
+    """
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{job_id}' not found.",
+        )
+    if job.status != JobStatusEnum.COMPLETED or not job.result:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job '{job_id}' is in status '{job.status.value}'. CSV export is available only for completed jobs.",
+        )
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "frame_index",
+        "timestamp_s",
+        "pedestrian_count",
+        "active_tracks",
+        "unique_identities",
+        "density_ped_m2",
+        "mean_speed_mps",
+        "density_assisted_count",
+        "density_map_count",
+        "estimation_method",
+        "bbox_coverage_proxy",
+        "flow_order_param",
+        "stagnant_ratio",
+        "counterflow_ratio",
+        "risk_label",
+        "risk_confidence",
+        "status",
+    ])
+
+    fps = 30.0
+    if job.result.metadata and job.result.metadata.fps > 0:
+        fps = job.result.metadata.fps
+
+    for entry in job.result.timeline:
+        t_s = round(entry.frame_index / fps, 3)
+        risk_label = entry.predictions[0].label if entry.predictions else "INSUFFICIENT_DATA"
+        risk_conf = entry.predictions[0].confidence if entry.predictions else 0.0
+
+        writer.writerow([
+            entry.frame_index,
+            t_s,
+            entry.pedestrian_count if entry.pedestrian_count is not None else "",
+            entry.active_tracks if entry.active_tracks is not None else "",
+            entry.unique_identities if entry.unique_identities is not None else "",
+            round(entry.density_ped_m2, 4) if entry.density_ped_m2 is not None else "",
+            round(entry.mean_speed_mps, 4) if entry.mean_speed_mps is not None else "",
+            entry.density_assisted_count if entry.density_assisted_count is not None else "",
+            round(entry.density_map_count, 2) if entry.density_map_count is not None else "",
+            entry.estimation_method or "",
+            round(entry.bbox_coverage_proxy, 4) if entry.bbox_coverage_proxy is not None else "",
+            round(entry.flow_order_param, 4) if entry.flow_order_param is not None else "",
+            round(entry.stagnant_ratio, 4) if entry.stagnant_ratio is not None else "",
+            round(entry.counterflow_ratio, 4) if entry.counterflow_ratio is not None else "",
+            risk_label,
+            round(risk_conf, 3),
+            entry.status,
+        ])
+
+    csv_data = output.getvalue()
+    return Response(
+        content=csv_data,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_export.csv"'},
+    )
+
+
+@router.get(
+    "/jobs/{job_id}/export/json",
+    status_code=status.HTTP_200_OK,
+    summary="Export complete job results as JSON",
+)
+def export_job_json(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> Response:
+    """Export complete job telemetry and results as a downloadable JSON file.
+
+    Args:
+        job_id: Unique UUID string identifying the job.
+        job_manager: Injected JobManager instance.
+
+    Returns:
+        JSON Response with Content-Disposition header.
+    """
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{job_id}' not found.",
+        )
+    if job.status != JobStatusEnum.COMPLETED or not job.result:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job '{job_id}' is in status '{job.status.value}'. JSON export is available only for completed jobs.",
+        )
+
+    result_dict = job.result.model_dump(mode="json")
+    result_dict["job_id"] = job.job_id
+    result_dict["status"] = job.status.value
+    json_str = json.dumps(result_dict, indent=2)
+    return Response(
+        content=json_str,
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_results.json"'},
+    )
+
+
+@router.delete(
+    "/jobs/{job_id}/purge",
+    status_code=status.HTTP_200_OK,
+    summary="Permanently delete job and associated storage",
+)
+def purge_job(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> Dict[str, Any]:
+    """Purge a completed, failed, or cancelled job from persistent history and disk.
+
+    Args:
+        job_id: Unique UUID string identifying the job.
+        job_manager: Injected JobManager instance.
+
+    Returns:
+        Confirmation dictionary with deleted status.
+    """
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{job_id}' not found.",
+        )
+    if job.status == JobStatusEnum.RUNNING:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot purge a running job. Cancel it first.",
+        )
+    deleted = job_manager.delete_job(job_id)
+    return {"job_id": job_id, "purged": deleted}
