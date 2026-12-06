@@ -1,7 +1,14 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
-import type { JobResponse } from '../../../api/types';
+import type { CountingModeType, JobResponse, SampleVideoInfo } from '../../../api/types';
+import { loadPreferences } from '../../../stores/preferencesStore';
+import { CalibrationBanner } from '../../dashboard/components/CalibrationBanner';
+import { VideoMetadataCard } from '../../dashboard/components/VideoMetadataCard';
+import { RiskTimeline } from '../../dashboard/components/RiskTimeline';
+import { RegionRiskBreakdown } from '../../dashboard/components/RegionRiskBreakdown';
+import { CrowdIntelligenceCard } from '../../dashboard/components/CrowdIntelligenceCard';
+import { OutputVideoCard } from '../../dashboard/components/OutputVideoCard';
 import './InferencePage.css';
 
 /** Maximum allowed video upload size: 200 Megabytes */
@@ -64,6 +71,9 @@ export function formatTimestamp(isoString?: string | null): string {
 
 export default function InferencePage(): React.ReactElement {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlJobId = searchParams.get('job_id') || '';
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -71,18 +81,66 @@ export default function InferencePage(): React.ReactElement {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [enableCalibration, setEnableCalibration] = useState<boolean>(false);
-  const [countingMode, setCountingMode] = useState<'discrete_tracking' | 'standalone_density' | 'hybrid'>('discrete_tracking');
+  const [countingMode, setCountingMode] = useState<CountingModeType>(
+    () => loadPreferences().defaultCountingMode
+  );
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
-  // Job Submission & Execution State
+  // Job Submission, Polling & Inspection State
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [currentJob, setCurrentJob] = useState<JobResponse | null>(null);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<boolean>(false);
+  const [activeFrameIndex, setActiveFrameIndex] = useState<number>(0);
 
-  // File Selection and Validation Handler
+  // Real local samples & persisted jobs from backend
+  const [samples, setSamples] = useState<SampleVideoInfo[]>([]);
+  const [recentJobs, setRecentJobs] = useState<JobResponse[]>([]);
+  const activeJobIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeJobIdRef.current = currentJob?.job_id ?? null;
+  }, [currentJob?.job_id]);
+
+  const loadWorkspaceContext = useCallback(() => {
+    apiClient
+      .getSystemDiagnostics()
+      .then((d) => setSamples(d.samples || []))
+      .catch(() => {});
+    apiClient
+      .listJobs()
+      .then((list) => setRecentJobs(list || []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    loadWorkspaceContext();
+  }, [loadWorkspaceContext]);
+
+  // Load exact job if ?job_id= is provided in URL
+  useEffect(() => {
+    if (!urlJobId || activeJobIdRef.current === urlJobId) return;
+    let active = true;
+    setSubmitError(null);
+    apiClient
+      .getJob(urlJobId)
+      .then((job) => {
+        if (!active) return;
+        setCurrentJob(job);
+        setActiveFrameIndex(0);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : `Failed to load job ${urlJobId}.`;
+        setSubmitError(msg);
+      });
+    return () => {
+      active = false;
+    };
+  }, [urlJobId]);
+
   const handleFile = useCallback((file: File) => {
     setSubmitError(null);
     setCancelError(null);
@@ -142,7 +200,38 @@ export default function InferencePage(): React.ReactElement {
     }
   };
 
-  // Submit Inference Job
+  const startPollingJob = (jobId: string) => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    apiClient
+      .pollJob(
+        jobId,
+        1000,
+        180000,
+        (updatedJob) => {
+          setCurrentJob(updatedJob);
+        },
+        controller.signal
+      )
+      .then((terminalJob) => {
+        if (!controller.signal.aborted) {
+          setCurrentJob(terminalJob);
+          setActiveFrameIndex(0);
+          loadWorkspaceContext();
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          console.warn('Polling finished with error or timeout:', err);
+        }
+      });
+  };
+
+  // Submit Uploaded Video Job
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!selectedFile) {
@@ -160,7 +249,6 @@ export default function InferencePage(): React.ReactElement {
     setSubmitError(null);
     setCancelError(null);
 
-    // Abort any ongoing polling before starting new submission
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -179,30 +267,46 @@ export default function InferencePage(): React.ReactElement {
               countingMode
             );
       setCurrentJob(response);
+      activeJobIdRef.current = response.job_id;
+      setActiveFrameIndex(0);
+      setSearchParams({ job_id: response.job_id });
 
-      // Start live polling using apiClient.pollJob
-      apiClient
-        .pollJob(
-          response.job_id,
-          1000,
-          60000,
-          (updatedJob) => {
-            setCurrentJob(updatedJob);
-          },
-          controller.signal
-        )
-        .then((terminalJob) => {
-          if (!controller.signal.aborted) {
-            setCurrentJob(terminalJob);
-          }
-        })
-        .catch((err) => {
-          if (!controller.signal.aborted) {
-            console.warn('Polling finished with error or timeout:', err);
-          }
-        });
+      if (response.status === 'queued' || response.status === 'running') {
+        startPollingJob(response.job_id);
+      } else {
+        loadWorkspaceContext();
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Inference job submission failed.';
+      setSubmitError(message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Submit Verified Local Sample Video
+  const handleRunSample = async (sampleId: string) => {
+    setIsSubmitting(true);
+    setSubmitError(null);
+    setCancelError(null);
+    try {
+      const response = await apiClient.submitSampleInference({
+        sample_id: sampleId,
+        enable_calibration: enableCalibration,
+        enable_density_estimation: countingMode !== 'discrete_tracking',
+        counting_mode: countingMode,
+      });
+      setCurrentJob(response);
+      activeJobIdRef.current = response.job_id;
+      setActiveFrameIndex(0);
+      setSearchParams({ job_id: response.job_id });
+      if (response.status === 'queued' || response.status === 'running') {
+        startPollingJob(response.job_id);
+      } else {
+        loadWorkspaceContext();
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to start sample inference.';
       setSubmitError(message);
     } finally {
       setIsSubmitting(false);
@@ -215,13 +319,14 @@ export default function InferencePage(): React.ReactElement {
 
     setIsCancelling(true);
     setCancelError(null);
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
 
     try {
       const cancelled = await apiClient.cancelJob(currentJob.job_id);
       setCurrentJob(cancelled);
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+      loadWorkspaceContext();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to cancel inference job.';
       setCancelError(message);
@@ -230,7 +335,6 @@ export default function InferencePage(): React.ReactElement {
     }
   };
 
-  // Clean up polling controller on unmount
   useEffect(() => {
     return () => {
       if (abortControllerRef.current) {
@@ -239,7 +343,6 @@ export default function InferencePage(): React.ReactElement {
     };
   }, []);
 
-  // Copy Job ID to Clipboard
   const handleCopyJobId = async () => {
     if (!currentJob?.job_id) return;
     try {
@@ -260,12 +363,18 @@ export default function InferencePage(): React.ReactElement {
     setValidationError(null);
     setSubmitError(null);
     setCancelError(null);
+    setActiveFrameIndex(0);
+    setSearchParams(new URLSearchParams());
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
   };
 
   const isJobActive = currentJob?.status === 'queued' || currentJob?.status === 'running';
+  const timeline = currentJob?.result?.timeline || [];
+  const metadata = currentJob?.result?.metadata;
+  const fps = metadata?.fps || 30;
+  const activeFrameEntry = timeline[activeFrameIndex] || null;
 
   return (
     <div
@@ -275,11 +384,35 @@ export default function InferencePage(): React.ReactElement {
       data-testid="inference-page"
     >
       <header className="inference-header">
-        <h1>Crowd Inference & Risk Prediction</h1>
-        <p>
-          Upload video footage (.mp4, .avi) for asynchronous crowd density tracking, velocity estimation,
-          and critical risk zone prediction.
-        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+          <div>
+            <h1>Crowd Inference &amp; Risk Prediction</h1>
+            <p>
+              Upload crowd footage (.mp4, .avi) or run a verified local sample through YOLOv8n + ByteTrack + CSRNet
+              and inspect synchronized annotated playback, timeline metrics, and telemetry exports.
+            </p>
+          </div>
+          {recentJobs.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <select
+                className="select"
+                aria-label="Inspect persisted job"
+                value={currentJob?.job_id || ''}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  if (id) setSearchParams({ job_id: id });
+                }}
+              >
+                <option value="">Inspect Persisted Job ({recentJobs.length})...</option>
+                {recentJobs.slice(0, 20).map((j) => (
+                  <option key={j.job_id} value={j.job_id}>
+                    {(j.source_filename || j.job_id.slice(0, 12))} [{j.status}]
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
       </header>
 
       {/* Global Submission or Execution Error Banner */}
@@ -303,14 +436,6 @@ export default function InferencePage(): React.ReactElement {
       {/* Cancellation Error Banner */}
       {cancelError && (
         <div className="alert-banner error" role="alert" aria-live="polite">
-          <svg className="alert-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
           <div className="alert-content">
             <strong>Cancellation Notice: </strong>
             <span>{cancelError}</span>
@@ -321,29 +446,21 @@ export default function InferencePage(): React.ReactElement {
       {/* Success Banner when Inference is Completed */}
       {currentJob?.status === 'completed' && (
         <div className="alert-banner success" role="status" aria-live="polite" data-testid="job-state-completed">
-          <svg className="alert-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-            />
-          </svg>
           <div className="alert-content">
             <strong>Inference Completed Successfully!</strong>
             {currentJob.result?.output_video_path && (
-              <div style={{ marginTop: '4px', fontSize: '13px' }}>
+              <div style={{ marginTop: '4px', fontSize: '12px', fontFamily: 'var(--font-mono)' }}>
                 Annotated video output: <code>{currentJob.result.output_video_path}</code>
               </div>
             )}
             <div style={{ marginTop: '4px', fontSize: '12px' }}>
-              Generated risk telemetry timeline with {currentJob.result?.timeline?.length ?? 0} frames analyzed.
+              Generated telemetry timeline with {timeline.length} sampled frames analyzed.
             </div>
-            <div className="alert-actions" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            <div className="alert-actions">
               <button
                 type="button"
                 className="banner-action-btn"
-                onClick={() => navigate('/?job_id=' + currentJob.job_id)}
+                onClick={() => navigate('/dashboard?job_id=' + currentJob.job_id)}
                 aria-label="View Results in Dashboard"
                 data-testid="view-in-dashboard-button"
               >
@@ -353,33 +470,36 @@ export default function InferencePage(): React.ReactElement {
                 href={apiClient.getVideoUrl(currentJob.job_id)}
                 download={`annotated_${currentJob.job_id}.mp4`}
                 className="banner-secondary-btn"
-                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               >
-                ⬇ Download Video
+                ⬇ Download MP4
               </a>
               <a
                 href={apiClient.getExportCsvUrl(currentJob.job_id)}
                 download={`crowddna_${currentJob.job_id}.csv`}
                 className="banner-secondary-btn"
-                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               >
-                📊 Export CSV
+                ⬇ Export CSV
               </a>
               <a
                 href={apiClient.getExportJsonUrl(currentJob.job_id)}
                 download={`crowddna_${currentJob.job_id}.json`}
                 className="banner-secondary-btn"
-                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
               >
-                📋 Export JSON
+                ⬇ Export JSON
               </a>
+              <Link
+                to={`/analytics?job_id=${encodeURIComponent(currentJob.job_id)}`}
+                className="banner-secondary-btn"
+              >
+                Open Analytics
+              </Link>
               <button
                 type="button"
                 className="banner-secondary-btn"
                 onClick={handleResetWorkflow}
                 aria-label="Submit another video"
               >
-                Submit Another Video
+                New Analysis
               </button>
             </div>
           </div>
@@ -388,7 +508,10 @@ export default function InferencePage(): React.ReactElement {
 
       {/* Upload and Configuration Form */}
       <form onSubmit={handleSubmit} className="inference-section-card" noValidate>
-        <h2 className="section-title">Video Upload & Configuration</h2>
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+          <h2 className="section-title">1. Video Upload &amp; Pipeline Configuration</h2>
+          <span className="badge badge-neutral">POST /inference • MAX 200 MB</span>
+        </div>
 
         {/* Drag and Drop Zone */}
         <div
@@ -442,14 +565,6 @@ export default function InferencePage(): React.ReactElement {
             aria-live="assertive"
             data-testid="file-validation-error"
           >
-            <svg className="alert-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
             <div className="alert-content">{validationError}</div>
           </div>
         )}
@@ -458,14 +573,6 @@ export default function InferencePage(): React.ReactElement {
         {selectedFile && !validationError && (
           <div className="selected-file-box" data-testid="selected-file-box">
             <div className="file-info">
-              <svg className="file-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"
-                />
-              </svg>
               <div className="file-details">
                 <span className="file-name" title={selectedFile.name}>
                   {selectedFile.name}
@@ -484,6 +591,30 @@ export default function InferencePage(): React.ReactElement {
           </div>
         )}
 
+        {/* Counting Strategy Selector */}
+        <div className="calibration-container">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <label htmlFor="counting-mode-select" className="calibration-title">
+              Crowd Perception &amp; Counting Strategy
+            </label>
+            <span className="calibration-desc">
+              Choose the active estimation mode supported by the M4 backend.
+            </span>
+            <select
+              id="counting-mode-select"
+              value={countingMode}
+              onChange={(e) => setCountingMode(e.target.value as CountingModeType)}
+              data-testid="counting-mode-select"
+              className="select"
+              style={{ maxWidth: '520px' }}
+            >
+              <option value="discrete_tracking">Discrete Tracking (YOLOv8n + ByteTrack) — Sparse / Open Scenes</option>
+              <option value="hybrid">Density-Assisted Hybrid (Gated Reconciled Blend) — Dense / Occluded</option>
+              <option value="standalone_density">Standalone Density (CSRNet Continuous VGG) — High Density Surveillance</option>
+            </select>
+          </div>
+        </div>
+
         {/* Metric Calibration Toggle Switch */}
         <div className="calibration-container">
           <label className="calibration-toggle-row" htmlFor="metric-calibration-switch">
@@ -492,7 +623,7 @@ export default function InferencePage(): React.ReactElement {
                 Enable Ground-Plane Metric Calibration
               </span>
               <span className="calibration-desc">
-                Applies homographic ground-plane calibration to map 2D image coordinates to physical metric measurements (meters, m/s).
+                Requests physical metric projection (meters, ped/m², m/s). Note: unless verified ground-control points are configured on the server, the backend enforces fail-closed Mode A (IMAGE_PROXY).
               </span>
             </div>
             <div className="switch">
@@ -511,39 +642,7 @@ export default function InferencePage(): React.ReactElement {
           </label>
         </div>
 
-        {/* Counting Strategy Selector */}
-        <div className="calibration-container" style={{ marginTop: 'var(--space-3)' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <label htmlFor="counting-mode-select" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)' }}>
-              Crowd Perception & Counting Strategy
-            </label>
-            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-              Select perception model regime based on expected scene density and occlusion levels.
-            </span>
-            <select
-              id="counting-mode-select"
-              value={countingMode}
-              onChange={(e) => setCountingMode(e.target.value as 'discrete_tracking' | 'standalone_density' | 'hybrid')}
-              data-testid="counting-mode-select"
-              style={{
-                padding: '8px 12px',
-                borderRadius: 'var(--radius-sm)',
-                backgroundColor: 'var(--bg-glass-subtle)',
-                color: 'var(--text-primary)',
-                border: '1px solid var(--border-glass)',
-                fontSize: '13px',
-                outline: 'none',
-                maxWidth: '460px',
-              }}
-            >
-              <option value="discrete_tracking">Discrete Tracking (YOLOv8 + ByteTrack) — Sparse / Open Scenes</option>
-              <option value="hybrid">Density-Assisted Hybrid (Gated Reconciled Blend) — Dense / Occluded</option>
-              <option value="standalone_density">Standalone Density (CSRNet Continuous VGG) — High Density Surveillance</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Action Row */}
+        {/* Submit Row */}
         <div className="submit-action-row">
           <button
             type="submit"
@@ -561,6 +660,26 @@ export default function InferencePage(): React.ReactElement {
               <span>Submit Inference Job</span>
             )}
           </button>
+
+          {samples.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-secondary)' }}>
+                OR RUN VERIFIED SAMPLE:
+              </span>
+              {samples.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={isSubmitting || isJobActive}
+                  onClick={() => handleRunSample(s.id)}
+                  data-testid={`run-sample-${s.id}`}
+                >
+                  ▶ {s.filename} ({s.size_mb} MB)
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </form>
 
@@ -569,7 +688,9 @@ export default function InferencePage(): React.ReactElement {
         <section className="tracking-card" aria-label="Inference Job Tracking" data-testid="job-tracking-card">
           <div className="tracking-header">
             <div className="tracking-header-left">
-              <h2 className="tracking-title">Inference Job Tracking</h2>
+              <h2 className="tracking-title">
+                2. Inference Job Status {currentJob.source_filename ? `• ${currentJob.source_filename}` : ''}
+              </h2>
               <div className="job-id-row">
                 <span>Job ID:</span>
                 <span className="job-id-code" data-testid="job-id-display">{currentJob.job_id}</span>
@@ -584,7 +705,6 @@ export default function InferencePage(): React.ReactElement {
               </div>
             </div>
 
-            {/* Status Indicator Badge */}
             <div
               className={`status-badge ${currentJob.status}`}
               role="status"
@@ -592,28 +712,10 @@ export default function InferencePage(): React.ReactElement {
               data-testid="job-status-badge"
             >
               {currentJob.status === 'running' && <span className="spinner" aria-hidden="true"></span>}
-              {currentJob.status === 'queued' && <span className="status-dot animate-pulse" aria-hidden="true"></span>}
-              {currentJob.status === 'completed' && (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                </svg>
-              )}
-              {currentJob.status === 'failed' && (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              )}
-              {currentJob.status === 'cancelled' && (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="4.93" y1="4.93" x2="19.07" y2="19.07" />
-                </svg>
-              )}
               <span>{currentJob.status}</span>
             </div>
           </div>
 
-          {/* Timestamps Grid */}
           <div className="timestamps-grid">
             <div className="timestamp-item">
               <span className="timestamp-label">Created At</span>
@@ -639,7 +741,6 @@ export default function InferencePage(): React.ReactElement {
             </div>
           </div>
 
-          {/* Tracking Footer / Actions */}
           <div className="tracking-footer">
             <div className="polling-indicator">
               {isJobActive && (
@@ -650,7 +751,6 @@ export default function InferencePage(): React.ReactElement {
               )}
             </div>
 
-            {/* Cancel Button */}
             {isJobActive && (
               <button
                 type="button"
@@ -666,7 +766,7 @@ export default function InferencePage(): React.ReactElement {
 
             {currentJob.status === 'completed' && (
               <Link
-                to="/"
+                to={`/dashboard?job_id=${encodeURIComponent(currentJob.job_id)}`}
                 className="banner-action-btn"
                 aria-label="Go to Dashboard"
               >
@@ -675,6 +775,46 @@ export default function InferencePage(): React.ReactElement {
             )}
           </div>
         </section>
+      )}
+
+      {/* Integrated Completed Results Workspace */}
+      {currentJob?.status === 'completed' && timeline.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="completed-results-workspace">
+          <CalibrationBanner
+            calibration={currentJob.result?.calibration}
+            modelInfo={currentJob.result?.model_info}
+          />
+
+          <VideoMetadataCard metadata={metadata} />
+
+          <OutputVideoCard
+            outputVideoPath={currentJob.result?.output_video_path}
+            jobId={currentJob.job_id}
+            timeline={timeline}
+            fps={fps}
+            activeFrameIndex={activeFrameIndex}
+            onFrameScrub={setActiveFrameIndex}
+          />
+
+          <RiskTimeline
+            timeline={timeline}
+            fps={fps}
+            activeFrameIndex={activeFrameIndex}
+            onSelectFrame={setActiveFrameIndex}
+          />
+
+          <RegionRiskBreakdown
+            activeFrameEntry={activeFrameEntry}
+            frameIndex={activeFrameIndex}
+            fps={fps}
+          />
+
+          <CrowdIntelligenceCard
+            activeFrameEntry={activeFrameEntry}
+            frameIndex={activeFrameIndex}
+            fps={fps}
+          />
+        </div>
       )}
     </div>
   );

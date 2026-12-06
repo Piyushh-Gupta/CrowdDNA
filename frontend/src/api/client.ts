@@ -13,6 +13,8 @@ import type {
   JobResponse,
   LiveStatus,
   ReadyStatus,
+  SampleInferenceRequest,
+  SystemDiagnosticsResponse,
   VersionInfo,
 } from './types';
 
@@ -109,6 +111,33 @@ export async function getReady(signal?: AbortSignal): Promise<ReadyStatus> {
  */
 export async function getVersion(signal?: AbortSignal): Promise<VersionInfo> {
   return apiClient.get<VersionInfo>('/version', signal);
+}
+
+/**
+ * Retrieve factual local hardware, checkpoint, sample, and storage diagnostics.
+ */
+export async function getSystemDiagnostics(
+  signal?: AbortSignal
+): Promise<SystemDiagnosticsResponse> {
+  return apiClient.get<SystemDiagnosticsResponse>('/system/diagnostics', signal);
+}
+
+/**
+ * Submit a verified local sample video for asynchronous inference (POST /inference/sample).
+ */
+export async function submitSampleInference(
+  payload: SampleInferenceRequest,
+  signal?: AbortSignal
+): Promise<JobResponse> {
+  const url = buildUrl('/inference/sample');
+  const config = requestInterceptor({
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  const response = await fetch(url, config);
+  return responseInterceptor<JobResponse>(response);
 }
 
 // ============================================================================
@@ -267,7 +296,9 @@ export const apiClient = {
   getLive,
   getReady,
   getVersion,
+  getSystemDiagnostics,
   submitInference,
+  submitSampleInference,
   listJobs,
   getJob,
   getVideoUrl,

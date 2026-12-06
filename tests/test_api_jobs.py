@@ -956,3 +956,57 @@ def test_submit_inference_counting_mode(
     assert r.status_code == 202
     assert captured.get("counting_mode") == "standalone_density"
     assert captured.get("enable_density_estimation") is True
+
+
+def test_submit_sample_inference_validation_and_submission(
+    client: TestClient,
+    clean_job_manager: JobManager,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    """Test POST /inference/sample validates sample ID, counting mode, and submits cleanly."""
+    sample_file = tmp_path / "sample_test.mp4"
+    sample_file.write_bytes(b"fake-sample-mp4")
+
+    monkeypatch.setattr(
+        "crowdflow_dna.api.routes.inference.discover_local_samples",
+        lambda: {"sample_test": sample_file},
+    )
+
+    # Unknown sample -> 404
+    r_missing = client.post(
+        "/inference/sample",
+        json={"sample_id": "nonexistent_sample", "counting_mode": "hybrid"},
+    )
+    assert r_missing.status_code == 404
+
+    # Unsupported counting_mode -> 400
+    r_bad_mode = client.post(
+        "/inference/sample",
+        json={"sample_id": "sample_test", "counting_mode": "invalid_mode"},
+    )
+    assert r_bad_mode.status_code == 400
+
+    # Valid sample submission -> 202
+    captured = {}
+
+    def mock_submit(**kwargs):
+        captured.update(kwargs)
+        return JobResponse(
+            job_id="sample-job-123",
+            status=JobStatusEnum.QUEUED,
+            source_filename=kwargs.get("source_filename"),
+            counting_mode=kwargs.get("counting_mode"),
+            created_at=datetime.now(timezone.utc),
+        )
+
+    monkeypatch.setattr(clean_job_manager, "submit_job", mock_submit)
+    r_ok = client.post(
+        "/inference/sample",
+        json={"sample_id": "sample_test", "counting_mode": "hybrid"},
+    )
+    assert r_ok.status_code == 202
+    body = r_ok.json()
+    assert body["job_id"] == "sample-job-123"
+    assert body["source_filename"] == "sample_test.mp4"
+    assert captured.get("enable_density_estimation") is True

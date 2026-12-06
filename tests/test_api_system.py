@@ -378,3 +378,18 @@ def test_schema_model_instantiations():
     dumped_err = error_resp.model_dump()
     assert dumped_err["status_code"] == 422
     assert isinstance(dumped_err["detail"], list)
+
+
+def test_get_system_diagnostics(client):
+    """GET /system/diagnostics returns factual hardware, checkpoints, samples, and limits."""
+    response = client.get("/system/diagnostics")
+    assert response.status_code == 200
+
+    data = response.json()
+    assert "device" in data
+    assert data["device"]["selected_device"] in ("cpu", "cuda", "cuda:0") or data["device"]["selected_device"].startswith("cuda")
+    assert isinstance(data["checkpoints"], list)
+    assert len(data["checkpoints"]) >= 4
+    assert isinstance(data["samples"], list)
+    assert data["max_file_size_mb"] > 0
+    assert data["frame_sample_rate"] >= 1

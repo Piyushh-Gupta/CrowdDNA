@@ -1,15 +1,17 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
-import type { JobResponse, JobStatusEnum } from '../../../api/types';
-import '../../dashboard/dashboard.css';
+import type { JobResponse } from '../../../api/types';
+import { SubBar } from '../../../components/layout/SubBar';
+import { MetricCard } from '../../../components/ui/MetricCard';
+import { StatusBadge } from '../../../components/ui/StatusBadge';
 
-export default function JobHistoryPage(): React.ReactElement {
+export function JobHistoryPage() {
   const navigate = useNavigate();
   const [jobs, setJobs] = useState<JobResponse[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [purgingId, setPurgingId] = useState<string | null>(null);
@@ -18,130 +20,143 @@ export default function JobHistoryPage(): React.ReactElement {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiClient.listJobs();
-      setJobs(data);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to retrieve jobs from server.';
-      setError(msg);
+      const list = await apiClient.listJobs();
+      setJobs(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load persisted job history.');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchJobs();
+    void fetchJobs();
   }, [fetchJobs]);
 
-  const handleCopy = (jobId: string) => {
-    navigator.clipboard.writeText(jobId).then(() => {
-      setCopiedId(jobId);
-      setTimeout(() => setCopiedId(null), 2000);
-    });
+  const handleCopy = (id: string) => {
+    navigator.clipboard?.writeText(id);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1500);
   };
 
   const handlePurge = async (jobId: string) => {
-    if (!window.confirm(`Permanently delete job ${jobId} and all associated files from disk?`)) {
-      return;
-    }
     setPurgingId(jobId);
     try {
       await apiClient.purgeJob(jobId);
       setJobs((prev) => prev.filter((j) => j.job_id !== jobId));
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to purge job.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to purge job.');
     } finally {
       setPurgingId(null);
     }
   };
 
-  const filteredJobs = jobs.filter((job) => {
-    const matchesSearch = job.job_id.toLowerCase().includes(searchQuery.toLowerCase().trim());
-    const matchesStatus = statusFilter === 'all' || job.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  });
+  const filteredJobs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return jobs.filter((job) => {
+      const matchesStatus = statusFilter === 'all' || job.status === statusFilter;
+      const matchesSearch =
+        !q ||
+        job.job_id.toLowerCase().includes(q) ||
+        (job.source_filename && job.source_filename.toLowerCase().includes(q)) ||
+        (job.counting_mode && String(job.counting_mode).toLowerCase().includes(q));
+      return matchesStatus && matchesSearch;
+    });
+  }, [jobs, searchQuery, statusFilter]);
 
-  const getStatusBadgeClass = (status: JobStatusEnum) => {
-    switch (status) {
-      case 'completed':
-        return 'badge-status badge-status-completed';
-      case 'running':
-        return 'badge-status badge-status-running';
-      case 'failed':
-        return 'badge-status badge-status-failed';
-      case 'cancelled':
-        return 'badge-status badge-status-cancelled';
-      default:
-        return 'badge-status';
-    }
-  };
+  const completedCount = jobs.filter((j) => j.status === 'completed').length;
+  const activeCount = jobs.filter((j) => j.status === 'running' || j.status === 'queued').length;
+  const failedOrCancelledCount = jobs.filter(
+    (j) => j.status === 'failed' || j.status === 'cancelled',
+  ).length;
 
   return (
-    <div className="dashboard-container" data-testid="job-history-page">
-      <header className="dashboard-header">
-        <div className="dashboard-header-row">
-          <div>
-            <h1 className="dashboard-title">
-              <span aria-hidden="true">🗄️</span> Job History & Analysis Audit Vault
-            </h1>
-            <p className="dashboard-subtitle">
-              Persistent record of all crowd intelligence runs, frame timelines, model predictions, and data exports.
-            </p>
-          </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="job-history-page">
+      <SubBar
+        breadcrumbs={['CrowdDNA', 'History & Exports']}
+        title="Persistent Job Archive & Exports"
+        stationName="data/jobs/"
+        runtimeInfo={`${jobs.length} persisted jobs`}
+        syncInfo={error ? 'Backend Offline' : 'Real Disk Ledger'}
+        actions={
+          <>
             <button
               type="button"
-              className="glass-button"
-              onClick={fetchJobs}
+              className="btn btn-secondary btn-sm"
+              onClick={() => void fetchJobs()}
               disabled={loading}
-              aria-label="Refresh job list"
             >
-              {loading ? 'Refreshing...' : '🔄 Refresh'}
+              {loading ? 'Refreshing...' : 'Refresh Archive'}
             </button>
-            <Link to="/inference" className="glass-button glass-button-primary" style={{ textDecoration: 'none' }}>
-              + New Video Analysis
+            <Link to="/video-analysis" className="btn btn-primary btn-sm">
+              New Video Analysis
             </Link>
-          </div>
-        </div>
-      </header>
+          </>
+        }
+      />
 
       {error && (
-        <div className="error-banner-panel" role="alert">
-          <span className="error-banner-icon" aria-hidden="true">⚠️</span>
-          <div className="error-banner-body">
-            <span className="error-banner-title">Error Loading Jobs</span>
-            <span className="error-banner-message">{error}</span>
-          </div>
+        <div className="callout callout-critical">
+          <strong>Archive Connection Error:</strong> {error}
         </div>
       )}
 
-      {/* Filter and Search Bar */}
-      <div className="glass-panel" style={{ padding: 'var(--space-4)', display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+      {/* Summary KPIs */}
+      <div className="grid-4">
+        <MetricCard label="Total Persisted Jobs" value={jobs.length} subtext="Indexed from disk storage" />
+        <MetricCard
+          label="Completed Runs"
+          value={completedCount}
+          trendText={completedCount > 0 ? 'READY TO INSPECT' : 'NONE YET'}
+          trendType={completedCount > 0 ? 'positive' : 'neutral'}
+          accentColor="#10B981"
+          subtext="With video & JSON/CSV outputs"
+        />
+        <MetricCard
+          label="Active Queue"
+          value={activeCount}
+          trendText={activeCount > 0 ? 'IN PROGRESS' : 'IDLE'}
+          trendType={activeCount > 0 ? 'warning' : 'neutral'}
+          subtext="Running or queued inference"
+        />
+        <MetricCard
+          label="Failed / Cancelled"
+          value={failedOrCancelledCount}
+          accentColor="#EF4444"
+          subtext="Retained for audit or purge"
+        />
+      </div>
+
+      {/* Filter Toolbar */}
+      <div
+        className="card"
+        style={{
+          padding: '14px 16px',
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '12px',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+        }}
+      >
         <input
           type="text"
-          placeholder="Search by Job ID..."
+          className="input"
+          placeholder="Search by Job ID, filename, or counting mode..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           data-testid="history-search-input"
-          style={{
-            flex: 1,
-            minWidth: '220px',
-            padding: '8px 12px',
-            borderRadius: 'var(--radius-sm)',
-            backgroundColor: 'var(--bg-glass-subtle)',
-            border: '1px solid var(--border-glass)',
-            color: 'var(--text-primary)',
-            outline: 'none',
-          }}
+          style={{ flex: '1 1 260px', maxWidth: '460px' }}
         />
 
-        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+        <div className="segmented-group" role="group" aria-label="Filter jobs by status">
           {['all', 'completed', 'running', 'failed', 'cancelled'].map((st) => (
             <button
               key={st}
               type="button"
-              className={`glass-button ${statusFilter === st ? 'glass-button-primary' : ''}`}
+              className={`segmented-btn ${statusFilter === st ? 'active' : ''}`}
               onClick={() => setStatusFilter(st)}
-              style={{ textTransform: 'capitalize', padding: '6px 12px', fontSize: '12px' }}
+              style={{ textTransform: 'capitalize' }}
             >
               {st}
             </button>
@@ -149,98 +164,145 @@ export default function JobHistoryPage(): React.ReactElement {
         </div>
       </div>
 
-      {/* Jobs Table or Empty State */}
+      {/* Archive Table or Empty State */}
       {loading && jobs.length === 0 ? (
-        <div className="glass-panel" style={{ padding: 'var(--space-8)', textAlign: 'center' }}>
-          <div className="animate-spin" style={{ fontSize: '28px', marginBottom: '10px' }}>⟳</div>
-          <p style={{ color: 'var(--text-secondary)' }}>Loading persistent job history...</p>
+        <div className="card" style={{ textAlign: 'center', padding: '48px 24px' }}>
+          <div style={{ fontSize: '15px', fontWeight: 700, marginBottom: '6px' }}>
+            Loading persistent job history...
+          </div>
+          <p className="caption">Querying GET /jobs from FastAPI persistence manager.</p>
         </div>
       ) : filteredJobs.length === 0 ? (
-        <div className="glass-panel" style={{ padding: 'var(--space-8)', textAlign: 'center' }} data-testid="history-empty-state">
-          <div style={{ fontSize: '32px', marginBottom: '8px' }}>📂</div>
-          <h3 style={{ margin: '0 0 6px', color: 'var(--text-primary)' }}>No Analysis Jobs Found</h3>
-          <p style={{ color: 'var(--text-secondary)', marginBottom: '16px' }}>
+        <div
+          className="card"
+          style={{ textAlign: 'center', padding: '48px 24px' }}
+          data-testid="history-empty-state"
+        >
+          <h3 style={{ margin: '0 0 8px' }}>No Analysis Jobs Found</h3>
+          <p className="body-secondary" style={{ marginBottom: '18px' }}>
             {jobs.length === 0
-              ? 'No inference runs have been executed yet. Submit a video file in the Video Workspace.'
-              : 'No jobs match your current search and filter criteria.'}
+              ? 'No inference runs have been executed yet. Upload a clip or run one of the verified sample videos in Video Analysis.'
+              : 'No jobs match your current search query or status filter.'}
           </p>
-          <Link to="/inference" className="glass-button glass-button-primary" style={{ textDecoration: 'none' }}>
-            Go to Video Workspace
+          <Link to="/video-analysis" className="btn btn-primary">
+            Open Video Analysis
           </Link>
         </div>
       ) : (
-        <div className="glass-panel" style={{ overflowX: 'auto', borderRadius: 'var(--radius-lg)' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+        <div className="table-container">
+          <table className="data-table">
             <thead>
-              <tr style={{ borderBottom: '1px solid var(--border-glass)', color: 'var(--text-muted)' }}>
-                <th style={{ padding: '12px 16px' }}>Job ID</th>
-                <th style={{ padding: '12px 16px' }}>Status</th>
-                <th style={{ padding: '12px 16px' }}>Created</th>
-                <th style={{ padding: '12px 16px' }}>Duration / Frames</th>
-                <th style={{ padding: '12px 16px' }}>Peak Count</th>
-                <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
+              <tr>
+                <th>Job ID</th>
+                <th>Video / Mode</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th>Duration / Frames</th>
+                <th>Peak Count</th>
+                <th style={{ textAlign: 'right' }}>Inspect & Exports</th>
               </tr>
             </thead>
             <tbody>
               {filteredJobs.map((job) => {
                 const timeline = job.result?.timeline || [];
-                const maxCount = timeline.reduce((acc, cur) => Math.max(acc, cur.pedestrian_count || 0), 0);
+                const maxCount = timeline.reduce(
+                  (acc, cur) => Math.max(acc, cur.pedestrian_count || 0),
+                  0,
+                );
                 const isCompleted = job.status === 'completed';
                 const isRunning = job.status === 'running' || job.status === 'queued';
 
                 return (
-                  <tr
-                    key={job.job_id}
-                    style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)', transition: 'background 0.2s' }}
-                    data-testid={`job-row-${job.job_id}`}
-                  >
-                    <td style={{ padding: '12px 16px', fontFamily: 'var(--mono)', color: 'var(--text-primary)' }}>
+                  <tr key={job.job_id} data-testid={`job-row-${job.job_id}`}>
+                    <td className="mono-value">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span>{job.job_id.slice(0, 8)}...</span>
+                        <span title={job.job_id}>{job.job_id.slice(0, 8)}…</span>
                         <button
                           type="button"
                           onClick={() => handleCopy(job.job_id)}
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: '11px' }}
+                          className="btn btn-outline btn-sm"
+                          style={{ padding: '2px 7px', fontSize: '11px' }}
                           title="Copy Full UUID"
                         >
-                          {copiedId === job.job_id ? '✓' : '📋'}
+                          {copiedId === job.job_id ? 'Copied' : 'Copy'}
                         </button>
                       </div>
                     </td>
-                    <td style={{ padding: '12px 16px' }}>
-                      <span className={getStatusBadgeClass(job.status)}>
-                        {isRunning && <span className="spinner" aria-hidden="true" style={{ width: '10px', height: '10px' }}></span>}
-                        {job.status}
-                      </span>
+                    <td>
+                      <div style={{ fontWeight: 600, color: 'var(--color-ink)' }}>
+                        {job.source_filename || 'Uploaded Video'}
+                      </div>
+                      <div className="caption">
+                        {(job.counting_mode || 'discrete_tracking').replace(/_/g, ' ')}
+                        {job.result?.calibration?.is_calibrated ? ' • PHYSICAL' : ' • IMAGE_PROXY'}
+                      </div>
                     </td>
-                    <td style={{ padding: '12px 16px', color: 'var(--text-secondary)' }}>
-                      {new Date(job.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}{' '}
-                      {new Date(job.created_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                    <td>
+                      <StatusBadge status={job.status} />
                     </td>
-                    <td style={{ padding: '12px 16px', color: 'var(--text-secondary)' }}>
-                      {job.result?.metadata ? `${job.result.metadata.duration_seconds.toFixed(1)}s (${job.result.metadata.frame_count}f)` : '—'}
+                    <td>
+                      <div>
+                        {new Date(job.created_at).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </div>
+                      <div className="caption">
+                        {new Date(job.created_at).toLocaleDateString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                      </div>
                     </td>
-                    <td style={{ padding: '12px 16px', color: 'var(--text-primary)', fontWeight: 600 }}>
+                    <td className="mono-value">
+                      {job.result?.metadata
+                        ? `${job.result.metadata.duration_seconds.toFixed(1)}s (${job.result.metadata.frame_count}f)`
+                        : '—'}
+                    </td>
+                    <td className="mono-value" style={{ fontWeight: 700 }}>
                       {isCompleted ? `${maxCount} peds` : '—'}
                     </td>
-                    <td style={{ padding: '12px 16px', textAlign: 'right' }}>
-                      <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                    <td style={{ textAlign: 'right' }}>
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          gap: '6px',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          justifyContent: 'flex-end',
+                        }}
+                      >
                         {isCompleted && (
                           <>
                             <button
                               type="button"
-                              className="glass-button glass-button-primary"
-                              onClick={() => navigate(`/?job_id=${job.job_id}`)}
-                              style={{ padding: '4px 8px', fontSize: '11px' }}
-                              title="Inspect full results in Dashboard"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => navigate(`/video-analysis?job_id=${job.job_id}`)}
+                              title="Inspect full results & annotated playback"
                             >
                               Inspect
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => navigate(`/analytics?job_id=${job.job_id}`)}
+                              title="Open Analytics charts for this job"
+                            >
+                              Analytics
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => navigate(`/spatial?job_id=${job.job_id}`)}
+                              title="Open Spatial & Calibration details for this job"
+                            >
+                              Spatial
                             </button>
                             <a
                               href={apiClient.getExportCsvUrl(job.job_id)}
                               download={`crowddna_${job.job_id}.csv`}
-                              className="glass-button"
-                              style={{ padding: '4px 8px', fontSize: '11px', textDecoration: 'none' }}
+                              className="btn btn-outline btn-sm"
                               title="Download frame metrics as CSV"
                             >
                               CSV
@@ -248,8 +310,7 @@ export default function JobHistoryPage(): React.ReactElement {
                             <a
                               href={apiClient.getExportJsonUrl(job.job_id)}
                               download={`crowddna_${job.job_id}.json`}
-                              className="glass-button"
-                              style={{ padding: '4px 8px', fontSize: '11px', textDecoration: 'none' }}
+                              className="btn btn-outline btn-sm"
                               title="Download complete results JSON"
                             >
                               JSON
@@ -257,8 +318,7 @@ export default function JobHistoryPage(): React.ReactElement {
                             <a
                               href={apiClient.getVideoUrl(job.job_id)}
                               download={`annotated_${job.job_id}.mp4`}
-                              className="glass-button"
-                              style={{ padding: '4px 8px', fontSize: '11px', textDecoration: 'none' }}
+                              className="btn btn-outline btn-sm"
                               title="Download annotated MP4"
                             >
                               MP4
@@ -268,13 +328,12 @@ export default function JobHistoryPage(): React.ReactElement {
                         {!isRunning && (
                           <button
                             type="button"
-                            className="glass-button"
-                            onClick={() => handlePurge(job.job_id)}
+                            className="btn btn-danger btn-sm"
+                            onClick={() => void handlePurge(job.job_id)}
                             disabled={purgingId === job.job_id}
-                            style={{ padding: '4px 8px', fontSize: '11px', color: '#ef4444' }}
                             title="Permanently delete job from disk"
                           >
-                            {purgingId === job.job_id ? 'Purging...' : '🗑️'}
+                            {purgingId === job.job_id ? 'Purging…' : 'Purge'}
                           </button>
                         )}
                       </div>
@@ -289,3 +348,5 @@ export default function JobHistoryPage(): React.ReactElement {
     </div>
   );
 }
+
+export default JobHistoryPage;

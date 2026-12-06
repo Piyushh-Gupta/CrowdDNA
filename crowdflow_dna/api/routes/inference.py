@@ -6,7 +6,9 @@ import csv
 import io
 import json
 import logging
+import os
 from pathlib import Path
+import shutil
 import tempfile
 from typing import Any, Dict, List
 
@@ -28,7 +30,13 @@ from crowdflow_dna.api.jobs.manager import (
     JobManager,
     get_job_manager,
 )
-from crowdflow_dna.api.schemas.inference import InferenceResultDTO, JobResponse, JobStatusEnum
+from crowdflow_dna.api.routes.system import discover_local_samples
+from crowdflow_dna.api.schemas.inference import (
+    InferenceResultDTO,
+    JobResponse,
+    JobStatusEnum,
+    SampleInferenceRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +175,7 @@ async def submit_inference(
             enable_density_estimation=effective_density,
             counting_mode=effective_mode,
             temp_files=[temp_path],
+            source_filename=Path(filename).name if filename else temp_path.name,
         )
     except Exception as exc:
         try:
@@ -177,6 +186,64 @@ async def submit_inference(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to enqueue inference job: {exc}",
+        ) from exc
+
+
+@router.post(
+    "/inference/sample",
+    response_model=JobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Submit a verified local sample video for asynchronous crowd inference",
+)
+def submit_sample_inference(
+    payload: SampleInferenceRequest,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> JobResponse:
+    """Enqueue an asynchronous inference job using a verified local sample video."""
+    allowed_modes = {"discrete_tracking", "standalone_density", "hybrid"}
+    if payload.counting_mode not in allowed_modes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported counting_mode '{payload.counting_mode}'. Allowed: {', '.join(sorted(allowed_modes))}.",
+        )
+
+    samples = discover_local_samples()
+    sample_path = samples.get(payload.sample_id)
+    if sample_path is None or not sample_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Sample video '{payload.sample_id}' not found under data/raw.",
+        )
+
+    upload_dir = Path(tempfile.gettempdir()) / "crowddna_uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    fd, temp_path_str = tempfile.mkstemp(
+        prefix="crowddna_sample_",
+        suffix=sample_path.suffix.lower(),
+        dir=str(upload_dir),
+    )
+    os.close(fd)
+    temp_path = Path(temp_path_str)
+    shutil.copy2(sample_path, temp_path)
+
+    effective_density = payload.enable_density_estimation or (
+        payload.counting_mode in ("standalone_density", "hybrid")
+    )
+    try:
+        return job_manager.submit_job(
+            video_path=temp_path,
+            enable_calibration=payload.enable_calibration,
+            enable_density_estimation=effective_density,
+            counting_mode=payload.counting_mode,
+            temp_files=[temp_path],
+            source_filename=sample_path.name,
+        )
+    except Exception as exc:
+        temp_path.unlink(missing_ok=True)
+        logger.exception("Failed to enqueue sample inference job: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to enqueue sample inference job: {exc}",
         ) from exc
 
 

@@ -250,6 +250,14 @@ class JobResponse(BaseModel):
     status: JobStatusEnum = Field(
         ..., description="Current lifecycle state of the job."
     )
+    source_filename: Optional[str] = Field(
+        default=None,
+        description="Original uploaded or sample video filename if recorded.",
+    )
+    counting_mode: Optional[str] = Field(
+        default=None,
+        description="Requested counting mode (discrete_tracking, standalone_density, or hybrid).",
+    )
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         description="UTC timestamp when the job was accepted into the queue.",
@@ -269,4 +277,22 @@ class JobResponse(BaseModel):
     result: Optional[InferenceResultDTO] = Field(
         default=None,
         description="Inference output data when the job has completed.",
+    )
+
+
+class SampleInferenceRequest(BaseModel):
+    """Request body for running inference on a verified local sample video."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sample_id: str = Field(..., min_length=1, description="Sample video identifier.")
+    enable_calibration: bool = Field(
+        default=False, description="Whether to request ground-plane metric calibration."
+    )
+    enable_density_estimation: bool = Field(
+        default=False, description="Whether to enable CSRNet continuous density estimation."
+    )
+    counting_mode: str = Field(
+        default="discrete_tracking",
+        description="Counting mode: discrete_tracking, standalone_density, or hybrid.",
     )

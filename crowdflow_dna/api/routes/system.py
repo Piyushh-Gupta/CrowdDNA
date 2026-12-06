@@ -8,15 +8,21 @@ and device availability without eagerly loading heavy ML models.
 from datetime import datetime, timezone
 import logging
 import os
+from pathlib import Path
+from typing import Dict, List
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import StreamingResponse
 
 from crowdflow_dna.api.schemas.common import (
+    CheckpointInfo,
+    DeviceDiagnosticsDTO,
     ErrorResponse,
     HealthStatus,
     LiveStatus,
     ReadyStatus,
+    SampleVideoInfo,
+    SystemDiagnosticsResponse,
     VersionInfo,
 )
 
@@ -218,4 +224,110 @@ async def realtime_stream() -> StreamingResponse:
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+def discover_local_samples(base_dir: Path = Path("data/raw")) -> Dict[str, Path]:
+    """Discover safe local MP4/AVI sample videos under data/raw without traversal."""
+    found: Dict[str, Path] = {}
+    if not base_dir.is_dir():
+        return found
+    for ext in ("*.mp4", "*.avi"):
+        for candidate in sorted(base_dir.rglob(ext)):
+            if candidate.is_file():
+                found[candidate.stem] = candidate
+    return found
+
+
+@router.get(
+    "/system/diagnostics",
+    response_model=SystemDiagnosticsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Inspect actual compute device, model checkpoints, and local sample availability",
+)
+async def get_system_diagnostics(request: Request) -> SystemDiagnosticsResponse:
+    """Return factual local workstation diagnostics without eager ML library loading."""
+    from crowdflow_dna import config as cfg
+
+    try:
+        from crowdflow_dna.device import get_device_diagnostics
+
+        raw_diag = get_device_diagnostics(
+            requested=os.environ.get("CROWDDNA_DEVICE")
+        )
+    except Exception as exc:
+        import sys
+
+        raw_diag = {
+            "python_version": sys.version.split()[0],
+            "torch_version": "unavailable",
+            "cuda_build": None,
+            "cuda_available": False,
+            "gpu_name": None,
+            "compute_capability": None,
+            "requested_device": "auto",
+            "selected_device": _resolve_device(request),
+            "reason": f"Device diagnostics fallback: {exc}",
+        }
+
+    checkpoint_specs = [
+        ("yolov8n", "YOLOv8n Pedestrian Detector", Path("yolov8n.pt"), "2D person detection"),
+        (
+            "csrnet_onnx",
+            "CSRNet Density Estimator (ONNX)",
+            Path("models/density/csrnet_shanghaitech.onnx"),
+            "Continuous crowd density regression (accelerated CPU/ONNX)",
+        ),
+        (
+            "csrnet_pth",
+            "CSRNet Density Estimator (PyTorch)",
+            Path("models/density/csrnet_shanghaitech.pth"),
+            "Continuous crowd density regression (PyTorch weights)",
+        ),
+        (
+            "m2_rf",
+            "Random Forest Scene Risk Classifier (M2 Baseline)",
+            Path("models/crowddna_rf_v1.joblib"),
+            "Heuristic scene-level risk tiering",
+        ),
+    ]
+    checkpoints: List[CheckpointInfo] = []
+    for cp_id, cp_name, cp_path, role in checkpoint_specs:
+        exists = cp_path.is_file()
+        size_mb = round(cp_path.stat().st_size / (1024 * 1024), 2) if exists else None
+        checkpoints.append(
+            CheckpointInfo(
+                id=cp_id,
+                name=cp_name,
+                path=cp_path.as_posix(),
+                exists=exists,
+                size_mb=size_mb,
+                role=role,
+            )
+        )
+
+    samples: List[SampleVideoInfo] = []
+    for sample_id, sample_path in sorted(discover_local_samples().items()):
+        samples.append(
+            SampleVideoInfo(
+                id=sample_id,
+                filename=sample_path.name,
+                relative_path=sample_path.as_posix(),
+                size_mb=round(sample_path.stat().st_size / (1024 * 1024), 2),
+            )
+        )
+
+    jobs_dir = Path("data/jobs")
+    persisted_count = (
+        len(list(jobs_dir.glob("*/job.json"))) if jobs_dir.is_dir() else 0
+    )
+
+    return SystemDiagnosticsResponse(
+        device=DeviceDiagnosticsDTO(**raw_diag),
+        checkpoints=checkpoints,
+        samples=samples,
+        persisted_job_count=persisted_count,
+        max_file_size_mb=int(cfg.MAX_FILE_SIZE_MB),
+        frame_sample_rate=int(cfg.FRAME_SAMPLE_RATE),
+        confidence_threshold=float(cfg.CONFIDENCE_THRESHOLD),
     )

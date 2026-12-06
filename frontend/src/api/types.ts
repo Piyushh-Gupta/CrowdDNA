@@ -5,6 +5,8 @@
 
 export type JobStatusEnum = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
 
+export type CountingModeType = 'discrete_tracking' | 'standalone_density' | 'hybrid';
+
 export type PredictionStatusType =
   | 'AVAILABLE'
   | 'UNAVAILABLE'
@@ -48,7 +50,15 @@ export interface RiskPredictionDTO {
 export interface IndicatorDTO {
   indicator_id: string;
   name: string;
-  state: 'NORMAL' | 'ELEVATED' | 'HIGH' | 'CRITICAL' | 'INSUFFICIENT_DATA' | 'CALIBRATION_REQUIRED' | 'UNAVAILABLE' | string;
+  state:
+    | 'NORMAL'
+    | 'ELEVATED'
+    | 'HIGH'
+    | 'CRITICAL'
+    | 'INSUFFICIENT_DATA'
+    | 'CALIBRATION_REQUIRED'
+    | 'UNAVAILABLE'
+    | string;
   value: number;
   unit: string;
   region_id: string;
@@ -126,11 +136,20 @@ export interface InferenceResultDTO {
 export interface JobResponse {
   job_id: string;
   status: JobStatusEnum;
+  source_filename?: string | null;
+  counting_mode?: CountingModeType | string | null;
   created_at: string;
   started_at?: string | null;
   completed_at?: string | null;
   error?: string | null;
   result?: InferenceResultDTO | null;
+}
+
+export interface SampleInferenceRequest {
+  sample_id: string;
+  enable_calibration?: boolean;
+  enable_density_estimation?: boolean;
+  counting_mode?: CountingModeType;
 }
 
 export interface HealthStatus {
@@ -153,6 +172,44 @@ export interface ReadyStatus {
 export interface VersionInfo {
   api_version: string;
   engine_version: string;
+}
+
+export interface CheckpointInfo {
+  id: string;
+  name: string;
+  path: string;
+  exists: boolean;
+  size_mb?: number | null;
+  role: string;
+}
+
+export interface SampleVideoInfo {
+  id: string;
+  filename: string;
+  relative_path: string;
+  size_mb: number;
+}
+
+export interface DeviceDiagnosticsDTO {
+  python_version: string;
+  torch_version: string;
+  cuda_build?: string | null;
+  cuda_available: boolean;
+  gpu_name?: string | null;
+  compute_capability?: number[] | null;
+  requested_device: string;
+  selected_device: string;
+  reason: string;
+}
+
+export interface SystemDiagnosticsResponse {
+  device: DeviceDiagnosticsDTO;
+  checkpoints: CheckpointInfo[];
+  samples: SampleVideoInfo[];
+  persisted_job_count: number;
+  max_file_size_mb: number;
+  frame_sample_rate: number;
+  confidence_threshold: number;
 }
 
 export interface ErrorDetail {

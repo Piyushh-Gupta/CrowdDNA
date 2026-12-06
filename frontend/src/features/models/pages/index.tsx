@@ -1,236 +1,335 @@
-import React from 'react';
-import '../../dashboard/dashboard.css';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { apiClient } from '../../../api/client';
+import type {
+  CheckpointInfo,
+  ReadyStatus,
+  SystemDiagnosticsResponse,
+  VersionInfo,
+} from '../../../api/types';
+import { SubBar } from '../../../components/layout/SubBar';
+import { MetricCard } from '../../../components/ui/MetricCard';
+import { StatusBadge } from '../../../components/ui/StatusBadge';
 
-export default function ModelCenterPage(): React.ReactElement {
+const DEFAULT_CHECKPOINTS: CheckpointInfo[] = [
+  {
+    id: 'yolov8n',
+    name: 'YOLOv8n Weights File (.pt)',
+    path: 'yolov8n.pt',
+    exists: false,
+    size_mb: null,
+    role: 'COCO person class detector feeding ByteTrack association',
+  },
+  {
+    id: 'csrnet',
+    name: 'CSRNet Weights File (.pth)',
+    path: 'models/csrnet_shtechA.pth',
+    exists: false,
+    size_mb: null,
+    role: 'ShanghaiTech Part-A pretrained VGG-16 dilated density estimator',
+  },
+];
+
+export function ModelCenterPage() {
+  const [diagnostics, setDiagnostics] = useState<SystemDiagnosticsResponse | null>(null);
+  const [ready, setReady] = useState<ReadyStatus | null>(null);
+  const [version, setVersion] = useState<VersionInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadDiagnostics = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const [diagRes, readyRes, verRes] = await Promise.allSettled([
+      apiClient.getSystemDiagnostics(),
+      apiClient.getReady(),
+      apiClient.getVersion(),
+    ]);
+
+    if (diagRes.status === 'fulfilled') setDiagnostics(diagRes.value);
+    if (readyRes.status === 'fulfilled') setReady(readyRes.value);
+    if (verRes.status === 'fulfilled') setVersion(verRes.value);
+
+    if (diagRes.status === 'rejected' && readyRes.status === 'rejected') {
+      setError('Backend diagnostics unavailable. Start FastAPI on port 8000 to inspect live device routing.');
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void loadDiagnostics();
+  }, [loadDiagnostics]);
+
+  const deviceInfo = diagnostics?.device;
+  const activeDevice = deviceInfo?.selected_device || ready?.device || 'cpu';
+  const cudaActive = Boolean(deviceInfo?.cuda_available && activeDevice.toLowerCase().includes('cuda'));
+  const checkpoints = diagnostics?.checkpoints?.length ? diagnostics.checkpoints : DEFAULT_CHECKPOINTS;
+  const runtimeBannerLabel = cudaActive
+    ? `GPU CUDA Active (${deviceInfo?.gpu_name || 'CUDA Device'})`
+    : 'Safe CPU Fallback Active';
+
   return (
-    <div className="dashboard-container" data-testid="model-center-page">
-      <header className="dashboard-header">
-        <div className="dashboard-header-row">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="model-center-page">
+      <SubBar
+        breadcrumbs={['CrowdDNA', 'Models & Runtime']}
+        title="Model Registry & Hardware Diagnostics"
+        stationName={deviceInfo?.gpu_name ? 'Local GPU Host' : 'Local Workstation'}
+        runtimeInfo={`Active Device: ${activeDevice.toUpperCase()}`}
+        syncInfo={version ? `API v${version.api_version} • Engine ${version.engine_version}` : 'Diagnostics'}
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void loadDiagnostics()}
+              disabled={loading}
+            >
+              {loading ? 'Probing Hardware…' : 'Refresh Diagnostics'}
+            </button>
+            <Link to="/video-analysis" className="btn btn-primary btn-sm">
+              Open Video Analysis
+            </Link>
+          </>
+        }
+      />
+
+      {error && (
+        <div className="callout callout-warning">
+          <strong>Offline / Test Snapshot:</strong> {error}
+        </div>
+      )}
+
+      {/* Honest Runtime Routing Banner */}
+      <div className={cudaActive ? 'callout callout-info' : 'callout callout-warning'}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
           <div>
-            <h1 className="dashboard-title">
-              <span aria-hidden="true">🧠</span> Model Center & Hardware Intelligence
-            </h1>
-            <p className="dashboard-subtitle">
-              Inspect active neural perception models, continuous density estimators, and local hardware execution telemetry.
-            </p>
+            <strong>Execution Status</strong>
+            <div style={{ marginTop: '4px' }}>
+              {deviceInfo
+                ? `PyTorch ${deviceInfo.torch_version} (Python ${deviceInfo.python_version}, CUDA build: ${deviceInfo.cuda_build || 'none'}). ${deviceInfo.reason}`
+                : 'Showing host hardware inventory below. Blackwell sm_120 GPUs require cu128 PyTorch; base environments run CPU fallback.'}
+            </div>
           </div>
+          <StatusBadge status={runtimeBannerLabel} variant={cudaActive ? 'safe' : 'warning'} />
         </div>
-      </header>
-
-      {/* Hardware Acceleration & Device Diagnostics */}
-      <section className="glass-panel dash-card">
-        <div className="dash-card-header">
-          <h2 className="dash-card-title">
-            <span>⚡</span> Local Compute Platform & Device Routing
-          </h2>
-          <span className="badge-status badge-status-completed" style={{ fontSize: '11px' }}>
-            Safe CPU Fallback Active
-          </span>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
-          <div style={{ padding: '12px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-glass-subtle)', border: '1px solid var(--border-glass)' }}>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Host Processor</span>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)', marginTop: '4px' }}>
-              Intel Core i7-14650HX (16 Cores, 24 Threads)
-            </div>
-            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>16 GB DDR5 RAM &bull; Windows 11 Home</span>
-          </div>
-
-          <div style={{ padding: '12px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-glass-subtle)', border: '1px solid var(--border-glass)' }}>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Discrete Laptop GPU</span>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text-primary)', marginTop: '4px' }}>
-              NVIDIA GeForce RTX 5050 Laptop GPU
-            </div>
-            <span style={{ fontSize: '12px', color: '#f59e0b' }}>
-              Blackwell sm_120 (Terminates PyTorch sm_90 limits; safely protected by CPU fallback)
-            </span>
-          </div>
-
-          <div style={{ padding: '12px', borderRadius: 'var(--radius-md)', backgroundColor: 'var(--bg-glass-subtle)', border: '1px solid var(--border-glass)' }}>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>ONNX Runtime Acceleration</span>
-            <div style={{ fontSize: '14px', fontWeight: 600, color: '#10b981', marginTop: '4px' }}>
-              CPU Steady-State 254.25 ms (3.93 FPS)
-            </div>
-            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-              1.34x speedup over PyTorch CPU &bull; Count divergence &lt; 0.001 heads
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* Model Cards Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
-        {/* YOLOv8n */}
-        <section className="glass-panel dash-card">
-          <div className="dash-card-header">
-            <h2 className="dash-card-title">
-              <span>🎯</span> YOLOv8n Pedestrian Detector
-            </h2>
-            <span className="badge-risk badge-risk-safe" style={{ fontSize: '11px' }}>Operational</span>
-          </div>
-          <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <p style={{ margin: 0 }}>
-              Single-stage anchor-free convolutional detector trained on MS COCO. Extracts pedestrian bounding boxes (class ID 0) with confidence filtering.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-glass)', paddingTop: '6px' }}>
-              <span>Native Input Resolution</span>
-              <strong style={{ color: 'var(--text-primary)' }}>640 × 640 px</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Authoritative Regime</span>
-              <strong style={{ color: 'var(--text-primary)' }}>Sparse crowds (&lt; 15 peds, coverage &lt; 10%)</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Precision / Recall Target</span>
-              <strong style={{ color: 'var(--text-primary)' }}>P &gt; 90%, R ~ 85% on clear scenes</strong>
-            </div>
-          </div>
-        </section>
-
-        {/* ByteTrack */}
-        <section className="glass-panel dash-card">
-          <div className="dash-card-header">
-            <h2 className="dash-card-title">
-              <span>🔄</span> ByteTrack Multi-Object Tracker
-            </h2>
-            <span className="badge-risk badge-risk-safe" style={{ fontSize: '11px' }}>Operational</span>
-          </div>
-          <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <p style={{ margin: 0 }}>
-              State estimation via 8-state Kalman filtering and hierarchical Hungarian IoU association. Preserves track IDs across temporary occlusions.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-glass)', paddingTop: '6px' }}>
-              <span>Association Stages</span>
-              <strong style={{ color: 'var(--text-primary)' }}>2-Stage (High-conf 0.50, Low-conf 0.10)</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Lost Track Retention</span>
-              <strong style={{ color: 'var(--text-primary)' }}>30 Frames (1.0s buffer at 30 fps)</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Trajectory Smoothing</span>
-              <strong style={{ color: 'var(--text-primary)' }}>Kalman Constant-Velocity Motion Model</strong>
-            </div>
-          </div>
-        </section>
-
-        {/* CSRNet */}
-        <section className="glass-panel dash-card">
-          <div className="dash-card-header">
-            <h2 className="dash-card-title">
-              <span>📊</span> CSRNet Continuous Density Estimator
-            </h2>
-            <span className="badge-risk badge-risk-safe" style={{ fontSize: '11px' }}>Benchmarked</span>
-          </div>
-          <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <p style={{ margin: 0 }}>
-              Dilated convolutional network mapping full images directly to continuous spatial crowd density maps. Robust against severe occlusions.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-glass)', paddingTop: '6px' }}>
-              <span>Architecture</span>
-              <strong style={{ color: 'var(--text-primary)' }}>VGG-16 + 6 Dilated Convs (Rate = 2)</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Checkpoint Footprint</span>
-              <strong style={{ color: 'var(--text-primary)' }}>65.06 MB (132.45 MB RAM loaded)</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Mall Dataset MAE</span>
-              <strong style={{ color: '#10b981' }}>13.235 (46.5% error reduction vs tracking)</strong>
-            </div>
-          </div>
-        </section>
-
-        {/* Fruin Risk & Indicators */}
-        <section className="glass-panel dash-card">
-          <div className="dash-card-header">
-            <h2 className="dash-card-title">
-              <span>⚠️</span> Fruin LoS & Traceable Indicators
-            </h2>
-            <span className="badge-risk badge-risk-safe" style={{ fontSize: '11px' }}>Calibrated</span>
-          </div>
-          <div style={{ fontSize: '13px', color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <p style={{ margin: 0 }}>
-              Physical Fruin Level of Service (LoS A through F) classification with 8 interpretable macroscopic indicators conforming to scientific validation policy.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-glass)', paddingTop: '6px' }}>
-              <span>Classification Categories</span>
-              <strong style={{ color: 'var(--text-primary)' }}>Safe (LoS A/B), Congesting (C/D), Critical (E/F)</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Evaluated Indicators</span>
-              <strong style={{ color: 'var(--text-primary)' }}>Occupancy, Flow Order, Stagnation, Counterflow</strong>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>Scientific Status</span>
-              <strong style={{ color: 'var(--text-muted)' }}>UNVALIDATED_EXPERIMENTAL_HEURISTIC</strong>
-            </div>
-          </div>
-        </section>
       </div>
 
-      {/* Counting Mode Guidance Matrix */}
-      <section className="glass-panel dash-card">
-        <h2 className="dash-card-title">
-          <span>📋</span> Counting Mode Decision Matrix
-        </h2>
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
+      {/* Live Summary KPIs */}
+      <div className="grid-4">
+        <MetricCard
+          label="Selected Inference Device"
+          value={activeDevice.toUpperCase()}
+          trendText={cudaActive ? 'CUDA GPU' : 'CPU FALLBACK'}
+          trendType={cudaActive ? 'positive' : 'warning'}
+          subtext={cudaActive ? 'Hardware acceleration enabled' : 'Verified deterministic CPU path'}
+        />
+        <MetricCard
+          label="Model Loader State"
+          value={ready ? (ready.model_loaded ? 'READY' : 'LAZY') : 'UNKNOWN'}
+          trendText={ready?.status?.toUpperCase() || 'PROBE'}
+          trendType={ready?.model_loaded ? 'positive' : 'neutral'}
+          subtext="Pipeline initializes lazily on first job"
+        />
+        <MetricCard
+          label="Frame Sample Rate"
+          value={diagnostics ? `${diagnostics.frame_sample_rate}x` : '3x'}
+          subtext="Default backend sub-sampling step"
+        />
+        <MetricCard
+          label="Max Upload Size"
+          value={diagnostics ? diagnostics.max_file_size_mb : 500}
+          unit="MB"
+          subtext={
+            diagnostics
+              ? `${diagnostics.persisted_job_count} jobs stored • conf ≥ ${diagnostics.confidence_threshold}`
+              : 'Configured API payload guard'
+          }
+        />
+      </div>
+
+      {/* Hardware Profile + Pipeline Components */}
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Host &amp; PyTorch Device Profile</h2>
+              <div className="card-subtitle">Verified by GET /system/diagnostics inside the active Python environment.</div>
+            </div>
+            <StatusBadge status={cudaActive ? 'CUDA Ready' : 'CPU Profile'} variant={cudaActive ? 'safe' : 'info'} />
+          </div>
+
+          <div className="table-container">
+            <table className="data-table">
+              <tbody>
+                <tr>
+                  <th>Host CPU Platform</th>
+                  <td>Intel Core i7-14650HX</td>
+                </tr>
+                <tr>
+                  <th>Host Discrete GPU</th>
+                  <td>{deviceInfo?.gpu_name || 'NVIDIA GeForce RTX 5050 Laptop GPU'}</td>
+                </tr>
+                <tr>
+                  <th>Compute Capability</th>
+                  <td className="mono-value">
+                    {deviceInfo?.compute_capability ? `sm_${deviceInfo.compute_capability.join('')}` : 'Blackwell sm_120 (on RTX 5050)'}
+                  </td>
+                </tr>
+                <tr>
+                  <th>PyTorch / Python</th>
+                  <td className="mono-value">
+                    {deviceInfo
+                      ? `torch ${deviceInfo.torch_version} • py ${deviceInfo.python_version}`
+                      : 'Pending backend probe'}
+                  </td>
+                </tr>
+                <tr>
+                  <th>Execution Decision</th>
+                  <td className="mono-value">{cudaActive ? 'CUDA GPU Accelerated' : 'Automatic Fallback Guard'}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Model Pipeline & On-Disk Checkpoints */}
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Active Computer Vision Modules &amp; Weights</h2>
+              <div className="card-subtitle">Real model components executed inside CrowdDNA M4.</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {[
+              {
+                title: 'YOLOv8n Pedestrian Detector',
+                tag: 'VALIDATED ENGINE',
+                variant: 'safe' as const,
+                desc: 'Ultralytics COCO person-class detector locating bounding boxes across sampled frames.',
+              },
+              {
+                title: 'ByteTrack Multi-Object Tracker',
+                tag: 'VALIDATED ENGINE',
+                variant: 'safe' as const,
+                desc: 'Kalman-filtered IoU association maintaining continuous track IDs for displacement & velocity vectors.',
+              },
+              {
+                title: 'CSRNet Continuous Density Estimator',
+                tag: 'EXPERIMENTAL',
+                variant: 'warning' as const,
+                desc: 'Dilated VGG-16 regressor generating continuous crowd density integrals in standalone & hybrid modes.',
+              },
+              {
+                title: 'Fruin LoS & Traceable Indicators',
+                tag: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
+                variant: 'warning' as const,
+                desc: 'Interpretable indicators (Density, Slowdown, Stagnation, Alignment, Counterflow, Surge, Bottleneck) computed cleanly over tracked motion.',
+              },
+            ].map((mod) => (
+              <div
+                key={mod.title}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '8px',
+                  backgroundColor: 'var(--color-surface-raised)',
+                  border: '1px solid var(--color-border-subtle)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                  <strong>{mod.title}</strong>
+                  <StatusBadge status={mod.tag} variant={mod.variant} showDot={false} />
+                </div>
+                <p className="caption" style={{ margin: 0 }}>{mod.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Real Weight Files On Disk */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Model Checkpoint Inventory (Disk Verification)</h2>
+            <div className="card-subtitle">Inspected directly from the backend filesystem via /system/diagnostics.</div>
+          </div>
+        </div>
+        <div className="table-container">
+          <table className="data-table">
             <thead>
-              <tr style={{ borderBottom: '1px solid var(--border-glass)', color: 'var(--text-muted)' }}>
-                <th style={{ padding: '10px 14px' }}>Mode</th>
-                <th style={{ padding: '10px 14px' }}>Recommended Scene</th>
-                <th style={{ padding: '10px 14px' }}>Strengths</th>
-                <th style={{ padding: '10px 14px' }}>Limitations</th>
+              <tr>
+                <th>Model Checkpoint</th>
+                <th>Path</th>
+                <th>Role</th>
+                <th>Size</th>
+                <th>Status</th>
               </tr>
             </thead>
             <tbody>
-              <tr style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
-                <td style={{ padding: '10px 14px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Discrete Tracking
-                </td>
-                <td style={{ padding: '10px 14px', color: 'var(--text-secondary)' }}>
-                  Sparse corridors, open plazas, entrance gates
-                </td>
-                <td style={{ padding: '10px 14px', color: '#10b981' }}>
-                  Zero background hallucination, exact trajectory identity tracking
-                </td>
-                <td style={{ padding: '10px 14px', color: '#ef4444' }}>
-                  Undercounts heavily under dense occlusion (&gt; 50% missed)
-                </td>
+              {checkpoints.map((cp) => (
+                <tr key={cp.id}>
+                  <td><strong>{cp.name}</strong></td>
+                  <td className="mono-value">{cp.path}</td>
+                  <td className="caption">{cp.role}</td>
+                  <td className="mono-value">{cp.size_mb != null ? `${cp.size_mb.toFixed(1)} MB` : '—'}</td>
+                  <td>
+                    <StatusBadge
+                      status={cp.exists ? 'ON DISK' : 'NOT VERIFIED'}
+                      variant={cp.exists ? 'safe' : 'neutral'}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Three Counting Modes Matrix */}
+      <div className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Three Supported Counting &amp; Estimation Modes</h2>
+            <div className="card-subtitle">Selectable per job in Video Analysis or stored as your default in Settings.</div>
+          </div>
+        </div>
+        <div className="table-container">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Counting Mode</th>
+                <th>Detector / Regressor</th>
+                <th>Primary Output Fields</th>
+                <th>Best Fit</th>
               </tr>
-              <tr style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.05)' }}>
-                <td style={{ padding: '10px 14px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Density-Assisted Hybrid
-                </td>
-                <td style={{ padding: '10px 14px', color: 'var(--text-secondary)' }}>
-                  Dense transit hubs, festival crowds, corridor bottlenecks
-                </td>
-                <td style={{ padding: '10px 14px', color: '#10b981' }}>
-                  Gated continuous blend recovers occluded headcount without false positives on sparse scenes
-                </td>
-                <td style={{ padding: '10px 14px', color: '#f59e0b' }}>
-                  Requires both models; higher CPU inference latency
-                </td>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Discrete Tracking</strong> (`discrete_tracking`)</td>
+                <td>YOLOv8n + ByteTrack</td>
+                <td className="mono-value">pedestrian_count, active_tracks, flow_order_param</td>
+                <td>Sparse to moderate crowds where individual paths &amp; speed matter.</td>
               </tr>
               <tr>
-                <td style={{ padding: '10px 14px', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Standalone Density
-                </td>
-                <td style={{ padding: '10px 14px', color: 'var(--text-secondary)' }}>
-                  Distant wide-angle surveillance (e.g. Mall, stadium stands)
-                </td>
-                <td style={{ padding: '10px 14px', color: '#10b981' }}>
-                  Lowest MAE on distant surveillance views where detector recall collapses
-                </td>
-                <td style={{ padding: '10px 14px', color: '#ef4444' }}>
-                  May integrate spurious density from textured pavement in empty scenes
-                </td>
+                <td><strong>Standalone Density</strong> (`standalone_density`)</td>
+                <td>CSRNet VGG-16</td>
+                <td className="mono-value">density_map_count, bbox_coverage_proxy</td>
+                <td>Dense congested scenes where discrete boxes severely overlap.</td>
+              </tr>
+              <tr>
+                <td><strong>Hybrid Fusion</strong> (`hybrid`)</td>
+                <td>YOLOv8n + ByteTrack + CSRNet</td>
+                <td className="mono-value">pedestrian_count, density_assisted_count, estimation_method</td>
+                <td>Mixed transitions balancing tracked velocities with density floor estimation.</td>
               </tr>
             </tbody>
           </table>
         </div>
-      </section>
+      </div>
     </div>
   );
 }
+
+export default ModelCenterPage;

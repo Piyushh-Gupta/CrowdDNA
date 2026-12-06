@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import type { TimelineEntryDTO } from '../../../api/types';
+import { loadPreferences } from '../../../stores/preferencesStore';
 
 interface VideoPlayerWithCanvasProps {
   videoUrl: string;
@@ -21,10 +22,14 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentFrame, setCurrentFrame] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
-  const [showOverlays, setShowOverlays] = useState<boolean>(true);
+  const [showOverlays, setShowOverlays] = useState<boolean>(() => loadPreferences().showOverlayHud);
   const [videoError, setVideoError] = useState<boolean>(false);
 
-  // Helper to map video playback time to timeline sample index
+  // Reset error flag if videoUrl changes
+  useEffect(() => {
+    setVideoError(false);
+  }, [videoUrl]);
+
   const computeTimelineIndex = useCallback(
     (currentTime: number, vidDuration: number): number => {
       if (timeline.length <= 1 || vidDuration <= 0) return 0;
@@ -34,94 +39,99 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
     [timeline.length]
   );
 
-  // Helper to map timeline sample index to video playback time
   const computeTargetTime = useCallback(
     (idx: number, vidDuration: number): number => {
-      if (timeline.length <= 1 || vidDuration <= 0) return idx / fps;
+      if (timeline.length <= 1 || vidDuration <= 0) return idx / (fps > 0 ? fps : 30);
       return (idx / Math.max(1, timeline.length - 1)) * vidDuration;
     },
     [timeline.length, fps]
   );
 
-  // Sync external activeFrameIndex if changed from scrub bar or timeline click
   useEffect(() => {
     if (activeFrameIndex !== undefined && activeFrameIndex !== currentFrame && videoRef.current) {
       const vidDuration = videoRef.current.duration || duration;
       const targetTime = computeTargetTime(activeFrameIndex, vidDuration);
-      if (Math.abs(videoRef.current.currentTime - targetTime) > 0.05) {
-        videoRef.current.currentTime = targetTime;
+      if (Number.isFinite(targetTime) && Math.abs(videoRef.current.currentTime - targetTime) > 0.05) {
+        try {
+          videoRef.current.currentTime = targetTime;
+        } catch {
+          // Ignore seek errors before metadata loads
+        }
         setCurrentFrame(activeFrameIndex);
       }
     }
   }, [activeFrameIndex, computeTargetTime, currentFrame, duration]);
 
-  // Draw HUD overlay on canvas
   const drawOverlay = useCallback(
     (frameIdx: number) => {
       const canvas = canvasRef.current;
       const video = videoRef.current;
-      if (!canvas || !video || !showOverlays) return;
-
+      if (!canvas || !video) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Match canvas dimensions to video rendered size
       canvas.width = video.videoWidth || 640;
       canvas.height = video.videoHeight || 480;
-
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+      if (!showOverlays) return;
       const entry = timeline[frameIdx];
       if (!entry) return;
 
-      // Draw Top HUD Banner
-      ctx.fillStyle = 'rgba(10, 13, 20, 0.75)';
-      ctx.fillRect(12, 12, 340, 68);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+      // Top-left compact telemetry HUD banner
+      ctx.fillStyle = 'rgba(11, 15, 25, 0.84)';
+      ctx.fillRect(12, 12, 300, 64);
+      ctx.strokeStyle = 'rgba(254, 174, 15, 0.5)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(12, 12, 340, 68);
+      ctx.strokeRect(12, 12, 300, 64);
 
-      // Frame & Timestamp Info
+      const safeFps = fps > 0 ? fps : 30;
+      const actualFrameNum = entry.frame_index ?? frameIdx;
+      const timeSec = (actualFrameNum / safeFps).toFixed(2);
+
       ctx.fillStyle = '#9ca3af';
-      ctx.font = '11px ui-monospace, monospace';
-      const timeSec = (frameIdx / fps).toFixed(2);
-      ctx.fillText(`FRAME #${frameIdx}  |  T: ${timeSec}s`, 22, 28);
+      ctx.font = '11px "Space Mono", monospace';
+      ctx.fillText(`SAMPLED FRAME #${actualFrameNum} | T: ${timeSec}s`, 22, 28);
 
-      // Pedestrian Count Display
-      const pedCount = entry.pedestrian_count ?? entry.active_tracks ?? 0;
+      const pedCount =
+        entry.density_assisted_count ??
+        entry.pedestrian_count ??
+        entry.active_tracks ??
+        0;
       ctx.fillStyle = '#f3f4f6';
-      ctx.font = 'bold 15px system-ui, sans-serif';
-      ctx.fillText(`Count: ${pedCount} pedestrians`, 22, 48);
+      ctx.font = 'bold 14px "Space Grotesk", sans-serif';
+      ctx.fillText(`COUNT: ${pedCount} (${entry.estimation_method || 'DISCRETE_TRACK'})`, 22, 47);
 
-      // Risk Label & Confidence Badge
       const risk = entry.predictions?.[0];
-      const riskLabel = risk?.label || 'Safe';
-      const riskConf = risk?.confidence ? Math.round(risk.confidence * 100) : 90;
-
-      let badgeColor = '#10b981'; // Safe
-      if (riskLabel === 'Congesting') badgeColor = '#f59e0b';
-      if (riskLabel === 'Critical') badgeColor = '#ef4444';
+      const riskLabel = risk?.label || entry.status || 'AVAILABLE';
+      let badgeColor = '#10b981';
+      if (riskLabel.toLowerCase().includes('congest')) badgeColor = '#feae0f';
+      if (riskLabel.toLowerCase().includes('critical')) badgeColor = '#ef4444';
+      if (riskLabel === 'INSUFFICIENT_DATA' || riskLabel === 'UNAVAILABLE') badgeColor = '#9ca3af';
 
       ctx.fillStyle = badgeColor;
-      ctx.fillRect(22, 56, 10, 10);
-      ctx.fillStyle = badgeColor;
-      ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.fillText(`${riskLabel.toUpperCase()} (${riskConf}%)`, 38, 65);
+      ctx.fillRect(22, 56, 8, 8);
+      ctx.font = 'bold 11px "Space Mono", monospace';
+      ctx.fillText(riskLabel.toUpperCase(), 36, 64);
 
-      // Continuous Density Pill if available
+      // Top-right CSRNet density pill only when genuine CSRNet map count exists
       if (entry.density_map_count !== undefined && entry.density_map_count !== null) {
-        ctx.fillStyle = 'rgba(168, 85, 247, 0.2)';
-        ctx.fillRect(canvas.width - 200, 12, 188, 32);
-        ctx.strokeStyle = 'rgba(168, 85, 247, 0.5)';
-        ctx.strokeRect(canvas.width - 200, 12, 188, 32);
+        ctx.fillStyle = 'rgba(11, 15, 25, 0.86)';
+        ctx.fillRect(canvas.width - 210, 12, 198, 30);
+        ctx.strokeStyle = '#feae0f';
+        ctx.strokeRect(canvas.width - 210, 12, 198, 30);
 
-        ctx.fillStyle = '#c084fc';
-        ctx.font = 'bold 11px system-ui, sans-serif';
-        ctx.fillText(`CSRNet Density: ${entry.density_map_count.toFixed(1)} heads`, canvas.width - 190, 32);
+        ctx.fillStyle = '#feae0f';
+        ctx.font = 'bold 11px "Space Mono", monospace';
+        ctx.fillText(`CSRNET: ${entry.density_map_count.toFixed(1)} HEADS`, canvas.width - 198, 31);
       }
     },
     [timeline, fps, showOverlays]
   );
+
+  useEffect(() => {
+    drawOverlay(currentFrame);
+  }, [currentFrame, showOverlays, drawOverlay]);
 
   const handleTimeUpdate = () => {
     if (!videoRef.current) return;
@@ -139,14 +149,14 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
   const handleLoadedMetadata = () => {
     if (videoRef.current) {
       setDuration(videoRef.current.duration);
-      drawOverlay(0);
+      drawOverlay(currentFrame);
     }
   };
 
   const togglePlay = () => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
-      videoRef.current.play();
+      videoRef.current.play().catch(() => {});
       setIsPlaying(true);
     } else {
       videoRef.current.pause();
@@ -170,41 +180,70 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
   const maxFrames = Math.max(0, timeline.length - 1);
 
   return (
-    <div className="glass-panel" style={{ padding: 'var(--space-4)', borderRadius: 'var(--radius-lg)' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-        <h3 style={{ margin: 0, fontSize: '15px', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span>🎬</span> Video Playback with Synchronized Canvas HUD
+    <div className="card" style={{ padding: '16px' }}>
+      {/* Dedicated Non-Overlapping Control Header */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px',
+          marginBottom: '12px',
+        }}
+      >
+        <h3 className="card-title" style={{ margin: 0 }}>
+          Annotated Video Playback &amp; Synchronized Telemetry HUD
         </h3>
-        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '11px',
+            color: 'var(--color-text-secondary)',
+            cursor: 'pointer',
+          }}
+        >
           <input
             type="checkbox"
             checked={showOverlays}
             onChange={(e) => {
               setShowOverlays(e.target.checked);
-              if (e.target.checked) drawOverlay(currentFrame);
-              else {
-                const ctx = canvasRef.current?.getContext('2d');
-                ctx?.clearRect(0, 0, canvasRef.current?.width || 0, canvasRef.current?.height || 0);
-              }
             }}
           />
-          Show Analytics HUD
+          SHOW HUD OVERLAY
         </label>
       </div>
 
-      <div style={{ position: 'relative', width: '100%', borderRadius: 'var(--radius-md)', overflow: 'hidden', backgroundColor: '#0a0d14' }}>
+      <div
+        style={{
+          position: 'relative',
+          width: '100%',
+          overflow: 'hidden',
+          backgroundColor: 'var(--color-viewport-bg)',
+          border: '1px solid var(--color-viewport-border)',
+        }}
+      >
         <video
           ref={videoRef}
           src={videoUrl}
           data-testid="output-video-player"
           playsInline
+          muted
           preload="auto"
           onTimeUpdate={handleTimeUpdate}
           onLoadedMetadata={handleLoadedMetadata}
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onError={() => setVideoError(true)}
-          style={{ width: '100%', display: videoError ? 'none' : 'block', maxHeight: '460px', objectFit: 'contain' }}
+          style={{
+            width: '100%',
+            display: videoError ? 'none' : 'block',
+            maxHeight: '460px',
+            objectFit: 'contain',
+          }}
         />
         <canvas
           ref={canvasRef}
@@ -220,25 +259,26 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
         />
 
         {videoError && (
-          <div style={{ padding: 'var(--space-6)', textAlign: 'center', color: 'var(--text-secondary)' }}>
-            ⚠️ Annotated video preview is currently unavailable or still encoding.
+          <div style={{ padding: '32px', textAlign: 'center', color: 'var(--color-viewport-muted)', fontFamily: 'var(--font-mono)', fontSize: '12px' }}>
+            Annotated MP4 stream could not be loaded for this job. Verify backend job storage or run a new analysis.
           </div>
         )}
       </div>
 
-      {/* Scrub & Playback Controls */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '12px' }}>
+      {/* Playback & Frame Scrubber Bar */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px', marginTop: '12px' }}>
         <button
           type="button"
           onClick={togglePlay}
-          className="glass-button"
-          style={{ padding: '6px 14px', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}
+          className="btn btn-primary btn-sm"
+          disabled={videoError}
         >
           {isPlaying ? '⏸ Pause' : '▶ Play'}
         </button>
 
-        <span style={{ fontSize: '12px', fontFamily: 'var(--mono)', color: 'var(--text-secondary)', minWidth: '85px' }}>
-          {(videoRef.current ? videoRef.current.currentTime : computeTargetTime(currentFrame, duration)).toFixed(2)}s / {duration.toFixed(2)}s
+        <span style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', minWidth: '100px' }}>
+          {(videoRef.current ? videoRef.current.currentTime : computeTargetTime(currentFrame, duration)).toFixed(2)}s /{' '}
+          {duration.toFixed(2)}s
         </span>
 
         <input
@@ -247,12 +287,12 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
           max={maxFrames}
           value={currentFrame}
           onChange={handleSeek}
-          style={{ flex: 1, cursor: 'pointer', accentColor: 'var(--accent)' }}
-          aria-label="Video Frame Scrubber"
+          style={{ flex: 1, minWidth: '140px', cursor: 'pointer', accentColor: 'var(--color-primary)' }}
+          aria-label="Frame scrubber"
         />
 
-        <span style={{ fontSize: '12px', fontFamily: 'var(--mono)', color: 'var(--text-muted)' }}>
-          Frame {timeline[currentFrame]?.frame_index ?? currentFrame} ({currentFrame + 1}/{timeline.length || 1})
+        <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)' }}>
+          SAMPLE {timeline.length > 0 ? currentFrame + 1 : 0} / {timeline.length}
         </span>
       </div>
     </div>

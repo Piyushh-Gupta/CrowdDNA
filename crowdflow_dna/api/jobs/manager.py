@@ -47,6 +47,8 @@ class JobRecord:
     job_id: str
     status: JobStatusEnum
     created_at: datetime
+    source_filename: Optional[str] = None
+    counting_mode: Optional[str] = None
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     error: Optional[str] = None
@@ -60,6 +62,8 @@ class JobRecord:
         return JobResponse(
             job_id=self.job_id,
             status=self.status,
+            source_filename=self.source_filename,
+            counting_mode=self.counting_mode,
             created_at=self.created_at,
             started_at=self.started_at,
             completed_at=self.completed_at,
@@ -141,6 +145,8 @@ class JobManager:
                         job_id=resp.job_id,
                         status=status,
                         created_at=resp.created_at,
+                        source_filename=resp.source_filename,
+                        counting_mode=resp.counting_mode,
                         started_at=resp.started_at,
                         completed_at=completed_at,
                         error=error,
@@ -212,6 +218,7 @@ class JobManager:
         counting_mode: str = "discrete_tracking",
         task_fn: Optional[Callable[..., Any]] = None,
         temp_files: Optional[List[Union[str, Path]]] = None,
+        source_filename: Optional[str] = None,
     ) -> JobResponse:
         """Create and enqueue a new inference job.
 
@@ -245,6 +252,8 @@ class JobManager:
                 job_id=job_id,
                 status=JobStatusEnum.QUEUED,
                 created_at=now,
+                source_filename=source_filename or video_path_obj.name,
+                counting_mode=counting_mode,
                 temp_files=tracked_files,
             )
             self._jobs[job_id] = record
