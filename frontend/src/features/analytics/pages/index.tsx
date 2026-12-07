@@ -78,6 +78,7 @@ export function AnalyticsPage() {
         hasDensityMap: false,
         methodCounts: {} as Record<string, number>,
         riskCounts: { Safe: 0, Congesting: 0, Critical: 0 } as Record<string, number>,
+        indicatorSummary: {} as Record<string, { valid: number; insufficient: number; alert: number }>,
       };
     }
 
@@ -92,8 +93,26 @@ export function AnalyticsPage() {
     let hasActiveTracks = false;
     const methodCounts: Record<string, number> = {};
     const riskCounts: Record<string, number> = { Safe: 0, Congesting: 0, Critical: 0 };
+    const indicatorSummary: Record<string, { valid: number; insufficient: number; alert: number }> = {};
 
     timeline.forEach((entry) => {
+      (entry.indicators || []).forEach((ind) => {
+        if (!indicatorSummary[ind.indicator_id]) {
+          indicatorSummary[ind.indicator_id] = { valid: 0, insufficient: 0, alert: 0 };
+        }
+        if (
+          ind.state === 'INSUFFICIENT_DATA' ||
+          ind.state === 'CALIBRATION_REQUIRED' ||
+          ind.state === 'UNAVAILABLE'
+        ) {
+          indicatorSummary[ind.indicator_id].insufficient += 1;
+        } else {
+          indicatorSummary[ind.indicator_id].valid += 1;
+          if (ind.state === 'ELEVATED' || ind.state === 'HIGH' || ind.state === 'CRITICAL') {
+            indicatorSummary[ind.indicator_id].alert += 1;
+          }
+        }
+      });
       const cnt = entry.density_assisted_count ?? entry.active_tracks ?? entry.pedestrian_count ?? 0;
       peakCount = Math.max(peakCount, cnt);
       sumCount += cnt;
@@ -142,6 +161,7 @@ export function AnalyticsPage() {
       hasActiveTracks,
       methodCounts,
       riskCounts,
+      indicatorSummary,
     };
   }, [timeline]);
 
@@ -417,6 +437,34 @@ export function AnalyticsPage() {
                       <strong>{count} frames</strong>
                     </div>
                   ))}
+                </div>
+
+                <div>
+                  <div className="caption" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                    INDICATOR OBSERVATION COVERAGE &amp; ABSTENTIONS
+                  </div>
+                  {Object.keys(summaryStats.indicatorSummary || {}).length === 0 ? (
+                    <div className="caption">No per-indicator records in this historical run.</div>
+                  ) : (
+                    Object.entries(summaryStats.indicatorSummary).map(([iid, st]) => (
+                      <div
+                        key={iid}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '4px 0',
+                          borderBottom: '1px solid var(--color-border-subtle)',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <span className="mono-value">{iid}</span>
+                        <span className="mono-value">
+                          {st.valid} valid ({st.alert} alert) • {st.insufficient} INSUFFICIENT_DATA
+                        </span>
+                      </div>
+                    ))
+                  )}
                 </div>
 
                 <div>

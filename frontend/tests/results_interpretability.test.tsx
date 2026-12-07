@@ -109,7 +109,7 @@ describe('Results Experience & Scientific Interpretability', () => {
     expect(drawer).toHaveTextContent(/2\. OBSERVED EVIDENCE IN THIS ANALYSIS/i);
     expect(drawer).toHaveTextContent(/persistence_frames is 0 because the indicator is currently in NORMAL/i);
     expect(drawer).toHaveTextContent(/3\. CALCULATION & METHODOLOGY/i);
-    expect(drawer).toHaveTextContent(/bbox_coverage_proxy = min\(1\.0/i);
+    expect(drawer).toHaveTextContent(/bbox_union_coverage_proxy = area\(union_i/i);
     expect(drawer).toHaveTextContent(/5\. LIMITATIONS, ASSUMPTIONS & CONFIDENCE PROVENANCE/i);
     expect(drawer).toHaveTextContent(/6\. Traceable Technical Details/i);
   });

@@ -23,6 +23,53 @@ class IndicatorState(str, Enum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
+class EvidenceLevel(str, Enum):
+    """Graduated scientific validation levels (never equates math checks with real safety)."""
+
+    UNVALIDATED_EXPERIMENTAL_HEURISTIC = "UNVALIDATED_EXPERIMENTAL_HEURISTIC"
+    IMPLEMENTATION_VERIFIED = "IMPLEMENTATION_VERIFIED"
+    CONTROLLED_SCENARIO_VERIFIED = "CONTROLLED_SCENARIO_VERIFIED"
+    REFERENCE_MEASUREMENT_EVALUATED = "REFERENCE_MEASUREMENT_EVALUATED"
+    REAL_WORLD_BEHAVIOUR_EVALUATED = "REAL_WORLD_BEHAVIOUR_EVALUATED"
+
+
+@dataclass(frozen=True)
+class ScientificValidationRecord:
+    """Structured per-indicator scientific validation and uncertainty provenance."""
+
+    indicator_id: str
+    evidence_level: EvidenceLevel
+    achieved_dimensions: List[str]
+    formula_version: str
+    threshold_version: str
+    dataset_coverage: List[str]
+    evaluation_methodology: str
+    sample_size: Dict[str, Any]
+    reported_metrics: Dict[str, Any]
+    known_failure_conditions: List[str]
+    calibration_requirements: str
+    human_validation_status: str = "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS"
+    last_evaluation_provenance: str = "Unbenchmarked default"
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize record into JSON-safe dictionary."""
+        return {
+            "indicator_id": self.indicator_id,
+            "evidence_level": self.evidence_level.value,
+            "achieved_dimensions": list(self.achieved_dimensions),
+            "formula_version": self.formula_version,
+            "threshold_version": self.threshold_version,
+            "dataset_coverage": list(self.dataset_coverage),
+            "evaluation_methodology": self.evaluation_methodology,
+            "sample_size": dict(self.sample_size),
+            "reported_metrics": dict(self.reported_metrics),
+            "known_failure_conditions": list(self.known_failure_conditions),
+            "calibration_requirements": self.calibration_requirements,
+            "human_validation_status": self.human_validation_status,
+            "last_evaluation_provenance": self.last_evaluation_provenance,
+        }
+
+
 @dataclass
 class IndicatorThresholds:
     """Configurable thresholds with hysteresis support."""

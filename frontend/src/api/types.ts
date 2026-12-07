@@ -70,6 +70,14 @@ export interface IndicatorDTO {
   confidence_semantics?: string | null;
   validation_status?: string | null;
   evidence: Record<string, unknown>;
+  metadata?: {
+    formula_version?: string;
+    threshold_version?: string;
+    evidence_level?: string;
+    achieved_dimensions?: string[];
+    human_validation_status?: string;
+    [key: string]: unknown;
+  };
 }
 
 export interface RegionMeasurementDTO {
@@ -78,6 +86,7 @@ export interface RegionMeasurementDTO {
   pedestrian_count: number;
   occupancy_ratio: number;
   bbox_coverage_proxy: number;
+  bbox_union_coverage_proxy?: number | null;
   stagnant_ratio: number;
   counterflow_ratio: number;
   flow_order_param: number;
@@ -244,6 +253,41 @@ export interface SystemDiagnosticsResponse {
   detector_model?: string | null;
   detector_imgsz?: number | null;
   tracker_type?: string | null;
+}
+
+export interface IndicatorValidationRecordDTO {
+  indicator_id: string;
+  evidence_level: string;
+  achieved_dimensions: string[];
+  formula_version: string;
+  threshold_version: string;
+  dataset_coverage: string[];
+  evaluation_methodology: string;
+  sample_size: Record<string, number>;
+  reported_metrics: Record<string, unknown>;
+  known_failure_conditions?: string[];
+  calibration_requirements?: string;
+  human_validation_status: string;
+  last_evaluation_provenance: string;
+}
+
+export interface SystemValidationResponse {
+  manifest_available: boolean;
+  schema_version: string;
+  reproducibility?: Record<string, unknown>;
+  human_behavioural_validation_gate?: {
+    status: string;
+    distinct_raters?: string[];
+    annotated_intervals?: number;
+    weighted_kappa_quadratic?: number | null;
+    krippendorff_alpha_ordinal?: number | null;
+  };
+  controlled_heldout_metrics?: Record<string, Record<string, unknown>>;
+  controlled_heldout_selected?: Record<string, Record<string, unknown>>;
+  trajectory_reference_summary?: Record<string, Record<string, unknown>>;
+  perception_perturbation_summary?: Array<Record<string, unknown>>;
+  spatial_calibration_pets2009?: Record<string, unknown>;
+  indicator_validation_records: Record<string, IndicatorValidationRecordDTO>;
 }
 
 export interface ErrorDetail {

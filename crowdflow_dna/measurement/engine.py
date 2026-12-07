@@ -42,6 +42,7 @@ class MeasurementEngine:
         calibration_provenance: Optional[str] = None,
         calibration_validator: Optional[Any] = None,
         window_duration_s: float = 3.0,
+        velocity_ema_tau_s: float = 0.25,
     ) -> None:
         """Initializes the unified measurement engine.
 
@@ -63,7 +64,7 @@ class MeasurementEngine:
 
         # Subsystems
         self.counter = PedestrianCounter(fps=self.fps)
-        self.region_manager = RegionManager(regions=regions)
+        self.region_manager = RegionManager(regions=regions, velocity_ema_tau_s=velocity_ema_tau_s)
         self.density_estimator = DensityEstimator(
             image_width=self.image_width,
             image_height=self.image_height,

@@ -54,6 +54,8 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
   const activeTracks = activeFrameEntry.active_tracks ?? null;
   const uniqueIds = activeFrameEntry.unique_identities ?? null;
   const coverageProxy = activeFrameEntry.bbox_coverage_proxy ?? null;
+  const unionCoverageProxy = activeFrameEntry.region_measurements?.[0]?.bbox_union_coverage_proxy ?? null;
+  const displayCoverageProxy = unionCoverageProxy ?? coverageProxy;
   const flowOrder = activeFrameEntry.flow_order_param ?? null;
   const stagnantRatio = activeFrameEntry.stagnant_ratio ?? null;
   const counterflowRatio = activeFrameEntry.counterflow_ratio ?? null;
@@ -258,14 +260,18 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
               <div>
-                <div className="caption">BBox Coverage</div>
+                <div className="caption">{unionCoverageProxy !== null ? 'BBox Union Coverage' : 'BBox Coverage'}</div>
                 <div
                   data-testid="telemetry-coverage-proxy"
                   style={{ fontSize: '22px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--color-ink)' }}
                 >
-                  {coverageProxy !== null ? `${(coverageProxy * 100).toFixed(1)}%` : '—'}
+                  {displayCoverageProxy !== null ? `${(displayCoverageProxy * 100).toFixed(1)}%` : '—'}
                 </div>
-                <div className="caption" style={{ fontSize: '11px' }}>Not ped/m²</div>
+                <div className="caption" style={{ fontSize: '11px' }}>
+                  {unionCoverageProxy !== null && coverageProxy !== null
+                    ? `Sum ${(coverageProxy * 100).toFixed(1)}% (not silhouette or ped/m²)`
+                    : 'Not silhouette or ped/m²'}
+                </div>
               </div>
 
               <div>
@@ -454,6 +460,9 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
                             {`Value: ${typeof ind.value === 'number' ? ind.value.toFixed(2) : ind.value} ${ind.unit}`}
                           </span>
                           <span>• {profile.epistemicTier}</span>
+                          <span className="mono-value" title="Graduated M6 validation evidence tier">
+                            • {profile.evidenceLevel}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -550,8 +559,11 @@ export const CrowdIntelligenceCard: React.FC<CrowdIntelligenceCardProps> = ({
                           <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.5, color: 'var(--color-text-secondary)' }}>
                             {profile.interpretation}
                           </p>
+                          <p style={{ margin: '6px 0 0', fontSize: '12px', lineHeight: 1.45, color: 'var(--color-ink)' }}>
+                            <strong>What Cannot Be Concluded:</strong> {profile.whatCannotBeConcluded}
+                          </p>
                           <div className="caption" style={{ marginTop: '8px', fontStyle: 'italic' }}>
-                            Basis: {profile.referenceBasis}
+                            Basis: {profile.referenceBasis} • Formula {profile.formulaVersion} • Thresholds {profile.thresholdVersion}
                           </div>
                         </div>
                       </div>

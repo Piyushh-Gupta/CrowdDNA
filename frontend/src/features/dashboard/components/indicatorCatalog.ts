@@ -10,6 +10,10 @@ export interface StructuredEvidenceProfile {
   category: IndicatorCategory;
   epistemicTier: string;
   validationStatus: string;
+  evidenceLevel: string;
+  formulaVersion: string;
+  thresholdVersion: string;
+  whatCannotBeConcluded: string;
   plainSummary: string;
   plainExplanation: string;
   observedEvidence: string;
@@ -24,11 +28,15 @@ export interface StructuredEvidenceProfile {
 
 interface CatalogStaticSpec {
   category: IndicatorCategory;
+  defaultFormulaVersion: string;
+  defaultThresholdVersion: string;
+  defaultEvidenceLevel: string;
   plainExplanation: string;
   formula: string;
   calculationMethodology: string;
   thresholdsSummary: string;
   interpretation: string;
+  whatCannotBeConcluded: string;
   limitations: string;
   referenceBasis: string;
   validationStatus: string;
@@ -38,168 +46,203 @@ interface CatalogStaticSpec {
 const CATALOG_SPECS: Record<string, CatalogStaticSpec> = {
   IND_OCCUPANCY: {
     category: 'Density & Spatial Coverage',
+    defaultFormulaVersion: 'm6.v2.union_bbox_coverage',
+    defaultThresholdVersion: 'm6.union.0.28_0.45_0.62',
+    defaultEvidenceLevel: 'REFERENCE_MEASUREMENT_EVALUATED',
     plainExplanation:
-      'Measures what fraction of the monitored region in the image is covered by detected pedestrian bounding boxes. It is a purely visual, 2D screen-space saturation measure rather than a physical headcount per square meter.',
-    formula: 'bbox_coverage_proxy = min(1.0, sum(bbox_area_i for ped_i in ROI) / region_pixel_area)',
+      'Measures the non-overlapping geometric union of detected pedestrian bounding boxes relative to monitored region pixel area (distinct from summed boxes, exact human silhouettes, and physical ped/m²).',
+    formula: 'bbox_union_coverage_proxy = area(union_i(bbox_i ∩ ROI)) / region_pixel_area (fallback: summed bbox area)',
     calculationMethodology:
-      'Sums the pixel area ((x2 - x1) * (y2 - y1)) of every tracked pedestrian bounding box whose ground-contact point falls inside the region polygon, divides by the total polygon pixel area, and clips to [0.0, 1.0]. Evaluated in crowdflow_dna/measurement/region.py and indicators/definitions.py.',
+      'Rasterizes bounding-box union inside the ROI polygon to eliminate overlap double-counting (audited alongside legacy summed bbox_coverage_proxy in crowdflow_dna/measurement/region.py).',
     thresholdsSummary:
-      'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= 0.35 (release 0.25), High >= 0.55 (release 0.45), Critical >= 0.75 (release 0.65); escalation requires 3 consecutive frames.',
+      'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC, m6.union): Elevated >= 0.28 (release 0.20), High >= 0.45 (release 0.35), Critical >= 0.62 (release 0.52); escalation requires 3 consecutive frames.',
     interpretation:
-      'Higher values indicate larger pixel footprint occupied by pedestrians in the camera frame. Sustained increases across consecutive frames can signal visual crowding inside the field of view.',
+      'Higher values indicate greater non-overlapping bounding-box pixel footprint in the camera view (distinct from human silhouette masks or floor density).',
+    whatCannotBeConcluded:
+      'Does NOT measure physical crowd density (ped/m²), human body silhouette occupancy, structural capacity, or crowd crush danger; fixed pixel coverage thresholds cannot transfer across camera angles.',
     limitations:
-      'This is strictly an uncalibrated image-space proxy, NOT physical crowd density (ped/m²). Perspective foreshortening at shallow camera angles (< 15 deg) inflates foreground boxes, overlapping pedestrians double-count pixel areas, and uncalibrated pixel ratios cannot enforce Fruin physical safety standards.',
+      'Rectangular bounding boxes include background pixels inside corners; perspective foreshortening inflates foreground boxes while summed boxes can exceed union by 1.2x–1.7x (MOT20-05: 99.4% sum vs 64.5% union).',
     referenceBasis:
-      'Conceptual inspiration: Fruin, J. J. (1971), Pedestrian Planning and Design — adapted here strictly to pixel-space occupancy ratios without metric calibration.',
+      'Conceptual inspiration: Fruin, J. J. (1971), Pedestrian Planning and Design — adapted strictly as an uncalibrated image-space proxy.',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     confidenceOrigin: (ind) =>
-      `Static deterministic score (${(ind.confidence * 100).toFixed(0)}%) assigned by HighOccupancyIndicator whenever region_measurement.status == VALID. It does not measure detector precision or calibration accuracy.`,
+      `Data-sufficiency score (${(ind.confidence * 100).toFixed(0)}%, semantics: ${ind.confidence_semantics || 'DATA_SUFFICIENCY_RATIO'}) derived from detection confidence & ROI availability — NOT a statistical accuracy probability.`,
   },
 
   IND_ACCUMULATION: {
     category: 'Pedestrian Activity & Accumulation',
+    defaultFormulaVersion: 'm6.v2.regional_ols_slope',
+    defaultThresholdVersion: 'm5.default.1.0_2.5_4.0',
+    defaultEvidenceLevel: 'REFERENCE_MEASUREMENT_EVALUATED',
     plainExplanation:
-      'Tracks whether the number of active tracked pedestrians in the scene is growing or shrinking over a sliding 3–5 second temporal window.',
-    formula: 'dN/dt = OLS linear regression slope (np.polyfit deg=1) of active_track_count over valid window frames',
+      'Tracks whether active tracked pedestrian count inside the region (or full scene) is increasing or decreasing over a 3.0s temporal sliding window.',
+    formula: 'dN/dt = OLS linear regression slope (np.polyfit deg=1) of regional/global active_track_count over valid timestamps (ped/s)',
     calculationMethodology:
-      'Collects valid frames across the sliding TemporalWindowAggregator buffer (window >= 50% complete) and fits a first-order ordinary least squares line to track count vs elapsed seconds (ped/s). Evaluated in crowdflow_dna/measurement/temporal.py and indicators/definitions.py.',
+      'Collects valid sampled frames across TemporalWindowAggregator and fits an ordinary least squares linear trend line for region_id (M6 v2 regional slope) vs elapsed source seconds.',
     thresholdsSummary:
       'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= +1.0 ped/s (release +0.5), High >= +2.5 ped/s (release +1.8), Critical >= +4.0 ped/s (release +3.0); escalation requires 2 consecutive frames.',
     interpretation:
-      'Positive values indicate net pedestrian influx over the rolling window; near-zero or negative values indicate steady occupancy or outflow.',
+      'Positive values indicate net pedestrian buildup in the ROI; near-zero or negative values indicate steady flow or egress.',
+    whatCannotBeConcluded:
+      'Does NOT prove crowd crush risk or distinguish sudden detector recovery (after transient occlusion) from genuine crowd arrival without optical inspection.',
     limitations:
-      'Depends heavily on consistent YOLO detection recall and ByteTrack continuity: sudden re-detection after occlusion creates artificial upward slopes, and a +2.0 ped/s rate has very different practical significance in a narrow corridor versus an open plaza.',
+      'Depends on tracker recall stability across window frames, and +2 ped/s carries different physical meaning in a narrow corridor vs a wide open plaza.',
     referenceBasis:
-      'Discrete adaptation of macroscopic count continuity (dN/dt = q_in - q_out; Helbing et al., Transportation Science 2005) with uncalibrated heuristic triggers.',
+      'Discrete count continuity (dN/dt = q_in - q_out; Helbing et al., Transportation Science 2005, DOI: 10.1287/trsc.1040.0108) with uncalibrated heuristic triggers.',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     confidenceOrigin: (ind) =>
-      `Static deterministic score (${(ind.confidence * 100).toFixed(0)}%) emitted when TemporalWindowAggregator reaches minimum window coverage (0% / INSUFFICIENT_DATA during initial warmup). Not a statistical confidence interval on slope.`,
+      `Data-sufficiency ratio (${(ind.confidence * 100).toFixed(0)}%, observed/expected window frames; emits 0% INSUFFICIENT_DATA during warmup). Not a confidence interval on regression slope.`,
   },
 
   IND_MOVEMENT_REDUCTION: {
     category: 'Movement & Flow Kinematics',
+    defaultFormulaVersion: 'm6.v1.valid_kinematics_stagnation',
+    defaultThresholdVersion: 'm5.default.0.40_0.65_0.85',
+    defaultEvidenceLevel: 'REFERENCE_MEASUREMENT_EVALUATED',
     plainExplanation:
-      'Measures what fraction of tracked pedestrians in the region are moving slower than 5.0 pixels per second — identifying stationary clusters, waiting queues, or slowed motion.',
-    formula: 'stagnant_ratio = count(||v_i|| < 5.0 px/s) / pedestrian_count_in_region, where v_i = velocity_px_per_frame * fps',
+      'Measures the fraction of velocity-initialized tracked pedestrians displacing slower than 5.0 px/s, separating newborn frame-0 tracks from genuine observed slowing.',
+    formula: 'stagnant_ratio = count(||v_i|| < 5.0 px/s and has_motion_history) / valid_velocity_count',
     calculationMethodology:
-      'Scales each ByteTrack displacement vector by effective sampled FPS to obtain image-plane speed in px/s, computes mean speed, and counts tracks below the fixed 5.0 px/s threshold. Evaluated in crowdflow_dna/measurement/region.py.',
+      'Filters out newborn tracks lacking >=2 frames of displacement history (preventing frame-0 zero-velocity false alarms), scales BoT-SORT displacement by effective FPS, and evaluates fraction < 5.0 px/s.',
     thresholdsSummary:
       'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= 0.40 (release 0.30), High >= 0.65 (release 0.50), Critical >= 0.85 (release 0.70); escalation requires 3 consecutive frames.',
     interpretation:
-      'A high stagnation ratio indicates that most tracked people inside the ROI are barely displacing across frames.',
+      'High values show that most tracked people with established motion history are standing still or creeping slowly.',
+    whatCannotBeConcluded:
+      'Cannot distinguish voluntary benign waiting/queuing (traffic lights, viewing displays) from dangerous forced gridlock; normal walking stays NORMAL (as verified on MOT20-05 GT).',
     limitations:
-      'Measured in image pixels/sec rather than meters/sec: distant pedestrians near the horizon naturally move fewer pixels per second even when walking briskly. Cannot distinguish benign waiting/standing queues from forced gridlock without contextual inspection.',
+      'Operates in px/s without calibration (distant pedestrians move fewer pixels/s even at normal speed) and detector misses on stationary distant groups can bias observed ratios downward.',
     referenceBasis:
-      'Related conceptually to pedestrian fundamental-diagram slowdowns (Seyfried et al., 2005), implemented in pixel coordinates with uncalibrated engineering thresholds.',
+      'Conceptual link to pedestrian fundamental-diagram slowdowns (Seyfried et al., JSTAT 2005, DOI: 10.1088/1742-5468/2005/10/P10002).',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     confidenceOrigin: (ind) =>
-      `Static rule weight (${(ind.confidence * 100).toFixed(0)}%) emitted whenever region_measurement is valid. Reflects rule availability, not speed estimation precision.`,
+      `Velocity-history sufficiency ratio (${(ind.confidence * 100).toFixed(0)}%, valid_velocity_count / region_pedestrian_count). Reflects track motion coverage, not m/s precision.`,
   },
 
   IND_COUNTER_FLOW: {
     category: 'Movement & Flow Kinematics',
+    defaultFormulaVersion: 'm6.v1.cosine_opposing_stream',
+    defaultThresholdVersion: 'm5.default.0.20_0.35_0.50',
+    defaultEvidenceLevel: 'REFERENCE_MEASUREMENT_EVALUATED',
     plainExplanation:
-      'Measures the share of moving pedestrians travelling roughly opposite to the region’s dominant flow direction, highlighting intersecting or bidirectional streams.',
-    formula: 'counterflow_ratio = count((unit_v_i · dominant_dir) < -0.2) / N_moving (when ||mean(unit_v)|| > 0.1 and N >= 2)',
+      'Measures what share of moving pedestrians travel opposite to the region mean velocity vector (dot product < -0.2).',
+    formula: 'counterflow_ratio = count((unit_v_i · dominant_dir) < -0.2) / N_moving (requires ||mean(unit_v)|| > 0.1 and N_moving >= 2)',
     calculationMethodology:
-      'Normalizes each moving track velocity into a unit vector (speed > 1e-4 px/s), averages them to find dominant direction, and counts tracks whose cosine similarity dot product falls below -0.2. Evaluated in crowdflow_dna/measurement/region.py.',
+      'Normalizes moving track velocities (> 1e-4 px/s), checks that net vector magnitude > 0.1, and computes fraction travelling opposite the dominant half-plane.',
     thresholdsSummary:
       'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= 0.20 (release 0.15), High >= 0.35 (release 0.25), Critical >= 0.50 (release 0.40); escalation requires 2 consecutive frames.',
     interpretation:
-      'Identifies when a noticeable minority of moving pedestrians are walking against the primary directional stream within the monitored ROI.',
+      'Highlights opposing pedestrian streams relative to the dominant corridor direction.',
+    whatCannotBeConcluded:
+      'Ordinary two-way pedestrian sidewalks frequently exhibit counter-flow without being unsafe; balanced 50/50 flows mathematically cancel mean vector magnitude (||mean|| <= 0.1) and suppress counter-flow to 0.',
     limitations:
-      'When pedestrians cross in 4 directions evenly in an open plaza, the mean unit vector collapses near zero (<= 0.1), suppressing the indicator cleanly to 0.0. Also sensitive to ByteTrack ID switches during close passes.',
+      'Depends on net mean heading asymmetry; orthogonal 4-way intersections collapse mean heading norm near zero. Sensitive to ID switches in tight clusters.',
     referenceBasis:
-      'Inspired by bidirectional lane-formation concepts (Helbing & Molnar, 1995 Social Force); dot-product threshold (-0.2) and severity bands are uncalibrated heuristics.',
+      'Inspired by bidirectional lane formation (Helbing & Molnár, Phys. Rev. E 1995, DOI: 10.1103/PhysRevE.51.4282); thresholds remain uncalibrated.',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     confidenceOrigin: (ind) =>
-      `Static deterministic score (${(ind.confidence * 100).toFixed(0)}%) when region_measurement is valid. Does not reflect angular uncertainty bounds.`,
+      `Velocity-history sufficiency ratio (${(ind.confidence * 100).toFixed(0)}%, valid moving vector coverage). Does not quantify angular uncertainty.`,
   },
 
   IND_DIVERGENCE: {
     category: 'Movement & Flow Kinematics',
+    defaultFormulaVersion: 'm6.v2.polar_disorder_with_axial_audit',
+    defaultThresholdVersion: 'm5.default.0.40_0.60_0.80',
+    defaultEvidenceLevel: 'REFERENCE_MEASUREMENT_EVALUATED',
     plainExplanation:
-      'Evaluates angular velocity disorder across tracked pedestrians — low values mean everyone moves in roughly the same direction; values near 1.0 indicate multi-directional movement or scatter.',
-    formula: 'disorder_index = max(0.0, min(1.0, 1.0 - flow_order_param)) for N >= 2, else 0.0; flow_order_param = ||mean(v_i / ||v_i||)||',
+      'Measures directional velocity disorder across moving pedestrians (1 minus Vicsek polar alignment Phi). Despite the legacy ID IND_DIVERGENCE, this computes directional heading dispersion rather than vector-field spatial divergence.',
+    formula: 'disorder_index = 1.0 - ||mean(v_i / ||v_i||)||_2 for N_moving >= 2 (audited alongside axial order & spatial div(v))',
     calculationMethodology:
-      'Computes the polar alignment order parameter (Phi in [0, 1]) from normalized moving track headings in crowdflow_dna/measurement/region.py and subtracts it from 1.0 in indicators/definitions.py.',
+      'Computes Vicsek polar order Phi in [0, 1] across normalized moving track headings and subtracts from 1.0, recording axial/nematic alignment and radial divergence in evidence.',
     thresholdsSummary:
       'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= 0.40 (release 0.30), High >= 0.60 (release 0.45), Critical >= 0.80 (release 0.65); escalation requires 2 consecutive frames.',
     interpretation:
-      'Helps spot when movement in a scene shifts from aligned corridor traversal toward multi-directional crossing or irregular dispersion.',
+      'Low values show everyone moving in one direction; high values indicate opposing, crossing, or scattered velocity headings.',
+    whatCannotBeConcluded:
+      'CRITICAL polar disorder does NOT prove dangerous crowd turbulence, panic, or radial outward dispersal: any calm two-way bidirectional street (e.g. MOT20-01/05) or sparse courtyard scatter pushes Phi -> 0 and triggers HIGH/CRITICAL.',
     limitations:
-      'With very few tracks (e.g., two pedestrians walking perpendicularly in an empty courtyard), disorder is ~0.29 despite negligible crowd pressure. Jitter on stationary boxes can also introduce noisy unit angles.',
+      'Conflates orderly 2-way bidirectional corridors with chaotic scatter and sparse random crossings; does not distinguish outward dispersal (div > 0) from inward compression (div < 0).',
     referenceBasis:
-      'Adapts the polar order parameter from self-propelled particle kinematics (Vicsek et al., 1995) to pixel-space trajectories; state thresholds are uncalibrated.',
+      'Vicsek polar order parameter (Vicsek et al., Phys. Rev. Lett. 1995, DOI: 10.1103/PhysRevLett.75.1226); thresholds remain uncalibrated.',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     confidenceOrigin: (ind) =>
-      `Static rule score (${(ind.confidence * 100).toFixed(0)}%) emitted for valid region frames. Not validated against human turbulence annotations.`,
+      `Velocity-history sufficiency ratio (${(ind.confidence * 100).toFixed(0)}%, moving track velocity coverage). Emits INSUFFICIENT_DATA when < 2 moving tracks.`,
   },
 
   IND_BOTTLENECK: {
     category: 'Persistence & Bottleneck Conditions',
+    defaultFormulaVersion: 'm6.v3.union_concentration_slowdown',
+    defaultThresholdVersion: 'm6.union.0.18_0.30_0.48',
+    defaultEvidenceLevel: 'CONTROLLED_SCENARIO_VERIFIED',
     plainExplanation:
-      'Tests whether both high visual bounding-box saturation AND high movement stagnation occur together at the same time in a region.',
-    formula: 'bottleneck_index = bbox_coverage_proxy * stagnant_ratio',
+      'Measures joint co-occurrence of non-overlapping bbox union coverage AND slow movement within a region (concentration-slowdown proxy).',
+    formula: 'bottleneck_index = bbox_union_coverage_proxy * stagnant_ratio',
     calculationMethodology:
-      'Multiplies the image-space bbox_coverage_proxy [0..1] by the region stagnant_ratio [0..1] directly in PersistentBottleneckIndicator.evaluate().',
+      'Multiplies region bbox_union_coverage_proxy [0..1] by EMA-smoothed velocity stagnant_ratio [0..1] when valid kinematics exist (with geometry_constriction_verified = false).',
     thresholdsSummary:
-      'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= 0.20 (release 0.15), High >= 0.35 (release 0.25), Critical >= 0.55 (release 0.45); escalation requires 3 consecutive frames.',
+      'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC, m6.union): Elevated >= 0.18 (release 0.12), High >= 0.30 (release 0.22), Critical >= 0.48 (release 0.38); escalation requires 3 consecutive frames.',
     interpretation:
-      'Values rise only when the camera sees both heavy spatial box coverage and sluggish movement simultaneously; isolated stationary groups in sparse frames remain low.',
+      'Rises only when both heavy visual crowding and sluggish speeds appear simultaneously inside the same ROI.',
+    whatCannotBeConcluded:
+      'Does NOT detect physical architectural constrictions, structural chokepoint failures, or physical crowd pressure (kg/m/s²); a dense stationary open plaza group scores similarly to a corridor bottleneck.',
     limitations:
-      'Inherits every limitation of both bbox_coverage_proxy (camera angle foreshortening) and pixel stagnation speed (< 5 px/s near horizon). Multiplicative scaling is an intuitive engineering heuristic rather than physical crush pressure (kg/m/s²).',
+      'No wall geometry, door width, or upstream/downstream throughput differential is modeled; inherits bbox perspective inflation and uncalibrated speed bounds.',
     referenceBasis:
-      'Loosely inspired by joint density-slowdown patterns (cf. crowd pressure concepts in Helbing et al., 2007), but strictly image-space and uncalibrated.',
+      'Conceptually motivated by joint density-slowdown accumulation (cf. Helbing et al., Phys. Rev. E 2007, DOI: 10.1103/PhysRevE.75.046109); strictly image-space proxy.',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     confidenceOrigin: (ind) =>
-      `Static deterministic score (${(ind.confidence * 100).toFixed(0)}%) when valid measurements exist. Does not quantify bottleneck severity probability.`,
+      `Velocity-history sufficiency ratio (${(ind.confidence * 100).toFixed(0)}%). Does not represent probability of a true structural bottleneck.`,
   },
 
   IND_FLOW_INSTABILITY: {
     category: 'Movement & Flow Kinematics',
+    defaultFormulaVersion: 'm6.v2.ema_window_speed_cv_with_indiv_audit',
+    defaultThresholdVersion: 'm5.default.0.30_0.50_0.70',
+    defaultEvidenceLevel: 'CONTROLLED_SCENARIO_VERIFIED',
     plainExplanation:
-      'Tracks speed fluctuation across recent frames — rising when pedestrians repeatedly speed up and slow down relative to their average pace.',
+      'Tracks temporal fluctuation (coefficient of variation) of regional mean speed over a 3.0s window (while also auditing intra-frame individual speed CV).',
     formula: 'instability_index = min(1.0, sqrt(speed_variance_px_s) / max(5.0, mean_speed_px_s))',
     calculationMethodology:
-      'Computes the coefficient of variation (standard deviation divided by floored mean speed >= 5.0 px/s) across speeds collected in the active TemporalWindowAggregator sliding window.',
+      'Computes temporal standard deviation of frame-averaged regional speeds over the sliding window divided by max(5.0, mean speed), and logs individual_speed_cv in evidence.',
     thresholdsSummary:
       'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= 0.30 (release 0.20), High >= 0.50 (release 0.40), Critical >= 0.70 (release 0.60); escalation requires 2 consecutive frames.',
     interpretation:
-      'Highlights uneven or stop-and-go pacing across the 3-second sliding window rather than steady uniform walking.',
+      'Detects coherent scene-wide speed oscillations (such as synchronized stop-and-go waves across the ROI).',
+    whatCannotBeConcluded:
+      'Does NOT measure hydrodynamic turbulence, physical crowd pressure waves, or localized speed jitter when crowd-wide frame averaging smooths individual stops.',
     limitations:
-      'Brief tracker ID swaps or noisy bounding box jitter can spike velocity variance artificially. Requires sliding window warmup before activation and does NOT measure physical biomechanical shockwaves.',
+      'Frame-mean averaging across 100+ pedestrians dampens localized individual variance (explaining low CV on dense MOT20 sequences), whereas sparse track entry/exit spikes CV artificially.',
     referenceBasis:
-      'Conceptual link to uneven/stop-and-go walking variability; clamped coefficient of variation thresholds are heuristic engineering bounds.',
+      'Motivated by stop-and-go pedestrian waves (Moussaïd et al., PNAS 2011, DOI: 10.1073/pnas.1016507108); uncalibrated heuristic CV bounds.',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     confidenceOrigin: (ind) =>
-      `Static rule weight (${(ind.confidence * 100).toFixed(0)}%) emitted when window_aggregate.status == VALID (0% / INSUFFICIENT_DATA during warmup).`,
+      `Temporal window completeness ratio (${(ind.confidence * 100).toFixed(0)}%; emits INSUFFICIENT_DATA until window frames >= min required).`,
   },
 
   IND_COMBINED_CONGESTION: {
     category: 'Persistence & Bottleneck Conditions',
+    defaultFormulaVersion: 'm6.v2.union_renormalized_composite',
+    defaultThresholdVersion: 'm6.union.0.35_0.60_0.80',
+    defaultEvidenceLevel: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
     plainExplanation:
-      'Combines bounding-box coverage, accumulation rate, movement stagnation, and counter-flow into a single weighted anomaly index.',
+      'Experimental weighted linear index combining bbox union occupancy, accumulation slope, stagnation, and counter-flow when >=2 component signals are valid.',
     formula:
-      '0.30*min(1, bbox_coverage/0.70) + 0.25*clip(dN/dt / 3.0, 0, 1) + 0.25*stagnant_ratio + 0.20*min(1, counterflow/0.50)',
+      'renormalized(0.30*min(1, union_cov/0.55) + 0.25*clip(dN/dt / 3.0, 0, 1) + 0.25*stagnant_ratio + 0.20*min(1, counterflow/0.50))',
     calculationMethodology:
-      'Normalized weighted linear sum executed in CombinedCongestionIndicator.evaluate(). During initial window warmup (window_available == False), accumulation contributes 0.0 and reported confidence drops from 0.88 to 0.60.',
+      'Renormalizes weights over active components using bbox union coverage (not summed overlap) in CombinedCongestionIndicator.evaluate() and fails closed to INSUFFICIENT_DATA if fewer than 2 components are valid.',
     thresholdsSummary:
       'Hysteresis thresholds (EXPERIMENTAL_HEURISTIC): Elevated >= 0.35 (release 0.25), High >= 0.60 (release 0.50), Critical >= 0.80 (release 0.70); escalation requires 3 consecutive frames.',
     interpretation:
-      'Serves as a multi-signal summary screening flag showing whether several flow heuristics are trending upward together.',
+      'Multi-signal screening index highlighting when visual occupancy and kinematic indicators elevate together.',
+    whatCannotBeConcluded:
+      'MUST NOT be treated as a validated life-safety risk level, injury/crush predictor, or emergency forecast; component weights are uncalibrated heuristics pending multi-rater human labels.',
     limitations:
-      'Weights (0.30, 0.25, 0.25, 0.20) are hand-authored engineering priors rather than parameters learned or AUROC-calibrated against labeled real-world crowd incidents. Must NOT be interpreted as crush-risk prediction or life-safety forecasting.',
+      'Weighted linear combination is heavily sensitive to image bbox coverage saturation in oblique scenes (occupancy dominance verified in M6 sensitivity audits).',
     referenceBasis:
-      'Heuristic linear composite authored for CrowdDNA M3.5 observability; no clinical or structural validation exists.',
+      'Experimental composite screening index; human real-world behavioural validation remains PENDING.',
     validationStatus: 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
-    confidenceOrigin: (ind) => {
-      const winAvail = ind.evidence?.window_available;
-      if (winAvail === false) {
-        return `Reduced rule confidence (${(ind.confidence * 100).toFixed(0)}%) because the 3s temporal sliding window is still warming up (window_available: false, so dN/dt contribution is 0). Not a calibrated error rate.`;
-      }
-      return `Fixed heuristic confidence (${(ind.confidence * 100).toFixed(0)}%) when both region measurements and temporal window are active (drops to 60% during window warmup). Not a statistical probability of congestion.`;
-    },
+    confidenceOrigin: (ind) =>
+      `Active-component sufficiency ratio (${(ind.confidence * 100).toFixed(0)}%, active components / 4). Drops when temporal warmup or velocity history is partial — never a statistical safety probability.`,
   },
 };
 
@@ -238,6 +281,11 @@ export function buildIndicatorExplanation(
       validationStatus: isCalibratedMetric
         ? 'CALIBRATED_THRESHOLD_RULE'
         : 'UNVALIDATED_EXPERIMENTAL_HEURISTIC',
+      evidenceLevel: String(ind.metadata?.evidence_level || 'UNVALIDATED_EXPERIMENTAL_HEURISTIC'),
+      formulaVersion: String(ind.metadata?.formula_version || 'legacy'),
+      thresholdVersion: String(ind.metadata?.threshold_version || 'legacy'),
+      whatCannotBeConcluded:
+        'Custom or legacy indicator schema without M6 human behavioural consensus validation.',
       plainSummary: ind.explanation,
       plainExplanation:
         ind.explanation || `Evaluates ${ind.name} in ${ind.unit || 'scalar units'} across region '${ind.region_id}'.`,
@@ -267,11 +315,18 @@ export function buildIndicatorExplanation(
     );
   }
 
-  if (ind.indicator_id === 'IND_OCCUPANCY' && typeof ev.bbox_coverage_proxy === 'number') {
-    const pct = (ev.bbox_coverage_proxy * 100).toFixed(2);
+  if (
+    ind.indicator_id === 'IND_OCCUPANCY' &&
+    (typeof ev.bbox_union_coverage_proxy === 'number' || typeof ev.bbox_coverage_proxy === 'number')
+  ) {
+    const unionVal =
+      typeof ev.bbox_union_coverage_proxy === 'number'
+        ? ev.bbox_union_coverage_proxy
+        : (ev.bbox_coverage_proxy as number);
+    const sumVal = typeof ev.bbox_coverage_proxy === 'number' ? ev.bbox_coverage_proxy : unionVal;
     const pedCnt = ev.pedestrian_count ?? activeEntry?.pedestrian_count ?? 'unknown';
     detailParts.push(
-      `Detected ${pedCnt} pedestrian(s) cover ${pct}% of the ROI pixel area (elevated alert starts at 35.0%).`
+      `Detected ${pedCnt} pedestrian(s) cover ${(unionVal * 100).toFixed(2)}% of ROI area by non-overlapping bbox union (summed legacy proxy: ${(sumVal * 100).toFixed(2)}%; elevated union trigger >= 28.0%, distinct from silhouette occupancy and ped/m²).`
     );
   } else if (ind.indicator_id === 'IND_ACCUMULATION' && typeof ev.trend_slope_ped_s === 'number') {
     detailParts.push(
@@ -289,9 +344,17 @@ export function buildIndicatorExplanation(
     detailParts.push(
       `Flow alignment Phi is ${ev.flow_order_param.toFixed(2)}, yielding disorder 1 - Phi = ${(1 - ev.flow_order_param).toFixed(2)}.`
     );
-  } else if (ind.indicator_id === 'IND_BOTTLENECK' && typeof ev.bbox_coverage_proxy === 'number' && typeof ev.stagnant_ratio === 'number') {
+  } else if (
+    ind.indicator_id === 'IND_BOTTLENECK' &&
+    (typeof ev.bbox_union_coverage_proxy === 'number' || typeof ev.bbox_coverage_proxy === 'number') &&
+    typeof ev.stagnant_ratio === 'number'
+  ) {
+    const uCov =
+      typeof ev.bbox_union_coverage_proxy === 'number'
+        ? ev.bbox_union_coverage_proxy
+        : (ev.bbox_coverage_proxy as number);
     detailParts.push(
-      `Interaction of ${(ev.bbox_coverage_proxy * 100).toFixed(1)}% bbox coverage and ${(ev.stagnant_ratio * 100).toFixed(1)}% stagnation yields ${(ev.bbox_coverage_proxy * ev.stagnant_ratio).toFixed(4)}.`
+      `Interaction of ${(uCov * 100).toFixed(1)}% bbox union coverage and ${(ev.stagnant_ratio * 100).toFixed(1)}% stagnation yields ${(uCov * ev.stagnant_ratio).toFixed(4)}.`
     );
   } else if (ind.indicator_id === 'IND_FLOW_INSTABILITY' && typeof ev.mean_speed_px_s === 'number') {
     detailParts.push(
@@ -309,6 +372,10 @@ export function buildIndicatorExplanation(
     category: spec.category,
     epistemicTier: 'EXPERIMENTAL HEURISTIC',
     validationStatus: spec.validationStatus,
+    evidenceLevel: String(ind.metadata?.evidence_level || spec.defaultEvidenceLevel),
+    formulaVersion: String(ind.metadata?.formula_version || spec.defaultFormulaVersion),
+    thresholdVersion: String(ind.metadata?.threshold_version || spec.defaultThresholdVersion),
+    whatCannotBeConcluded: spec.whatCannotBeConcluded,
     plainSummary: ind.explanation,
     plainExplanation: spec.plainExplanation,
     observedEvidence: detailParts.join(' '),

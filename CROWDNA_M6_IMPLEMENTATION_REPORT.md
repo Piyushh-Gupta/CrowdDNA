@@ -1,0 +1,35 @@
+# CrowdDNA M6 — Implementation Report
+
+**Target Branch:** `feat/m6-scientific-validation` -> PR targeting `develop` (Base `2060916a4faafb1f42d58d063268e48a5f0b564a`)  
+**Frozen Perception Preservation:** Zero changes made to M5 detector/tracker/CSRNet parameters (`sha256_prefix = 85930bb58574fed1`) or hybrid gating in [`crowdflow_dna/measurement/counter.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/measurement/counter.py).
+
+---
+
+## 1. Summary of Architecture & Code Changes
+
+### 1.1 Measurement Layer (`crowdflow_dna/measurement/`)
+- [`schemas.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/measurement/schemas.py): Extended `RegionMeasurement` with optional `bbox_union_coverage_proxy: Optional[float] = None`, `axial_order_param`, `spatial_divergence_per_s`, `individual_speed_cv`; extended `WindowAggregateMeasurement` with `individual_speed_variance_px_s` and `individual_speed_cv`.
+- [`region.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/measurement/region.py): Added vectorized `_compute_union_coverage(...)`, time-constant causal EMA track velocity smoothing (`velocity_ema_tau_s = 0.25s`, pruned `O(active_tracks)`), `>= 5.0 px/s` directional noise floor, nematic $\Phi_{\text{axial}}$, centroid radial `spatial_divergence_per_s`, and `individual_speed_cv`.
+- [`engine.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/measurement/engine.py): Forwarded `velocity_ema_tau_s` into `RegionManager`.
+- [`temporal.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/measurement/temporal.py): Upgraded `region_occupancy_trends[rid]` to OLS linear regression slope (`np.polyfit`) matching `count_trend_slope`, plus window-level `individual_speed_cv`.
+
+### 1.2 Indicator Semantics, Provenance & Graduated Registry (`crowdflow_dna/indicators/`)
+- [`schemas.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/indicators/schemas.py): Added `EvidenceLevel` and `ScientificValidationRecord`.
+- [`validation_registry.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/indicators/validation_registry.py) *(new)*: Versioned `FORMULA_VERSIONS` (`m6.v2`/`m6.v3`), `THRESHOLD_VERSIONS` (`m6.union.*` / `m5.default.*`), `_DEFAULT_FAILURE_CONDITIONS`, `load_validation_records()`, `clear_validation_registry_cache()`, `get_indicator_metadata()`.
+- [`definitions.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/indicators/definitions.py): Fixed region-specific `IND_ACCUMULATION`; updated `IND_OCCUPANCY` (`0.28/0.45/0.62`), `IND_BOTTLENECK` (`0.18/0.30/0.48`), and `IND_COMBINED_CONGESTION` to consume `bbox_union_coverage_proxy` (with seamless fallback when `None` for legacy mocks); clarified `IND_DIVERGENCE` & `IND_BOTTLENECK` titles; attached `metadata=get_indicator_metadata(...)`.
+- [`grounding.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/indicators/grounding.py): Updated formulas, threshold provenance, silhouette vs bbox union disclosures, and citations.
+
+### 1.3 Spatial Calibration & Geometry (`crowdflow_dna/calibration/`, `crowdflow_dna/geometry_validation.py`)
+- [`geometry_validation.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/geometry_validation.py): Preserved `pts.astype(np.float32)` sub-meter precision.
+- [`validator.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/calibration/validator.py) & [`calibration/__init__.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/calibration/__init__.py): Added `check_non_singular_homography`, `allow_handedness_flip`, `evaluate_checkpoint_accuracy`, `check_point_in_calibration_hull`.
+
+### 1.4 Annotation Protocol & Scientific Benchmark Suite (`crowdflow_dna/annotation/`, `crowdflow_dna/benchmark/`)
+- [`behavioral_protocol.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/annotation/behavioral_protocol.py) *(new)*: Multi-rater interval schema, CSV/JSON I/O, weighted Cohen's kappa, ordinal/nominal Krippendorff's alpha, `export_blank_reviewer_templates` (CSV templates for 3 reviewers, instructions markdown, zero-coding HTML annotation interface), fail-closed consensus (`PENDING_INDEPENDENT_HUMAN_ANNOTATIONS` when `< 2` raters).
+- [`dataset_registry.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/benchmark/dataset_registry.py) *(new)*: Catalog of 8 local/synthetic + 5 external corpora, `enforce_sequence_partition()`, and unified 9-col MOT20 + 10-col PETS2009 3D loader.
+- [`scenarios.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/benchmark/scenarios.py) *(new)*: `14` deterministic physics scenarios with split-specific `SPLIT_PHYSICS` parameters and non-teleporting wrap IDs (`_wrap_toroidal_with_new_ids`).
+- [`scientific_validation.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/benchmark/scientific_validation.py) & [`scientific_cli.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/benchmark/scientific_cli.py) *(new)*: Validation runner (`run-all`, `verify-scenarios`, `audit-calibration`, `export-annotation-package`, `import-annotations`), reporting episode + frame false-alarm rates, block-bootstrap CIs, Tsai projection consistency scope disclosure, and graduated evidence levels into [`m6_validation_summary.json`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/benchmark/manifests/m6_validation_summary.json).
+
+### 1.5 Backend API, Frontend UI & Tests
+- [`system.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/api/routes/system.py), [`inference.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/api/schemas/inference.py), [`inference_service.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/crowdflow_dna/api/services/inference_service.py): `GET /system/validation` and `bbox_union_coverage_proxy` + `IndicatorDTO.metadata`.
+- [`client.ts`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/src/api/client.ts), [`types.ts`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/src/api/types.ts), [`indicatorCatalog.ts`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/src/features/dashboard/components/indicatorCatalog.ts), [`CrowdIntelligenceCard.tsx`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/src/features/dashboard/components/CrowdIntelligenceCard.tsx), [`spatial/pages/index.tsx`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/src/features/spatial/pages/index.tsx), [`analytics/pages/index.tsx`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/src/features/analytics/pages/index.tsx), [`models/pages/index.tsx`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/src/features/models/pages/index.tsx).
+- Tests: [`test_m6_scientific_validation.py`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/tests/test_m6_scientific_validation.py), [`m6_scientific_ui.test.tsx`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/tests/m6_scientific_ui.test.tsx), updated [`results_interpretability.test.tsx`](file:///c:/Users/piyus/Downloads/CrowdDNA-M4/frontend/tests/results_interpretability.test.tsx).

@@ -67,6 +67,35 @@ def check_positive_determinant(H: np.ndarray) -> Tuple[bool, float]:
     return is_positive, det
 
 
+def check_non_singular_homography(
+    H: np.ndarray,
+    image_points: Optional[Union[Sequence[Sequence[float]], np.ndarray]] = None,
+) -> Tuple[bool, float]:
+    """Verify homography is non-singular (|det(H)| > 1e-12) and preserves consistent projective scales.
+
+    Note: Right-handed world ground coordinates (e.g. PETS2009 +Y north) viewed by
+    top-down image pixel coordinates (+v downward) legitimately yield det(H) < 0.
+    This check accepts handedness-flipped valid cameras while rejecting singular H
+    or control configurations crossing the projective horizon (w_i sign flip).
+    """
+    h_arr = np.asarray(H, dtype=np.float64)
+    if h_arr.shape != (3, 3) or not np.isfinite(h_arr).all():
+        return False, 0.0
+    det = float(np.linalg.det(h_arr))
+    if abs(det) <= 1e-12:
+        return False, det
+    if image_points is not None:
+        pts = np.asarray(image_points, dtype=np.float64)
+        homo = np.hstack([pts, np.ones((len(pts), 1), dtype=np.float64)])
+        w = (h_arr @ homo.T)[2, :]
+        if np.any(np.abs(w) < 1e-12):
+            return False, det
+        # Reject horizon crossings where homogeneous scales change sign across GCPs
+        if not (np.all(w > 0.0) or np.all(w < 0.0)):
+            return False, det
+    return True, det
+
+
 def _polygon_area_2d(pts: np.ndarray) -> float:
     """Computes polygon area using the Shoelace formula."""
     x = pts[:, 0]
@@ -167,6 +196,7 @@ def validate_homography_matrix(
     test_polygon_px: Optional[Union[Sequence[Sequence[float]], np.ndarray]] = None,
     reprojection_error_m: Optional[float] = None,
     max_reprojection_error_m: float = 0.15,
+    allow_handedness_flip: bool = False,
 ) -> Dict[str, Any]:
     """Executes a full validation audit on a camera homography matrix.
 
@@ -197,13 +227,20 @@ def validate_homography_matrix(
         cond_ok, cond_val = False, float("inf")
         errors.append(f"Condition number evaluation failed: {e}")
 
-    # 2. Positive determinant
+    # 2. Determinant / orientation check
     try:
         det_ok, det_val = check_positive_determinant(H)
-        if not det_ok:
-            errors.append(f"Determinant {det_val:.4e} is not strictly positive (reflection / degenerate)")
+        non_sing_ok = abs(det_val) > 1e-12
+        if allow_handedness_flip:
+            if not non_sing_ok:
+                errors.append(f"Determinant {det_val:.4e} is singular / near-zero")
+            orient_ok = non_sing_ok
+        else:
+            if not det_ok:
+                errors.append(f"Determinant {det_val:.4e} is not strictly positive (reflection / degenerate)")
+            orient_ok = det_ok
     except Exception as e:
-        det_ok, det_val = False, 0.0
+        det_ok, det_val, orient_ok = False, 0.0, False
         errors.append(f"Determinant evaluation failed: {e}")
 
     # 3. Area distortion
@@ -224,7 +261,7 @@ def validate_homography_matrix(
                 f"Reprojection error {reprojection_error_m:.4f}m exceeds target {max_reprojection_error_m:.4f}m"
             )
 
-    is_all_valid = bool(cond_ok and det_ok and area_ok and reproj_ok)
+    is_all_valid = bool(cond_ok and orient_ok and area_ok and reproj_ok)
 
     return {
         "is_valid": is_all_valid,
@@ -235,3 +272,67 @@ def validate_homography_matrix(
         "reprojection_error_m": reprojection_error_m,
         "errors": errors,
     }
+
+
+def evaluate_checkpoint_accuracy(
+    H: np.ndarray,
+    checkpoint_img_pts: Union[Sequence[Sequence[float]], np.ndarray],
+    checkpoint_world_pts: Union[Sequence[Sequence[float]], np.ndarray],
+    calibration_hull_img_pts: Optional[Union[Sequence[Sequence[float]], np.ndarray]] = None,
+) -> Dict[str, Any]:
+    """Evaluate independent held-out ground check-point projection error (separates fit vs test error)."""
+    img_arr = np.asarray(checkpoint_img_pts, dtype=np.float64)
+    wld_arr = np.asarray(checkpoint_world_pts, dtype=np.float64)
+    h_arr = np.asarray(H, dtype=np.float64)
+
+    if len(img_arr) == 0 or len(img_arr) != len(wld_arr):
+        raise ValueError("checkpoint_img_pts and checkpoint_world_pts must have matching non-zero length")
+    if h_arr.shape != (3, 3):
+        raise ValueError(f"H must be (3, 3), got {h_arr.shape}")
+
+    homo = np.hstack([img_arr, np.ones((len(img_arr), 1), dtype=np.float64)])
+    proj = (h_arr @ homo.T).T
+    w = proj[:, 2]
+    if np.any(np.abs(w) < 1e-12):
+        raise ValueError("Singular scale factor encountered when projecting check points")
+    pred_wld = proj[:, :2] / w[:, None]
+    errs = np.linalg.norm(pred_wld - wld_arr, axis=1)
+
+    in_hull_errs: List[float] = []
+    out_hull_errs: List[float] = []
+    if calibration_hull_img_pts is not None and len(calibration_hull_img_pts) >= 3:
+        import cv2
+
+        hull = cv2.convexHull(np.asarray(calibration_hull_img_pts, dtype=np.float32).reshape(-1, 1, 2))
+        for pt, err in zip(img_arr, errs):
+            inside = cv2.pointPolygonTest(hull, (float(pt[0]), float(pt[1])), False) >= 0
+            if inside:
+                in_hull_errs.append(float(err))
+            else:
+                out_hull_errs.append(float(err))
+
+    return {
+        "checkpoint_count": int(len(errs)),
+        "mean_error_m": round(float(np.mean(errs)), 4),
+        "median_error_m": round(float(np.median(errs)), 4),
+        "rmse_m": round(float(np.sqrt(np.mean(errs ** 2))), 4),
+        "p90_error_m": round(float(np.percentile(errs, 90)), 4),
+        "max_error_m": round(float(np.max(errs)), 4),
+        "in_hull_count": len(in_hull_errs),
+        "in_hull_mean_error_m": round(float(np.mean(in_hull_errs)), 4) if in_hull_errs else None,
+        "out_of_hull_count": len(out_hull_errs),
+        "out_of_hull_mean_error_m": round(float(np.mean(out_hull_errs)), 4) if out_hull_errs else None,
+    }
+
+
+def check_point_in_calibration_hull(
+    point_px: Tuple[float, float],
+    calibration_img_pts: Sequence[Sequence[float]],
+) -> bool:
+    """Return True if pixel point falls within the convex hull of surveyed ground control points."""
+    if len(calibration_img_pts) < 3:
+        return False
+    import cv2
+
+    hull = cv2.convexHull(np.asarray(calibration_img_pts, dtype=np.float32).reshape(-1, 1, 2))
+    return cv2.pointPolygonTest(hull, (float(point_px[0]), float(point_px[1])), False) >= 0

@@ -218,6 +218,7 @@ class InferenceService:
                             pedestrian_count=int(getattr(rm, "pedestrian_count", 0)),
                             occupancy_ratio=float(getattr(rm, "occupancy_ratio", 0.0)),
                             bbox_coverage_proxy=float(getattr(rm, "bbox_coverage_proxy", 0.0)),
+                            bbox_union_coverage_proxy=getattr(rm, "bbox_union_coverage_proxy", None),
                             stagnant_ratio=float(getattr(rm, "stagnant_ratio", 0.0)),
                             counterflow_ratio=float(getattr(rm, "counterflow_ratio", 0.0)),
                             flow_order_param=float(getattr(rm, "flow_order_param", 0.0)),
@@ -248,6 +249,7 @@ class InferenceService:
                             confidence_semantics=ind.get("confidence_semantics"),
                             validation_status=ind.get("validation_status"),
                             evidence=dict(ind.get("evidence", {}) or {}),
+                            metadata=dict(ind.get("metadata", {}) or {}),
                         )
                     )
                 else:
@@ -269,6 +271,7 @@ class InferenceService:
                             confidence_semantics=getattr(ind, "confidence_semantics", None),
                             validation_status=getattr(ind, "validation_status", None),
                             evidence=dict(getattr(ind, "evidence", {}) or {}),
+                            metadata=dict(getattr(ind, "metadata", {}) or {}),
                         )
                     )
 

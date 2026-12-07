@@ -15,6 +15,7 @@ import type {
   ReadyStatus,
   SampleInferenceRequest,
   SystemDiagnosticsResponse,
+  SystemValidationResponse,
   VersionInfo,
 } from './types';
 
@@ -120,6 +121,15 @@ export async function getSystemDiagnostics(
   signal?: AbortSignal
 ): Promise<SystemDiagnosticsResponse> {
   return apiClient.get<SystemDiagnosticsResponse>('/system/diagnostics', signal);
+}
+
+/**
+ * Retrieve M6 scientific validation manifest, trajectory error audits, and human gate status.
+ */
+export async function getSystemValidation(
+  signal?: AbortSignal
+): Promise<SystemValidationResponse> {
+  return apiClient.get<SystemValidationResponse>('/system/validation', signal);
 }
 
 /**
@@ -311,6 +321,7 @@ export const apiClient = {
   getReady,
   getVersion,
   getSystemDiagnostics,
+  getSystemValidation,
   submitInference,
   submitSampleInference,
   listJobs,
