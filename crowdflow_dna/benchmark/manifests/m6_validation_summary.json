@@ -1,0 +1,2262 @@
+{
+  "schema_version": "m6.validation_summary.v2",
+  "reproducibility": {
+    "generated_at_utc": "2026-12-07T13:06:28.763768+00:00",
+    "git_commit": "2060916a4faafb1f42d58d063268e48a5f0b564a",
+    "random_seed": 42,
+    "python_version": "3.11.0",
+    "platform": "Windows-10-10.0.26300-SP0",
+    "numpy_version": "1.26.4",
+    "opencv_version": "4.11.0",
+    "frozen_m5_config": {
+      "detector_model": "yolov8s.pt",
+      "detector_imgsz_gpu": 1600,
+      "detector_imgsz_cpu": 1280,
+      "confidence_threshold": 0.12,
+      "nms_iou_threshold": 0.65,
+      "max_det": 1000,
+      "tracker_type": "botsort",
+      "tracker_high_thresh": 0.16,
+      "tracker_low_thresh": 0.1,
+      "tracker_new_thresh": 0.14,
+      "tracker_buffer": 45,
+      "tracker_match_thresh": 0.88,
+      "tracker_fuse_score": false,
+      "frame_sample_rate": 3,
+      "csrnet_resolution": [
+        1280,
+        720
+      ]
+    },
+    "frozen_m5_config_sha256_prefix": "85930bb58574fed1"
+  },
+  "provenance_summary": "git:2060916a4faa seed=42",
+  "human_behavioural_validation_gate": {
+    "status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+    "distinct_raters": [],
+    "annotated_intervals": 0,
+    "weighted_kappa_quadratic": null,
+    "krippendorff_alpha_ordinal": null,
+    "disagreements": []
+  },
+  "controlled_heldout_metrics": {
+    "IND_OCCUPANCY": {
+      "evaluated_frames": 3600,
+      "tp": 999,
+      "fp": 0,
+      "fn": 0,
+      "tn": 2601,
+      "precision": 1.0,
+      "recall": 1.0,
+      "specificity": 1.0,
+      "f1": 1.0,
+      "balanced_accuracy": 1.0,
+      "auroc": 1.0,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.0,
+      "mean_temporal_iou": 1.0,
+      "f1_block_bootstrap_95ci": {
+        "mean": 1.0,
+        "ci_lower": 1.0,
+        "ci_upper": 1.0
+      }
+    },
+    "IND_ACCUMULATION": {
+      "evaluated_frames": 2790,
+      "tp": 273,
+      "fp": 88,
+      "fn": 30,
+      "tn": 2399,
+      "precision": 0.7562,
+      "recall": 0.901,
+      "specificity": 0.9646,
+      "f1": 0.8223,
+      "balanced_accuracy": 0.9328,
+      "auroc": 0.9832,
+      "false_alarm_episodes": 8,
+      "false_alarm_episodes_per_min": 1.72,
+      "false_alarm_frames_per_min": 18.925,
+      "false_alarms_per_min": 1.72,
+      "mean_detection_delay_s": 1.0,
+      "mean_temporal_iou": 0.7398,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.8217,
+        "ci_lower": 0.7359,
+        "ci_upper": 0.8819
+      }
+    },
+    "IND_MOVEMENT_REDUCTION": {
+      "evaluated_frames": 7164,
+      "tp": 1002,
+      "fp": 9,
+      "fn": 27,
+      "tn": 6126,
+      "precision": 0.9911,
+      "recall": 0.9738,
+      "specificity": 0.9985,
+      "f1": 0.9824,
+      "balanced_accuracy": 0.9861,
+      "auroc": 0.9888,
+      "false_alarm_episodes": 9,
+      "false_alarm_episodes_per_min": 0.754,
+      "false_alarm_frames_per_min": 0.754,
+      "false_alarms_per_min": 0.754,
+      "mean_detection_delay_s": 0.3,
+      "mean_temporal_iou": 0.9646,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9819,
+        "ci_lower": 0.9715,
+        "ci_upper": 0.9902
+      }
+    },
+    "IND_COUNTER_FLOW": {
+      "evaluated_frames": 5257,
+      "tp": 615,
+      "fp": 0,
+      "fn": 285,
+      "tn": 4357,
+      "precision": 1.0,
+      "recall": 0.6833,
+      "specificity": 1.0,
+      "f1": 0.8119,
+      "balanced_accuracy": 0.8417,
+      "auroc": 0.8402,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 0.5297,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.8132,
+        "ci_lower": 0.7634,
+        "ci_upper": 0.8617
+      }
+    },
+    "IND_DIVERGENCE": {
+      "evaluated_frames": 2976,
+      "tp": 915,
+      "fp": 603,
+      "fn": 6,
+      "tn": 1452,
+      "precision": 0.6028,
+      "recall": 0.9935,
+      "specificity": 0.7066,
+      "f1": 0.7503,
+      "balanced_accuracy": 0.85,
+      "auroc": 0.8147,
+      "false_alarm_episodes": 6,
+      "false_alarm_episodes_per_min": 1.21,
+      "false_alarm_frames_per_min": 121.573,
+      "false_alarms_per_min": 1.21,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 0.6566,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.7499,
+        "ci_lower": 0.7036,
+        "ci_upper": 0.7959
+      }
+    },
+    "IND_BOTTLENECK": {
+      "evaluated_frames": 3582,
+      "tp": 390,
+      "fp": 0,
+      "fn": 3,
+      "tn": 3189,
+      "precision": 1.0,
+      "recall": 0.9924,
+      "specificity": 1.0,
+      "f1": 0.9962,
+      "balanced_accuracy": 0.9962,
+      "auroc": 0.9958,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 0.9924,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9961,
+        "ci_lower": 0.9912,
+        "ci_upper": 1.0
+      }
+    },
+    "IND_FLOW_INSTABILITY": {
+      "evaluated_frames": 3348,
+      "tp": 452,
+      "fp": 0,
+      "fn": 58,
+      "tn": 2838,
+      "precision": 1.0,
+      "recall": 0.8863,
+      "specificity": 1.0,
+      "f1": 0.9397,
+      "balanced_accuracy": 0.9431,
+      "auroc": 0.9801,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 1.933,
+      "mean_temporal_iou": 0.8863,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9401,
+        "ci_lower": 0.8989,
+        "ci_upper": 0.9729
+      }
+    },
+    "IND_COMBINED_CONGESTION": {
+      "evaluated_frames": 4776,
+      "tp": 303,
+      "fp": 621,
+      "fn": 0,
+      "tn": 3852,
+      "precision": 0.3279,
+      "recall": 1.0,
+      "specificity": 0.8612,
+      "f1": 0.4939,
+      "balanced_accuracy": 0.9306,
+      "auroc": 0.986,
+      "false_alarm_episodes": 9,
+      "false_alarm_episodes_per_min": 1.131,
+      "false_alarm_frames_per_min": 78.015,
+      "false_alarms_per_min": 1.131,
+      "mean_detection_delay_s": 0.0,
+      "mean_temporal_iou": 0.9902,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.4923,
+        "ci_lower": 0.3965,
+        "ci_upper": 0.5645
+      }
+    }
+  },
+  "controlled_heldout_selected": {
+    "IND_OCCUPANCY": {
+      "evaluated_frames": 3600,
+      "tp": 999,
+      "fp": 0,
+      "fn": 0,
+      "tn": 2601,
+      "precision": 1.0,
+      "recall": 1.0,
+      "specificity": 1.0,
+      "f1": 1.0,
+      "balanced_accuracy": 1.0,
+      "auroc": 1.0,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.0,
+      "mean_temporal_iou": 1.0,
+      "f1_block_bootstrap_95ci": {
+        "mean": 1.0,
+        "ci_lower": 1.0,
+        "ci_upper": 1.0
+      }
+    },
+    "IND_ACCUMULATION": {
+      "evaluated_frames": 2790,
+      "tp": 273,
+      "fp": 88,
+      "fn": 30,
+      "tn": 2399,
+      "precision": 0.7562,
+      "recall": 0.901,
+      "specificity": 0.9646,
+      "f1": 0.8223,
+      "balanced_accuracy": 0.9328,
+      "auroc": 0.9832,
+      "false_alarm_episodes": 8,
+      "false_alarm_episodes_per_min": 1.72,
+      "false_alarm_frames_per_min": 18.925,
+      "false_alarms_per_min": 1.72,
+      "mean_detection_delay_s": 1.0,
+      "mean_temporal_iou": 0.7398,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.8217,
+        "ci_lower": 0.7359,
+        "ci_upper": 0.8819
+      }
+    },
+    "IND_MOVEMENT_REDUCTION": {
+      "evaluated_frames": 7164,
+      "tp": 1002,
+      "fp": 9,
+      "fn": 27,
+      "tn": 6126,
+      "precision": 0.9911,
+      "recall": 0.9738,
+      "specificity": 0.9985,
+      "f1": 0.9824,
+      "balanced_accuracy": 0.9861,
+      "auroc": 0.9888,
+      "false_alarm_episodes": 9,
+      "false_alarm_episodes_per_min": 0.754,
+      "false_alarm_frames_per_min": 0.754,
+      "false_alarms_per_min": 0.754,
+      "mean_detection_delay_s": 0.3,
+      "mean_temporal_iou": 0.9646,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9819,
+        "ci_lower": 0.9715,
+        "ci_upper": 0.9902
+      }
+    },
+    "IND_COUNTER_FLOW": {
+      "evaluated_frames": 5257,
+      "tp": 615,
+      "fp": 6,
+      "fn": 285,
+      "tn": 4351,
+      "precision": 0.9903,
+      "recall": 0.6833,
+      "specificity": 0.9986,
+      "f1": 0.8087,
+      "balanced_accuracy": 0.841,
+      "auroc": 0.8402,
+      "false_alarm_episodes": 5,
+      "false_alarm_episodes_per_min": 0.571,
+      "false_alarm_frames_per_min": 0.685,
+      "false_alarms_per_min": 0.571,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 0.5297,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.81,
+        "ci_lower": 0.7601,
+        "ci_upper": 0.8584
+      }
+    },
+    "IND_DIVERGENCE": {
+      "evaluated_frames": 2976,
+      "tp": 915,
+      "fp": 603,
+      "fn": 6,
+      "tn": 1452,
+      "precision": 0.6028,
+      "recall": 0.9935,
+      "specificity": 0.7066,
+      "f1": 0.7503,
+      "balanced_accuracy": 0.85,
+      "auroc": 0.8147,
+      "false_alarm_episodes": 6,
+      "false_alarm_episodes_per_min": 1.21,
+      "false_alarm_frames_per_min": 121.573,
+      "false_alarms_per_min": 1.21,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 0.6566,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.7499,
+        "ci_lower": 0.7036,
+        "ci_upper": 0.7959
+      }
+    },
+    "IND_BOTTLENECK": {
+      "evaluated_frames": 3582,
+      "tp": 390,
+      "fp": 3,
+      "fn": 3,
+      "tn": 3186,
+      "precision": 0.9924,
+      "recall": 0.9924,
+      "specificity": 0.9991,
+      "f1": 0.9924,
+      "balanced_accuracy": 0.9957,
+      "auroc": 0.9958,
+      "false_alarm_episodes": 3,
+      "false_alarm_episodes_per_min": 0.503,
+      "false_alarm_frames_per_min": 0.503,
+      "false_alarms_per_min": 0.503,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 0.9848,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9925,
+        "ci_lower": 0.9864,
+        "ci_upper": 0.9974
+      }
+    },
+    "IND_FLOW_INSTABILITY": {
+      "evaluated_frames": 3348,
+      "tp": 453,
+      "fp": 0,
+      "fn": 57,
+      "tn": 2838,
+      "precision": 1.0,
+      "recall": 0.8882,
+      "specificity": 1.0,
+      "f1": 0.9408,
+      "balanced_accuracy": 0.9441,
+      "auroc": 0.9801,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 1.9,
+      "mean_temporal_iou": 0.8882,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9412,
+        "ci_lower": 0.9001,
+        "ci_upper": 0.9736
+      }
+    },
+    "IND_COMBINED_CONGESTION": {
+      "evaluated_frames": 4776,
+      "tp": 303,
+      "fp": 90,
+      "fn": 0,
+      "tn": 4383,
+      "precision": 0.771,
+      "recall": 1.0,
+      "specificity": 0.9799,
+      "f1": 0.8707,
+      "balanced_accuracy": 0.9899,
+      "auroc": 0.986,
+      "false_alarm_episodes": 6,
+      "false_alarm_episodes_per_min": 0.754,
+      "false_alarm_frames_per_min": 11.307,
+      "false_alarms_per_min": 0.754,
+      "mean_detection_delay_s": 0.0,
+      "mean_temporal_iou": 0.9902,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.8676,
+        "ci_lower": 0.7944,
+        "ci_upper": 0.9265
+      }
+    }
+  },
+  "frozen_selected_thresholds": {
+    "IND_OCCUPANCY": {
+      "elevated": 0.238,
+      "high": 0.3825,
+      "critical": 0.527,
+      "persistence_frames": 1
+    },
+    "IND_ACCUMULATION": {
+      "elevated": 1.0,
+      "high": 2.5,
+      "critical": 4.0,
+      "persistence_frames": 1
+    },
+    "IND_MOVEMENT_REDUCTION": {
+      "elevated": 0.3,
+      "high": 0.4875,
+      "critical": 0.6375,
+      "persistence_frames": 1
+    },
+    "IND_COUNTER_FLOW": {
+      "elevated": 0.15,
+      "high": 0.2625,
+      "critical": 0.375,
+      "persistence_frames": 1
+    },
+    "IND_DIVERGENCE": {
+      "elevated": 0.34,
+      "high": 0.51,
+      "critical": 0.68,
+      "persistence_frames": 1
+    },
+    "IND_BOTTLENECK": {
+      "elevated": 0.153,
+      "high": 0.255,
+      "critical": 0.408,
+      "persistence_frames": 1
+    },
+    "IND_FLOW_INSTABILITY": {
+      "elevated": 0.255,
+      "high": 0.425,
+      "critical": 0.595,
+      "persistence_frames": 1
+    },
+    "IND_COMBINED_CONGESTION": {
+      "elevated": 0.4375,
+      "high": 0.75,
+      "critical": 1.0,
+      "persistence_frames": 1
+    }
+  },
+  "sampling_invariance_sr3": {
+    "IND_OCCUPANCY": {
+      "evaluated_frames": 1206,
+      "tp": 336,
+      "fp": 0,
+      "fn": 0,
+      "tn": 870,
+      "precision": 1.0,
+      "recall": 1.0,
+      "specificity": 1.0,
+      "f1": 1.0,
+      "balanced_accuracy": 1.0,
+      "auroc": 1.0,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 1.0,
+      "f1_block_bootstrap_95ci": {
+        "mean": 1.0,
+        "ci_lower": 1.0,
+        "ci_upper": 1.0
+      }
+    },
+    "IND_ACCUMULATION": {
+      "evaluated_frames": 945,
+      "tp": 90,
+      "fp": 30,
+      "fn": 9,
+      "tn": 816,
+      "precision": 0.75,
+      "recall": 0.9091,
+      "specificity": 0.9645,
+      "f1": 0.8219,
+      "balanced_accuracy": 0.9368,
+      "auroc": 0.9937,
+      "false_alarm_episodes": 7,
+      "false_alarm_episodes_per_min": 1.481,
+      "false_alarm_frames_per_min": 6.349,
+      "false_alarms_per_min": 1.481,
+      "mean_detection_delay_s": 1.1,
+      "mean_temporal_iou": 0.7317,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.8158,
+        "ci_lower": 0.6732,
+        "ci_upper": 0.9007
+      }
+    },
+    "IND_MOVEMENT_REDUCTION": {
+      "evaluated_frames": 2376,
+      "tp": 333,
+      "fp": 0,
+      "fn": 12,
+      "tn": 2031,
+      "precision": 1.0,
+      "recall": 0.9652,
+      "specificity": 1.0,
+      "f1": 0.9823,
+      "balanced_accuracy": 0.9826,
+      "auroc": 0.984,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.533,
+      "mean_temporal_iou": 0.9646,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9819,
+        "ci_lower": 0.9667,
+        "ci_upper": 0.9928
+      }
+    },
+    "IND_COUNTER_FLOW": {
+      "evaluated_frames": 1743,
+      "tp": 204,
+      "fp": 0,
+      "fn": 96,
+      "tn": 1443,
+      "precision": 1.0,
+      "recall": 0.68,
+      "specificity": 1.0,
+      "f1": 0.8095,
+      "balanced_accuracy": 0.84,
+      "auroc": 0.8399,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.35,
+      "mean_temporal_iou": 0.5294,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.8134,
+        "ci_lower": 0.7165,
+        "ci_upper": 0.8924
+      }
+    },
+    "IND_DIVERGENCE": {
+      "evaluated_frames": 987,
+      "tp": 303,
+      "fp": 201,
+      "fn": 3,
+      "tn": 480,
+      "precision": 0.6012,
+      "recall": 0.9902,
+      "specificity": 0.7048,
+      "f1": 0.7481,
+      "balanced_accuracy": 0.8475,
+      "auroc": 0.8269,
+      "false_alarm_episodes": 6,
+      "false_alarm_episodes_per_min": 1.216,
+      "false_alarm_frames_per_min": 40.729,
+      "false_alarms_per_min": 1.216,
+      "mean_detection_delay_s": 0.3,
+      "mean_temporal_iou": 0.6491,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.7453,
+        "ci_lower": 0.6684,
+        "ci_upper": 0.8197
+      }
+    },
+    "IND_BOTTLENECK": {
+      "evaluated_frames": 1188,
+      "tp": 129,
+      "fp": 0,
+      "fn": 3,
+      "tn": 1056,
+      "precision": 1.0,
+      "recall": 0.9773,
+      "specificity": 1.0,
+      "f1": 0.9885,
+      "balanced_accuracy": 0.9886,
+      "auroc": 0.9875,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 0.4,
+      "mean_temporal_iou": 0.9773,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9889,
+        "ci_lower": 0.9725,
+        "ci_upper": 1.0
+      }
+    },
+    "IND_FLOW_INSTABILITY": {
+      "evaluated_frames": 1134,
+      "tp": 150,
+      "fp": 0,
+      "fn": 21,
+      "tn": 963,
+      "precision": 1.0,
+      "recall": 0.8772,
+      "specificity": 1.0,
+      "f1": 0.9346,
+      "balanced_accuracy": 0.9386,
+      "auroc": 0.9761,
+      "false_alarm_episodes": 0,
+      "false_alarm_episodes_per_min": 0.0,
+      "false_alarm_frames_per_min": 0.0,
+      "false_alarms_per_min": 0.0,
+      "mean_detection_delay_s": 2.1,
+      "mean_temporal_iou": 0.8772,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.9333,
+        "ci_lower": 0.8607,
+        "ci_upper": 0.9845
+      }
+    },
+    "IND_COMBINED_CONGESTION": {
+      "evaluated_frames": 1584,
+      "tp": 102,
+      "fp": 207,
+      "fn": 0,
+      "tn": 1275,
+      "precision": 0.3301,
+      "recall": 1.0,
+      "specificity": 0.8603,
+      "f1": 0.4964,
+      "balanced_accuracy": 0.9302,
+      "auroc": 0.9863,
+      "false_alarm_episodes": 6,
+      "false_alarm_episodes_per_min": 0.758,
+      "false_alarm_frames_per_min": 26.136,
+      "false_alarms_per_min": 0.758,
+      "mean_detection_delay_s": 0.1,
+      "mean_temporal_iou": 1.0,
+      "f1_block_bootstrap_95ci": {
+        "mean": 0.4893,
+        "ci_lower": 0.3372,
+        "ci_upper": 0.6497
+      }
+    }
+  },
+  "radial_divergence_audit": {
+    "scenario_id": "radial_expansion_contraction_held_out_301",
+    "expansion_mean_spatial_div_per_s": 0.09331,
+    "contraction_mean_spatial_div_per_s": -0.10659,
+    "expansion_polar_disorder_mean": 1.0,
+    "finding": "Polar disorder 1 - Phi remains saturated (~1.0) during both expansion AND contraction, whereas signed spatial divergence separates positive dispersal from negative compression."
+  },
+  "trajectory_reference_summary": {
+    "MOT20-01": {
+      "sequence_id": "MOT20-01",
+      "frames_evaluated": 143,
+      "sample_rate": 3,
+      "gt_reference_stats": {
+        "mean_count": 44.45,
+        "mean_sum_coverage": 0.2826,
+        "mean_union_coverage": 0.1897,
+        "mean_overlap_inflation_factor": 1.491,
+        "mean_speed_px_s": 56.64,
+        "mean_stagnant_ratio": 0.0169,
+        "mean_flow_order_param": 0.4503,
+        "mean_axial_order_param": 0.5986,
+        "mean_counterflow_ratio": 0.2304
+      },
+      "gt_indicator_state_distribution": {
+        "IND_OCCUPANCY": {
+          "NORMAL": 143
+        },
+        "IND_ACCUMULATION": {
+          "HIGH": 6,
+          "NORMAL": 64,
+          "CRITICAL": 10,
+          "ELEVATED": 52,
+          "INSUFFICIENT_DATA": 11
+        },
+        "IND_MOVEMENT_REDUCTION": {
+          "NORMAL": 142,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_COUNTER_FLOW": {
+          "HIGH": 29,
+          "NORMAL": 55,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 58
+        },
+        "IND_DIVERGENCE": {
+          "HIGH": 58,
+          "NORMAL": 19,
+          "CRITICAL": 19,
+          "ELEVATED": 46,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_BOTTLENECK": {
+          "NORMAL": 142,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_FLOW_INSTABILITY": {
+          "NORMAL": 132,
+          "INSUFFICIENT_DATA": 11
+        },
+        "IND_COMBINED_CONGESTION": {
+          "NORMAL": 88,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 54
+        }
+      },
+      "prediction_comparison": {
+        "common_frames": 143,
+        "measurement_errors_pred_vs_gt": {
+          "count": {
+            "gt_mean": 44.4476,
+            "pred_mean": 31.6014,
+            "mae": 12.8462,
+            "rmse": 13.3571,
+            "bias": -12.8462,
+            "pearson_r": 0.757
+          },
+          "sum_cov": {
+            "gt_mean": 0.2826,
+            "pred_mean": 0.1802,
+            "mae": 0.1024,
+            "rmse": 0.1054,
+            "bias": -0.1024,
+            "pearson_r": 0.804
+          },
+          "union_cov": {
+            "gt_mean": 0.1897,
+            "pred_mean": 0.166,
+            "mae": 0.0242,
+            "rmse": 0.0261,
+            "bias": -0.0238,
+            "pearson_r": 0.9166
+          },
+          "speed_px_s": {
+            "gt_mean": 56.6406,
+            "pred_mean": 74.8507,
+            "mae": 19.2136,
+            "rmse": 23.0752,
+            "bias": 18.2101,
+            "pearson_r": 0.5654
+          },
+          "stagnant_ratio": {
+            "gt_mean": 0.0169,
+            "pred_mean": 0.0111,
+            "mae": 0.0198,
+            "rmse": 0.0309,
+            "bias": -0.0058,
+            "pearson_r": -0.0236
+          },
+          "flow_order_param": {
+            "gt_mean": 0.4503,
+            "pred_mean": 0.3314,
+            "mae": 0.1245,
+            "rmse": 0.1442,
+            "bias": -0.1188,
+            "pearson_r": 0.8882
+          },
+          "counterflow_ratio": {
+            "gt_mean": 0.2304,
+            "pred_mean": 0.2403,
+            "mae": 0.0691,
+            "rmse": 0.1053,
+            "bias": 0.0099,
+            "pearson_r": 0.3848
+          }
+        },
+        "indicator_agreement_pred_vs_gt": {
+          "IND_OCCUPANCY": {
+            "frames_compared": 143,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_ACCUMULATION": {
+            "frames_compared": 132,
+            "exact_agreement_rate": 0.5758,
+            "weighted_kappa_vs_gt": 0.4975,
+            "macro_f1_vs_gt": 0.3812,
+            "gt_alert_rate": 0.5152,
+            "pred_alert_rate": 0.5152
+          },
+          "IND_MOVEMENT_REDUCTION": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_COUNTER_FLOW": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 0.4789,
+            "weighted_kappa_vs_gt": 0.4071,
+            "macro_f1_vs_gt": 0.4711,
+            "gt_alert_rate": 0.6127,
+            "pred_alert_rate": 0.7817
+          },
+          "IND_DIVERGENCE": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 0.3803,
+            "weighted_kappa_vs_gt": 0.6729,
+            "macro_f1_vs_gt": 0.4085,
+            "gt_alert_rate": 0.8662,
+            "pred_alert_rate": 0.9507
+          },
+          "IND_BOTTLENECK": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_FLOW_INSTABILITY": {
+            "frames_compared": 132,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_COMBINED_CONGESTION": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 0.6549,
+            "weighted_kappa_vs_gt": 0.2084,
+            "macro_f1_vs_gt": 0.594,
+            "gt_alert_rate": 0.3803,
+            "pred_alert_rate": 0.2324
+          }
+        },
+        "caveat": "Agreement vs GT trajectories proves measurement propagation robustness, NOT real-world human behavioural correctness."
+      }
+    },
+    "MOT20-02": {
+      "sequence_id": "MOT20-02",
+      "frames_evaluated": 50,
+      "sample_rate": 3,
+      "gt_reference_stats": {
+        "mean_count": 40.88,
+        "mean_sum_coverage": 0.2954,
+        "mean_union_coverage": 0.2174,
+        "mean_overlap_inflation_factor": 1.365,
+        "mean_speed_px_s": 54.51,
+        "mean_stagnant_ratio": 0.0181,
+        "mean_flow_order_param": 0.6305,
+        "mean_axial_order_param": 0.3584,
+        "mean_counterflow_ratio": 0.0849
+      },
+      "gt_indicator_state_distribution": {
+        "IND_OCCUPANCY": {
+          "NORMAL": 50
+        },
+        "IND_ACCUMULATION": {
+          "HIGH": 6,
+          "NORMAL": 4,
+          "CRITICAL": 15,
+          "ELEVATED": 14,
+          "INSUFFICIENT_DATA": 11
+        },
+        "IND_MOVEMENT_REDUCTION": {
+          "NORMAL": 49,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_COUNTER_FLOW": {
+          "NORMAL": 36,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 13
+        },
+        "IND_DIVERGENCE": {
+          "NORMAL": 24,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 25
+        },
+        "IND_BOTTLENECK": {
+          "NORMAL": 49,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_FLOW_INSTABILITY": {
+          "NORMAL": 39,
+          "INSUFFICIENT_DATA": 11
+        },
+        "IND_COMBINED_CONGESTION": {
+          "NORMAL": 27,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 22
+        }
+      },
+      "prediction_comparison": {
+        "common_frames": 50,
+        "measurement_errors_pred_vs_gt": {
+          "count": {
+            "gt_mean": 40.88,
+            "pred_mean": 31.62,
+            "mae": 9.26,
+            "rmse": 9.6737,
+            "bias": -9.26,
+            "pearson_r": 0.5037
+          },
+          "sum_cov": {
+            "gt_mean": 0.2954,
+            "pred_mean": 0.1943,
+            "mae": 0.1012,
+            "rmse": 0.1042,
+            "bias": -0.1012,
+            "pearson_r": 0.1456
+          },
+          "union_cov": {
+            "gt_mean": 0.2174,
+            "pred_mean": 0.1827,
+            "mae": 0.0359,
+            "rmse": 0.04,
+            "bias": -0.0347,
+            "pearson_r": 0.539
+          },
+          "speed_px_s": {
+            "gt_mean": 54.5068,
+            "pred_mean": 73.1164,
+            "mae": 18.834,
+            "rmse": 22.7303,
+            "bias": 18.6096,
+            "pearson_r": 0.6405
+          },
+          "stagnant_ratio": {
+            "gt_mean": 0.0181,
+            "pred_mean": 0.0121,
+            "mae": 0.0188,
+            "rmse": 0.0282,
+            "bias": -0.006,
+            "pearson_r": 0.2736
+          },
+          "flow_order_param": {
+            "gt_mean": 0.6305,
+            "pred_mean": 0.5364,
+            "mae": 0.1153,
+            "rmse": 0.1413,
+            "bias": -0.0942,
+            "pearson_r": 0.785
+          },
+          "counterflow_ratio": {
+            "gt_mean": 0.0849,
+            "pred_mean": 0.1319,
+            "mae": 0.0714,
+            "rmse": 0.0923,
+            "bias": 0.047,
+            "pearson_r": 0.5459
+          }
+        },
+        "indicator_agreement_pred_vs_gt": {
+          "IND_OCCUPANCY": {
+            "frames_compared": 50,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_ACCUMULATION": {
+            "frames_compared": 39,
+            "exact_agreement_rate": 0.1538,
+            "weighted_kappa_vs_gt": 0.2184,
+            "macro_f1_vs_gt": 0.1136,
+            "gt_alert_rate": 0.8974,
+            "pred_alert_rate": 0.4872
+          },
+          "IND_MOVEMENT_REDUCTION": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_COUNTER_FLOW": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 0.7347,
+            "weighted_kappa_vs_gt": 0.3939,
+            "macro_f1_vs_gt": 0.6933,
+            "gt_alert_rate": 0.2653,
+            "pred_alert_rate": 0.3673
+          },
+          "IND_DIVERGENCE": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 0.6939,
+            "weighted_kappa_vs_gt": 0.5854,
+            "macro_f1_vs_gt": 0.4954,
+            "gt_alert_rate": 0.5102,
+            "pred_alert_rate": 0.6939
+          },
+          "IND_BOTTLENECK": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_FLOW_INSTABILITY": {
+            "frames_compared": 39,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_COMBINED_CONGESTION": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 0.551,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.3553,
+            "gt_alert_rate": 0.449,
+            "pred_alert_rate": 0.0
+          }
+        },
+        "caveat": "Agreement vs GT trajectories proves measurement propagation robustness, NOT real-world human behavioural correctness."
+      }
+    },
+    "MOT20-03": {
+      "sequence_id": "MOT20-03",
+      "frames_evaluated": 250,
+      "sample_rate": 3,
+      "gt_reference_stats": {
+        "mean_count": 96.34,
+        "mean_sum_coverage": 0.4043,
+        "mean_union_coverage": 0.3382,
+        "mean_overlap_inflation_factor": 1.199,
+        "mean_speed_px_s": 29.1,
+        "mean_stagnant_ratio": 0.0152,
+        "mean_flow_order_param": 0.8039,
+        "mean_axial_order_param": 0.4705,
+        "mean_counterflow_ratio": 0.0237
+      },
+      "gt_indicator_state_distribution": {
+        "IND_OCCUPANCY": {
+          "ELEVATED": 250
+        },
+        "IND_ACCUMULATION": {
+          "HIGH": 34,
+          "NORMAL": 114,
+          "CRITICAL": 48,
+          "ELEVATED": 43,
+          "INSUFFICIENT_DATA": 11
+        },
+        "IND_MOVEMENT_REDUCTION": {
+          "NORMAL": 249,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_COUNTER_FLOW": {
+          "NORMAL": 249,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_DIVERGENCE": {
+          "NORMAL": 249,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_BOTTLENECK": {
+          "NORMAL": 249,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_FLOW_INSTABILITY": {
+          "NORMAL": 239,
+          "INSUFFICIENT_DATA": 11
+        },
+        "IND_COMBINED_CONGESTION": {
+          "NORMAL": 146,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 103
+        }
+      }
+    },
+    "MOT20-05": {
+      "sequence_id": "MOT20-05",
+      "frames_evaluated": 250,
+      "sample_rate": 3,
+      "gt_reference_stats": {
+        "mean_count": 189.76,
+        "mean_sum_coverage": 0.994,
+        "mean_union_coverage": 0.6452,
+        "mean_overlap_inflation_factor": 1.546,
+        "mean_speed_px_s": 42.11,
+        "mean_stagnant_ratio": 0.0596,
+        "mean_flow_order_param": 0.6225,
+        "mean_axial_order_param": 0.373,
+        "mean_counterflow_ratio": 0.1043
+      },
+      "gt_indicator_state_distribution": {
+        "IND_OCCUPANCY": {
+          "CRITICAL": 248,
+          "ELEVATED": 2
+        },
+        "IND_ACCUMULATION": {
+          "HIGH": 21,
+          "NORMAL": 165,
+          "CRITICAL": 15,
+          "ELEVATED": 38,
+          "INSUFFICIENT_DATA": 11
+        },
+        "IND_MOVEMENT_REDUCTION": {
+          "NORMAL": 249,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_COUNTER_FLOW": {
+          "NORMAL": 185,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 64
+        },
+        "IND_DIVERGENCE": {
+          "HIGH": 41,
+          "NORMAL": 109,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 99
+        },
+        "IND_BOTTLENECK": {
+          "NORMAL": 249,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_FLOW_INSTABILITY": {
+          "NORMAL": 228,
+          "INSUFFICIENT_DATA": 11,
+          "ELEVATED": 11
+        },
+        "IND_COMBINED_CONGESTION": {
+          "HIGH": 34,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 215
+        }
+      },
+      "prediction_comparison": {
+        "common_frames": 250,
+        "measurement_errors_pred_vs_gt": {
+          "count": {
+            "gt_mean": 189.764,
+            "pred_mean": 119.716,
+            "mae": 70.048,
+            "rmse": 70.6452,
+            "bias": -70.048,
+            "pearson_r": 0.2852
+          },
+          "sum_cov": {
+            "gt_mean": 0.994,
+            "pred_mean": 0.6051,
+            "mae": 0.389,
+            "rmse": 0.3912,
+            "bias": -0.389,
+            "pearson_r": 0.5057
+          },
+          "union_cov": {
+            "gt_mean": 0.6452,
+            "pred_mean": 0.5481,
+            "mae": 0.0971,
+            "rmse": 0.1002,
+            "bias": -0.0971,
+            "pearson_r": 0.781
+          },
+          "speed_px_s": {
+            "gt_mean": 42.1088,
+            "pred_mean": 60.5848,
+            "mae": 18.5675,
+            "rmse": 19.6818,
+            "bias": 18.476,
+            "pearson_r": 0.9267
+          },
+          "stagnant_ratio": {
+            "gt_mean": 0.0596,
+            "pred_mean": 0.043,
+            "mae": 0.0252,
+            "rmse": 0.0337,
+            "bias": -0.0166,
+            "pearson_r": 0.7707
+          },
+          "flow_order_param": {
+            "gt_mean": 0.6225,
+            "pred_mean": 0.4508,
+            "mae": 0.1717,
+            "rmse": 0.1864,
+            "bias": -0.1717,
+            "pearson_r": 0.9449
+          },
+          "counterflow_ratio": {
+            "gt_mean": 0.1043,
+            "pred_mean": 0.2011,
+            "mae": 0.1014,
+            "rmse": 0.1118,
+            "bias": 0.0968,
+            "pearson_r": 0.8483
+          }
+        },
+        "indicator_agreement_pred_vs_gt": {
+          "IND_OCCUPANCY": {
+            "frames_compared": 250,
+            "exact_agreement_rate": 0.008,
+            "weighted_kappa_vs_gt": 0.031,
+            "macro_f1_vs_gt": 0.3333,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 1.0
+          },
+          "IND_ACCUMULATION": {
+            "frames_compared": 239,
+            "exact_agreement_rate": 0.6025,
+            "weighted_kappa_vs_gt": 0.4318,
+            "macro_f1_vs_gt": 0.3794,
+            "gt_alert_rate": 0.3096,
+            "pred_alert_rate": 0.3473
+          },
+          "IND_MOVEMENT_REDUCTION": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_COUNTER_FLOW": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 0.5944,
+            "weighted_kappa_vs_gt": 0.3839,
+            "macro_f1_vs_gt": 0.3986,
+            "gt_alert_rate": 0.257,
+            "pred_alert_rate": 0.5743
+          },
+          "IND_DIVERGENCE": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 0.2932,
+            "weighted_kappa_vs_gt": 0.5506,
+            "macro_f1_vs_gt": 0.2374,
+            "gt_alert_rate": 0.5622,
+            "pred_alert_rate": 0.7952
+          },
+          "IND_BOTTLENECK": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_FLOW_INSTABILITY": {
+            "frames_compared": 239,
+            "exact_agreement_rate": 0.954,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.4882,
+            "gt_alert_rate": 0.046,
+            "pred_alert_rate": 0.0
+          },
+          "IND_COMBINED_CONGESTION": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 0.8233,
+            "weighted_kappa_vs_gt": 0.3745,
+            "macro_f1_vs_gt": 0.685,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 1.0
+          }
+        },
+        "caveat": "Agreement vs GT trajectories proves measurement propagation robustness, NOT real-world human behavioural correctness."
+      }
+    },
+    "PETS09-S2L1": {
+      "sequence_id": "PETS09-S2L1",
+      "frames_evaluated": 265,
+      "sample_rate": 3,
+      "gt_reference_stats": {
+        "mean_count": 5.6,
+        "mean_sum_coverage": 0.0337,
+        "mean_union_coverage": 0.0375,
+        "mean_overlap_inflation_factor": 0.897,
+        "mean_speed_px_s": 30.44,
+        "mean_stagnant_ratio": 0.0818,
+        "mean_flow_order_param": 0.4738,
+        "mean_axial_order_param": 0.7076,
+        "mean_counterflow_ratio": 0.1779
+      },
+      "gt_indicator_state_distribution": {
+        "IND_OCCUPANCY": {
+          "NORMAL": 265
+        },
+        "IND_ACCUMULATION": {
+          "NORMAL": 253,
+          "INSUFFICIENT_DATA": 3,
+          "ELEVATED": 9
+        },
+        "IND_MOVEMENT_REDUCTION": {
+          "NORMAL": 252,
+          "INSUFFICIENT_DATA": 1,
+          "ELEVATED": 12
+        },
+        "IND_COUNTER_FLOW": {
+          "HIGH": 48,
+          "NORMAL": 117,
+          "INSUFFICIENT_DATA": 6,
+          "ELEVATED": 94
+        },
+        "IND_DIVERGENCE": {
+          "HIGH": 54,
+          "NORMAL": 80,
+          "CRITICAL": 78,
+          "ELEVATED": 47,
+          "INSUFFICIENT_DATA": 6
+        },
+        "IND_BOTTLENECK": {
+          "NORMAL": 264,
+          "INSUFFICIENT_DATA": 1
+        },
+        "IND_FLOW_INSTABILITY": {
+          "HIGH": 6,
+          "NORMAL": 247,
+          "INSUFFICIENT_DATA": 3,
+          "ELEVATED": 9
+        },
+        "IND_COMBINED_CONGESTION": {
+          "NORMAL": 264,
+          "INSUFFICIENT_DATA": 1
+        }
+      },
+      "prediction_comparison": {
+        "common_frames": 12,
+        "measurement_errors_pred_vs_gt": {
+          "count": {
+            "gt_mean": 3.9167,
+            "pred_mean": 2.4167,
+            "mae": 1.5,
+            "rmse": 1.8257,
+            "bias": -1.5,
+            "pearson_r": 0.0738
+          },
+          "sum_cov": {
+            "gt_mean": 0.0242,
+            "pred_mean": 0.0163,
+            "mae": 0.0087,
+            "rmse": 0.0101,
+            "bias": -0.0078,
+            "pearson_r": 0.2327
+          },
+          "union_cov": {
+            "gt_mean": 0.0262,
+            "pred_mean": 0.0188,
+            "mae": 0.0084,
+            "rmse": 0.0095,
+            "bias": -0.0074,
+            "pearson_r": 0.3588
+          },
+          "speed_px_s": {
+            "gt_mean": 36.5625,
+            "pred_mean": 35.685,
+            "mae": 12.9108,
+            "rmse": 19.522,
+            "bias": -0.8775,
+            "pearson_r": 0.2761
+          },
+          "stagnant_ratio": {
+            "gt_mean": 0.0,
+            "pred_mean": 0.0,
+            "mae": 0.0,
+            "rmse": 0.0,
+            "bias": 0.0,
+            "pearson_r": null
+          },
+          "flow_order_param": {
+            "gt_mean": 0.4004,
+            "pred_mean": 0.3937,
+            "mae": 0.1974,
+            "rmse": 0.2276,
+            "bias": -0.0067,
+            "pearson_r": 0.8475
+          },
+          "counterflow_ratio": {
+            "gt_mean": 0.2542,
+            "pred_mean": 0.0278,
+            "mae": 0.2264,
+            "rmse": 0.2546,
+            "bias": -0.2264,
+            "pearson_r": 0.2449
+          }
+        },
+        "indicator_agreement_pred_vs_gt": {
+          "IND_OCCUPANCY": {
+            "frames_compared": 12,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_ACCUMULATION": {
+            "frames_compared": 9,
+            "exact_agreement_rate": 0.6667,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.4,
+            "gt_alert_rate": 0.3333,
+            "pred_alert_rate": 0.0
+          },
+          "IND_MOVEMENT_REDUCTION": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_COUNTER_FLOW": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 0.0909,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.0833,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 0.0909
+          },
+          "IND_DIVERGENCE": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 0.2727,
+            "weighted_kappa_vs_gt": 0.5888,
+            "macro_f1_vs_gt": 0.1964,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 0.7273
+          },
+          "IND_BOTTLENECK": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "IND_FLOW_INSTABILITY": {
+            "frames_compared": 9,
+            "exact_agreement_rate": 0.7778,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.4375,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.2222
+          },
+          "IND_COMBINED_CONGESTION": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          }
+        },
+        "caveat": "Agreement vs GT trajectories proves measurement propagation robustness, NOT real-world human behavioural correctness."
+      }
+    }
+  },
+  "perception_perturbation_summary": [
+    {
+      "perturbation": "missing_detection_dropout_15pct",
+      "target_scenario": "localized_bottleneck",
+      "occupancy_mean_delta": -0.0297,
+      "bottleneck_state_agreement": 1.0,
+      "stagnation_state_agreement": 1.0
+    },
+    {
+      "perturbation": "missing_detection_dropout_30pct",
+      "target_scenario": "localized_bottleneck",
+      "occupancy_mean_delta": -0.0699,
+      "bottleneck_state_agreement": 1.0,
+      "stagnation_state_agreement": 1.0
+    },
+    {
+      "perturbation": "missing_detection_dropout_50pct",
+      "target_scenario": "localized_bottleneck",
+      "occupancy_mean_delta": -0.1436,
+      "bottleneck_state_agreement": 0.9843,
+      "stagnation_state_agreement": 0.9948
+    },
+    {
+      "perturbation": "track_fragmentation_10pct",
+      "target_scenario": "disruptive_counterflow",
+      "counterflow_state_agreement": 1.0,
+      "insufficient_data_frames_counterflow": 1
+    },
+    {
+      "perturbation": "track_fragmentation_25pct",
+      "target_scenario": "disruptive_counterflow",
+      "counterflow_state_agreement": 0.5226,
+      "insufficient_data_frames_counterflow": 1
+    },
+    {
+      "perturbation": "localization_jitter_sigma_5px",
+      "target_scenario": "disruptive_counterflow",
+      "counterflow_state_agreement": 0.9899,
+      "instability_state_agreement": 1.0
+    },
+    {
+      "perturbation": "localization_jitter_sigma_12px",
+      "target_scenario": "disruptive_counterflow",
+      "counterflow_state_agreement": 0.8844,
+      "instability_state_agreement": 0.9032
+    }
+  ],
+  "spatial_calibration_pets2009": {
+    "dataset": "PETS2009-S2L1 View_001 (10-column 3D ground truth)",
+    "provenance_note": "PETS2009 S2.L1 10-column 3D world coordinates originate from Tsai pinhole/distortion camera model back-projection (View_001.xml) onto Z=0 (verified median 2D->3D consistency ~2.18 px). Therefore held-out error measures planar DLT projection consistency against camera-model-derived disjoint 3D checkpoints, NOT independent laser/total-station survey ground truth.",
+    "validation_scope": "PROJECTION_CONSISTENCY_VERIFICATION_NOT_INDEPENDENT_SURVEY",
+    "total_3d_observations": 4476,
+    "fit_gcp_count": 4,
+    "fit_reprojection_error_m": 0.0,
+    "calibrated_hull_area_m2": 266.34,
+    "matrix_validation": {
+      "is_valid": true,
+      "condition_number": 12365.382913110438,
+      "determinant": -0.4662807618022648,
+      "has_positive_determinant": false,
+      "area_distortion_ratio": 0.0011579535391616545,
+      "reprojection_error_m": 9.85887490124678e-15,
+      "errors": []
+    },
+    "independent_checkpoint_error": {
+      "checkpoint_count": 4472,
+      "mean_error_m": 0.0452,
+      "median_error_m": 0.0433,
+      "rmse_m": 0.0499,
+      "p90_error_m": 0.0722,
+      "max_error_m": 0.1327,
+      "in_hull_count": 4161,
+      "in_hull_mean_error_m": 0.0461,
+      "out_of_hull_count": 311,
+      "out_of_hull_mean_error_m": 0.0329
+    },
+    "control_point_perturbation_sensitivity": {
+      "gcp_noise_sigma_5px": {
+        "mean_checkpoint_error_m": 0.1975,
+        "rmse_m": 0.2336
+      },
+      "gcp_noise_sigma_10px": {
+        "mean_checkpoint_error_m": 0.3612,
+        "rmse_m": 0.431
+      }
+    },
+    "metric_velocity_validation_mps": {
+      "consecutive_steps_evaluated": 4455,
+      "gt_mean_speed_mps": 0.9468,
+      "projected_mean_speed_mps": 0.9399,
+      "speed_mae_mps": 0.1323,
+      "speed_rmse_mps": 0.1819,
+      "pearson_r": 0.9137
+    },
+    "example_calibrated_density_5peds_m2": 0.0188,
+    "degenerate_calibration_rejections": {
+      "collinear_points": true,
+      "bowtie_self_intersecting": true,
+      "insufficient_points": true
+    }
+  },
+  "indicator_validation_records": {
+    "IND_OCCUPANCY": {
+      "indicator_id": "IND_OCCUPANCY",
+      "evidence_level": "REFERENCE_MEASUREMENT_EVALUATED",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "measurement_accuracy_verified",
+        "controlled_scenario_verified",
+        "trajectory_reference_evaluated"
+      ],
+      "formula_version": "m6.v2.union_bbox_coverage",
+      "threshold_version": "m6.union.0.28_0.45_0.62",
+      "dataset_coverage": [
+        "MOT20-01",
+        "MOT20-02",
+        "MOT20-03",
+        "MOT20-05",
+        "PETS09-S2L1",
+        "CrowdDNA Controlled Physics Scenarios (14 types x dev/val/held_out)"
+      ],
+      "evaluation_methodology": "Paired trajectory-reference measurement audit (MOT20-01/02/03/05 & PETS2009 S2.L1) + sequence-disjoint dev/val/held_out controlled behavioural scenarios with block bootstrap.",
+      "sample_size": {
+        "controlled_heldout_frames": 3600,
+        "real_sequences_audited": 5
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 3600,
+          "tp": 999,
+          "fp": 0,
+          "fn": 0,
+          "tn": 2601,
+          "precision": 1.0,
+          "recall": 1.0,
+          "specificity": 1.0,
+          "f1": 1.0,
+          "balanced_accuracy": 1.0,
+          "auroc": 1.0,
+          "false_alarm_episodes": 0,
+          "false_alarm_episodes_per_min": 0.0,
+          "false_alarm_frames_per_min": 0.0,
+          "false_alarms_per_min": 0.0,
+          "mean_detection_delay_s": 0.0,
+          "mean_temporal_iou": 1.0,
+          "f1_block_bootstrap_95ci": {
+            "mean": 1.0,
+            "ci_lower": 1.0,
+            "ci_upper": 1.0
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 143,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-02": {
+            "frames_compared": 50,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-05": {
+            "frames_compared": 250,
+            "exact_agreement_rate": 0.008,
+            "weighted_kappa_vs_gt": 0.031,
+            "macro_f1_vs_gt": 0.3333,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 1.0
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 12,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    },
+    "IND_ACCUMULATION": {
+      "indicator_id": "IND_ACCUMULATION",
+      "evidence_level": "REFERENCE_MEASUREMENT_EVALUATED",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "measurement_accuracy_verified",
+        "controlled_scenario_verified",
+        "trajectory_reference_evaluated"
+      ],
+      "formula_version": "m6.v2.regional_ols_slope",
+      "threshold_version": "m5.default.1.0_2.5_4.0",
+      "dataset_coverage": [
+        "MOT20-01",
+        "MOT20-02",
+        "MOT20-03",
+        "MOT20-05",
+        "PETS09-S2L1",
+        "CrowdDNA Controlled Physics Scenarios (14 types x dev/val/held_out)"
+      ],
+      "evaluation_methodology": "Paired trajectory-reference measurement audit (MOT20-01/02/03/05 & PETS2009 S2.L1) + sequence-disjoint dev/val/held_out controlled behavioural scenarios with block bootstrap.",
+      "sample_size": {
+        "controlled_heldout_frames": 2790,
+        "real_sequences_audited": 5
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 2790,
+          "tp": 273,
+          "fp": 88,
+          "fn": 30,
+          "tn": 2399,
+          "precision": 0.7562,
+          "recall": 0.901,
+          "specificity": 0.9646,
+          "f1": 0.8223,
+          "balanced_accuracy": 0.9328,
+          "auroc": 0.9832,
+          "false_alarm_episodes": 8,
+          "false_alarm_episodes_per_min": 1.72,
+          "false_alarm_frames_per_min": 18.925,
+          "false_alarms_per_min": 1.72,
+          "mean_detection_delay_s": 1.0,
+          "mean_temporal_iou": 0.7398,
+          "f1_block_bootstrap_95ci": {
+            "mean": 0.8217,
+            "ci_lower": 0.7359,
+            "ci_upper": 0.8819
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 132,
+            "exact_agreement_rate": 0.5758,
+            "weighted_kappa_vs_gt": 0.4975,
+            "macro_f1_vs_gt": 0.3812,
+            "gt_alert_rate": 0.5152,
+            "pred_alert_rate": 0.5152
+          },
+          "MOT20-02": {
+            "frames_compared": 39,
+            "exact_agreement_rate": 0.1538,
+            "weighted_kappa_vs_gt": 0.2184,
+            "macro_f1_vs_gt": 0.1136,
+            "gt_alert_rate": 0.8974,
+            "pred_alert_rate": 0.4872
+          },
+          "MOT20-05": {
+            "frames_compared": 239,
+            "exact_agreement_rate": 0.6025,
+            "weighted_kappa_vs_gt": 0.4318,
+            "macro_f1_vs_gt": 0.3794,
+            "gt_alert_rate": 0.3096,
+            "pred_alert_rate": 0.3473
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 9,
+            "exact_agreement_rate": 0.6667,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.4,
+            "gt_alert_rate": 0.3333,
+            "pred_alert_rate": 0.0
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    },
+    "IND_MOVEMENT_REDUCTION": {
+      "indicator_id": "IND_MOVEMENT_REDUCTION",
+      "evidence_level": "REFERENCE_MEASUREMENT_EVALUATED",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "measurement_accuracy_verified",
+        "controlled_scenario_verified",
+        "trajectory_reference_evaluated"
+      ],
+      "formula_version": "m6.v2.ema_valid_kinematics_stagnation",
+      "threshold_version": "m5.default.0.40_0.65_0.85",
+      "dataset_coverage": [
+        "MOT20-01",
+        "MOT20-02",
+        "MOT20-03",
+        "MOT20-05",
+        "PETS09-S2L1",
+        "CrowdDNA Controlled Physics Scenarios (14 types x dev/val/held_out)"
+      ],
+      "evaluation_methodology": "Paired trajectory-reference measurement audit (MOT20-01/02/03/05 & PETS2009 S2.L1) + sequence-disjoint dev/val/held_out controlled behavioural scenarios with block bootstrap.",
+      "sample_size": {
+        "controlled_heldout_frames": 7164,
+        "real_sequences_audited": 5
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 7164,
+          "tp": 1002,
+          "fp": 9,
+          "fn": 27,
+          "tn": 6126,
+          "precision": 0.9911,
+          "recall": 0.9738,
+          "specificity": 0.9985,
+          "f1": 0.9824,
+          "balanced_accuracy": 0.9861,
+          "auroc": 0.9888,
+          "false_alarm_episodes": 9,
+          "false_alarm_episodes_per_min": 0.754,
+          "false_alarm_frames_per_min": 0.754,
+          "false_alarms_per_min": 0.754,
+          "mean_detection_delay_s": 0.3,
+          "mean_temporal_iou": 0.9646,
+          "f1_block_bootstrap_95ci": {
+            "mean": 0.9819,
+            "ci_lower": 0.9715,
+            "ci_upper": 0.9902
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-02": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-05": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    },
+    "IND_COUNTER_FLOW": {
+      "indicator_id": "IND_COUNTER_FLOW",
+      "evidence_level": "REFERENCE_MEASUREMENT_EVALUATED",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "measurement_accuracy_verified",
+        "controlled_scenario_verified",
+        "trajectory_reference_evaluated"
+      ],
+      "formula_version": "m6.v2.ema_cosine_opposing_stream",
+      "threshold_version": "m5.default.0.20_0.35_0.50",
+      "dataset_coverage": [
+        "MOT20-01",
+        "MOT20-02",
+        "MOT20-03",
+        "MOT20-05",
+        "PETS09-S2L1",
+        "CrowdDNA Controlled Physics Scenarios (14 types x dev/val/held_out)"
+      ],
+      "evaluation_methodology": "Paired trajectory-reference measurement audit (MOT20-01/02/03/05 & PETS2009 S2.L1) + sequence-disjoint dev/val/held_out controlled behavioural scenarios with block bootstrap.",
+      "sample_size": {
+        "controlled_heldout_frames": 5257,
+        "real_sequences_audited": 5
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 5257,
+          "tp": 615,
+          "fp": 0,
+          "fn": 285,
+          "tn": 4357,
+          "precision": 1.0,
+          "recall": 0.6833,
+          "specificity": 1.0,
+          "f1": 0.8119,
+          "balanced_accuracy": 0.8417,
+          "auroc": 0.8402,
+          "false_alarm_episodes": 0,
+          "false_alarm_episodes_per_min": 0.0,
+          "false_alarm_frames_per_min": 0.0,
+          "false_alarms_per_min": 0.0,
+          "mean_detection_delay_s": 0.1,
+          "mean_temporal_iou": 0.5297,
+          "f1_block_bootstrap_95ci": {
+            "mean": 0.8132,
+            "ci_lower": 0.7634,
+            "ci_upper": 0.8617
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 0.4789,
+            "weighted_kappa_vs_gt": 0.4071,
+            "macro_f1_vs_gt": 0.4711,
+            "gt_alert_rate": 0.6127,
+            "pred_alert_rate": 0.7817
+          },
+          "MOT20-02": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 0.7347,
+            "weighted_kappa_vs_gt": 0.3939,
+            "macro_f1_vs_gt": 0.6933,
+            "gt_alert_rate": 0.2653,
+            "pred_alert_rate": 0.3673
+          },
+          "MOT20-05": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 0.5944,
+            "weighted_kappa_vs_gt": 0.3839,
+            "macro_f1_vs_gt": 0.3986,
+            "gt_alert_rate": 0.257,
+            "pred_alert_rate": 0.5743
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 0.0909,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.0833,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 0.0909
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    },
+    "IND_DIVERGENCE": {
+      "indicator_id": "IND_DIVERGENCE",
+      "evidence_level": "REFERENCE_MEASUREMENT_EVALUATED",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "measurement_accuracy_verified",
+        "controlled_scenario_verified",
+        "trajectory_reference_evaluated"
+      ],
+      "formula_version": "m6.v3.ema_polar_disorder_with_axial_audit",
+      "threshold_version": "m5.default.0.40_0.60_0.80",
+      "dataset_coverage": [
+        "MOT20-01",
+        "MOT20-02",
+        "MOT20-03",
+        "MOT20-05",
+        "PETS09-S2L1",
+        "CrowdDNA Controlled Physics Scenarios (14 types x dev/val/held_out)"
+      ],
+      "evaluation_methodology": "Paired trajectory-reference measurement audit (MOT20-01/02/03/05 & PETS2009 S2.L1) + sequence-disjoint dev/val/held_out controlled behavioural scenarios with block bootstrap.",
+      "sample_size": {
+        "controlled_heldout_frames": 2976,
+        "real_sequences_audited": 5
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 2976,
+          "tp": 915,
+          "fp": 603,
+          "fn": 6,
+          "tn": 1452,
+          "precision": 0.6028,
+          "recall": 0.9935,
+          "specificity": 0.7066,
+          "f1": 0.7503,
+          "balanced_accuracy": 0.85,
+          "auroc": 0.8147,
+          "false_alarm_episodes": 6,
+          "false_alarm_episodes_per_min": 1.21,
+          "false_alarm_frames_per_min": 121.573,
+          "false_alarms_per_min": 1.21,
+          "mean_detection_delay_s": 0.1,
+          "mean_temporal_iou": 0.6566,
+          "f1_block_bootstrap_95ci": {
+            "mean": 0.7499,
+            "ci_lower": 0.7036,
+            "ci_upper": 0.7959
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 0.3803,
+            "weighted_kappa_vs_gt": 0.6729,
+            "macro_f1_vs_gt": 0.4085,
+            "gt_alert_rate": 0.8662,
+            "pred_alert_rate": 0.9507
+          },
+          "MOT20-02": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 0.6939,
+            "weighted_kappa_vs_gt": 0.5854,
+            "macro_f1_vs_gt": 0.4954,
+            "gt_alert_rate": 0.5102,
+            "pred_alert_rate": 0.6939
+          },
+          "MOT20-05": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 0.2932,
+            "weighted_kappa_vs_gt": 0.5506,
+            "macro_f1_vs_gt": 0.2374,
+            "gt_alert_rate": 0.5622,
+            "pred_alert_rate": 0.7952
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 0.2727,
+            "weighted_kappa_vs_gt": 0.5888,
+            "macro_f1_vs_gt": 0.1964,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 0.7273
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    },
+    "IND_BOTTLENECK": {
+      "indicator_id": "IND_BOTTLENECK",
+      "evidence_level": "CONTROLLED_SCENARIO_VERIFIED",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "controlled_scenario_verified"
+      ],
+      "formula_version": "m6.v3.union_concentration_slowdown",
+      "threshold_version": "m6.union.0.18_0.30_0.48",
+      "dataset_coverage": [
+        "CrowdDNA Controlled Physics Scenarios (14 types x dev/val/held_out)"
+      ],
+      "evaluation_methodology": "Evaluated on controlled dev/val/held_out physics scenarios; local real-world sequences (MOT20 & PETS2009) lack true geometric bottleneck constriction or stop-and-go wave GT events.",
+      "sample_size": {
+        "controlled_heldout_frames": 3582,
+        "real_sequences_audited": 0
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 3582,
+          "tp": 390,
+          "fp": 0,
+          "fn": 3,
+          "tn": 3189,
+          "precision": 1.0,
+          "recall": 0.9924,
+          "specificity": 1.0,
+          "f1": 0.9962,
+          "balanced_accuracy": 0.9962,
+          "auroc": 0.9958,
+          "false_alarm_episodes": 0,
+          "false_alarm_episodes_per_min": 0.0,
+          "false_alarm_frames_per_min": 0.0,
+          "false_alarms_per_min": 0.0,
+          "mean_detection_delay_s": 0.1,
+          "mean_temporal_iou": 0.9924,
+          "f1_block_bootstrap_95ci": {
+            "mean": 0.9961,
+            "ci_lower": 0.9912,
+            "ci_upper": 1.0
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-02": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-05": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    },
+    "IND_FLOW_INSTABILITY": {
+      "indicator_id": "IND_FLOW_INSTABILITY",
+      "evidence_level": "CONTROLLED_SCENARIO_VERIFIED",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "controlled_scenario_verified"
+      ],
+      "formula_version": "m6.v2.ema_window_speed_cv_with_indiv_audit",
+      "threshold_version": "m5.default.0.30_0.50_0.70",
+      "dataset_coverage": [
+        "CrowdDNA Controlled Physics Scenarios (14 types x dev/val/held_out)"
+      ],
+      "evaluation_methodology": "Evaluated on controlled dev/val/held_out physics scenarios; local real-world sequences (MOT20 & PETS2009) lack true geometric bottleneck constriction or stop-and-go wave GT events.",
+      "sample_size": {
+        "controlled_heldout_frames": 3348,
+        "real_sequences_audited": 0
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 3348,
+          "tp": 452,
+          "fp": 0,
+          "fn": 58,
+          "tn": 2838,
+          "precision": 1.0,
+          "recall": 0.8863,
+          "specificity": 1.0,
+          "f1": 0.9397,
+          "balanced_accuracy": 0.9431,
+          "auroc": 0.9801,
+          "false_alarm_episodes": 0,
+          "false_alarm_episodes_per_min": 0.0,
+          "false_alarm_frames_per_min": 0.0,
+          "false_alarms_per_min": 0.0,
+          "mean_detection_delay_s": 1.933,
+          "mean_temporal_iou": 0.8863,
+          "f1_block_bootstrap_95ci": {
+            "mean": 0.9401,
+            "ci_lower": 0.8989,
+            "ci_upper": 0.9729
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 132,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-02": {
+            "frames_compared": 39,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-05": {
+            "frames_compared": 239,
+            "exact_agreement_rate": 0.954,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.4882,
+            "gt_alert_rate": 0.046,
+            "pred_alert_rate": 0.0
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 9,
+            "exact_agreement_rate": 0.7778,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.4375,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.2222
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    },
+    "IND_COMBINED_CONGESTION": {
+      "indicator_id": "IND_COMBINED_CONGESTION",
+      "evidence_level": "UNVALIDATED_EXPERIMENTAL_HEURISTIC",
+      "achieved_dimensions": [
+        "mathematical_correctness",
+        "controlled_scenario_mechanics_checked"
+      ],
+      "formula_version": "m6.v2.union_renormalized_composite",
+      "threshold_version": "m6.union.0.35_0.60_0.80",
+      "dataset_coverage": [
+        "CrowdDNA Controlled Physics Scenarios (component & multi-factor mechanics only)"
+      ],
+      "evaluation_methodology": "Hand-weighted composite index checked for algebraic bounds, warmup missing-data propagation, and synthetic multi-factor response; component track audits do NOT validate composite alerts.",
+      "sample_size": {
+        "controlled_heldout_frames": 4776,
+        "real_sequences_audited": 0
+      },
+      "reported_metrics": {
+        "controlled_heldout": {
+          "evaluated_frames": 4776,
+          "tp": 303,
+          "fp": 621,
+          "fn": 0,
+          "tn": 3852,
+          "precision": 0.3279,
+          "recall": 1.0,
+          "specificity": 0.8612,
+          "f1": 0.4939,
+          "balanced_accuracy": 0.9306,
+          "auroc": 0.986,
+          "false_alarm_episodes": 9,
+          "false_alarm_episodes_per_min": 1.131,
+          "false_alarm_frames_per_min": 78.015,
+          "false_alarms_per_min": 1.131,
+          "mean_detection_delay_s": 0.0,
+          "mean_temporal_iou": 0.9902,
+          "f1_block_bootstrap_95ci": {
+            "mean": 0.4923,
+            "ci_lower": 0.3965,
+            "ci_upper": 0.5645
+          }
+        },
+        "trajectory_prediction_vs_gt_agreement": {
+          "MOT20-01": {
+            "frames_compared": 142,
+            "exact_agreement_rate": 0.6549,
+            "weighted_kappa_vs_gt": 0.2084,
+            "macro_f1_vs_gt": 0.594,
+            "gt_alert_rate": 0.3803,
+            "pred_alert_rate": 0.2324
+          },
+          "MOT20-02": {
+            "frames_compared": 49,
+            "exact_agreement_rate": 0.551,
+            "weighted_kappa_vs_gt": 0.0,
+            "macro_f1_vs_gt": 0.3553,
+            "gt_alert_rate": 0.449,
+            "pred_alert_rate": 0.0
+          },
+          "MOT20-05": {
+            "frames_compared": 249,
+            "exact_agreement_rate": 0.8233,
+            "weighted_kappa_vs_gt": 0.3745,
+            "macro_f1_vs_gt": 0.685,
+            "gt_alert_rate": 1.0,
+            "pred_alert_rate": 1.0
+          },
+          "PETS09-S2L1": {
+            "frames_compared": 11,
+            "exact_agreement_rate": 1.0,
+            "weighted_kappa_vs_gt": 1.0,
+            "macro_f1_vs_gt": 1.0,
+            "gt_alert_rate": 0.0,
+            "pred_alert_rate": 0.0
+          }
+        }
+      },
+      "human_validation_status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS",
+      "last_evaluation_provenance": "crowdflow_dna.benchmark.scientific_cli run-all"
+    }
+  },
+  "artifact_paths": {
+    "annotation_package": "data\\annotations\\m6\\m6_behavioral_annotation_package.json",
+    "annotation_template_csv": "data\\annotations\\m6\\m6_annotation_template.csv",
+    "annotation_blind_html_tool": "data\\annotations\\m6\\m6_blind_annotation_tool.html",
+    "annotation_instructions_md": "data\\annotations\\m6\\m6_blind_reviewer_instructions.md",
+    "dataset_registry": "data\\manifests\\m6_dataset_registry.json"
+  }
+}
