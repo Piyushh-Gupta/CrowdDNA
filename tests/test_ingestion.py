@@ -259,16 +259,41 @@ def test_frame_sampling_respects_sample_rate(
     mock_popen, mock_run, mock_which, ingestor: VideoIngestor, tmp_mp4: Path
 ) -> None:
     readable_frames = 25
-    mock_run.return_value = mock_ffprobe_result(frame_count=250)
-    mock_popen.return_value = mock_ffmpeg_process(readable_frames=readable_frames)
+    mock_run.return_value = mock_ffprobe_result(frame_count=readable_frames, fps=30)
+    probe = json.loads(mock_run.return_value.stdout)
+    probe["streams"][0]["time_base"] = "1/30"
+    probe["packets"] = [{"pts": i} for i in range(readable_frames)]
+    mock_run.return_value.stdout = json.dumps(probe)
+    expected_count = len(range(0, readable_frames, config.FRAME_SAMPLE_RATE))
+    mock_popen.return_value = mock_ffmpeg_process(readable_frames=expected_count)
     import time
     frames_iter, _ = ingestor.load(str(tmp_mp4), deadline=time.monotonic() + 10)
     frames = list(frames_iter)
 
-    expected_count = sum(
-        1 for i in range(readable_frames) if i % config.FRAME_SAMPLE_RATE == 0
-    )
     assert len(frames) == expected_count
+    command = mock_popen.call_args.args[0]
+    assert command[command.index("-vf") + 1] == rf"select=not(mod(n\,{config.FRAME_SAMPLE_RATE}))"
+    assert command[command.index("-fps_mode") + 1] == "passthrough"
+
+
+@patch("shutil.which", return_value="/usr/bin/ffmpeg")
+@patch("subprocess.run")
+@patch("subprocess.Popen")
+def test_irregular_packet_timestamps_keep_legacy_sampling(
+    mock_popen, mock_run, mock_which, ingestor: VideoIngestor, tmp_mp4: Path,
+) -> None:
+    """Keep the historical FFmpeg sync behavior for irregular input timing."""
+    mock_run.return_value = mock_ffprobe_result(width=2, height=2, fps=30, frame_count=4)
+    probe = json.loads(mock_run.return_value.stdout)
+    probe["streams"][0]["time_base"] = "1/30"
+    probe["packets"] = [{"pts": pts} for pts in (0, 2, 3, 4)]
+    mock_run.return_value.stdout = json.dumps(probe)
+    mock_popen.return_value = mock_ffmpeg_process(width=2, height=2, readable_frames=4)
+    import time
+
+    frames, _ = ingestor.load(str(tmp_mp4), deadline=time.monotonic() + 10)
+    assert len(list(frames)) == len(range(0, 4, config.FRAME_SAMPLE_RATE))
+    assert "-vf" not in mock_popen.call_args.args[0]
 
 @patch("shutil.which", return_value="/usr/bin/ffmpeg")
 @patch("subprocess.run")

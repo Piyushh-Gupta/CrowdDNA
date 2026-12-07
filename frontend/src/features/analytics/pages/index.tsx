@@ -175,16 +175,16 @@ export function AnalyticsPage() {
     const innerW = w - padX * 2;
     const innerH = h - padY * 2;
 
-    const maxVal = Math.max(
-      1,
-      ...timeline.map((t) =>
+    const maxVal = timeline.reduce(
+      (max, t) =>
         Math.max(
+          max,
           t.pedestrian_count ?? 0,
           t.active_tracks ?? 0,
           t.density_assisted_count ?? 0,
           t.density_map_count ?? 0,
         ),
-      ),
+      1,
     );
 
     const toPoint = (idx: number, val: number) => {

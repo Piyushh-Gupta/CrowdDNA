@@ -28,6 +28,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -37,8 +38,9 @@ import numpy as np
 
 
 from crowdflow_dna import config
-from crowdflow_dna.detection.detector import Yolov8Detector
+from crowdflow_dna.detection.detector import BoundingBox, Yolov8Detector
 from crowdflow_dna.errors import CrowdFlowError, ModelInferenceError
+from crowdflow_dna.evaluation.perception import compute_iou_matrix
 from crowdflow_dna.graph.graph_builder import GraphBuilder
 from crowdflow_dna.inference import (
     InferenceExecutionError,
@@ -71,6 +73,26 @@ from crowdflow_dna.indicators.engine import IndicatorEngine
 
 _ORIG_BYTE_TRACKER = ByteTracker
 _ORIG_FRAME_ANNOTATOR = FrameAnnotator
+
+
+def _match_track_confidences(
+    tracks: List[TrackItem], detections: List[BoundingBox],
+) -> Dict[int, Optional[float]]:
+    if not detections:
+        return {int(track.track_id): None for track in tracks}
+
+    detection_boxes = np.asarray(detections, dtype=np.float64)[:, :4]
+    confidences: Dict[int, Optional[float]] = {}
+    # Bound the temporary IoU arrays even when detections reach the configured cap.
+    for offset in range(0, len(tracks), 32):
+        chunk = tracks[offset:offset + 32]
+        track_boxes = np.asarray([track.bbox for track in chunk], dtype=np.float64)
+        overlaps = compute_iou_matrix(track_boxes, detection_boxes)
+        # argmax preserves the first detection on ties, as in the scalar loop.
+        for track, row in zip(chunk, overlaps):
+            best = int(row.argmax())
+            confidences[int(track.track_id)] = float(detections[best][4]) if row[best] > 0.0 else None
+    return confidences
 
 try:
     import torch
@@ -204,6 +226,7 @@ class CrowdFlowPipeline:
         visualization_mode: str = "track_id",
         show_boxes: bool = True,
         show_track_ids: bool = True,
+        cancel_event: Optional[Event] = None,
     ) -> None:
         """Initialise all pipeline components.
 
@@ -222,6 +245,7 @@ class CrowdFlowPipeline:
             use_density_estimator: Whether to enable CSRNet density estimation.
             density_weights_path: Optional path to CSRNet weights.
             counting_mode: Counting strategy ('discrete_tracking', 'standalone_density', or 'hybrid').
+            cancel_event: Optional job cancellation signal checked between frames.
 
         Raises:
             ModelNotFoundError: If ``model_path`` is provided but the file
@@ -232,6 +256,7 @@ class CrowdFlowPipeline:
                 incompatible.
         """
         self._ingestor = VideoIngestor()
+        self._cancel_event = cancel_event
         
         # Heavy components are deferred until run()
         self._detector: Optional[Yolov8Detector] = None
@@ -304,6 +329,11 @@ class CrowdFlowPipeline:
         """
         logger.info("Entering CrowdFlowPipeline.run() for video: %s", video_path)
 
+        started = time.perf_counter()
+        fallback_reasons: list[str] = []
+        cancel_event = getattr(self, "_cancel_event", None)
+        if cancel_event is not None and cancel_event.is_set():
+            raise CrowdFlowError("Video processing cancelled.")
         ingestion_timeout = float(getattr(config, "INGESTION_TIMEOUT_SECONDS", 120))
         deadline = time.monotonic() + ingestion_timeout
 
@@ -381,6 +411,7 @@ class CrowdFlowPipeline:
                         iou_threshold=det_iou,
                         max_det=det_max_det,
                     )
+                    fallback_reasons.append(f"Detector checkpoint {Path(det_model).name} failed to load")
                 else:
                     raise
 
@@ -417,6 +448,9 @@ class CrowdFlowPipeline:
                 )
             else:
                 self._tracker = ByteTracker()
+        elif isinstance(self._tracker, BoTSORTTracker):
+            self._tracker.frame_rate = effective_fps_for_tracker
+            self._tracker.reset()
         if self._annotator is None:
             self._annotator = FrameAnnotator(
                 visualization_mode=getattr(self, "_visualization_mode", "track_id"),
@@ -433,6 +467,7 @@ class CrowdFlowPipeline:
             self._density_estimator = CSRNetDensityEstimator(
                 weights_path=w_path,
                 target_resolution=(1280, 720),
+                prefer_mixed_precision=True,
             )
             if not self._density_estimator.is_ready:
                 if getattr(self, "_counting_mode", "discrete_tracking") in ("standalone_density", "hybrid"):
@@ -538,6 +573,8 @@ class CrowdFlowPipeline:
         # ----------------------------------------------------------------
         if not shutil.which("ffmpeg"):
             raise CrowdFlowError("ffmpeg executable not found in PATH for encoding output.")
+        if cancel_event is not None and cancel_event.is_set():
+            raise CrowdFlowError("Video processing cancelled.")
 
         output_path = self._create_output_file()
 
@@ -558,9 +595,14 @@ class CrowdFlowPipeline:
         ]
         
         encoder_stderr_file = tempfile.TemporaryFile()
-        encoder_process = subprocess.Popen(
-            encoder_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encoder_stderr_file
-        )
+        try:
+            encoder_process = subprocess.Popen(
+                encoder_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=encoder_stderr_file
+            )
+        except BaseException:
+            encoder_stderr_file.close()
+            Path(output_path).unlink(missing_ok=True)
+            raise
 
         frames_processed = 0
         mot_predictions: List[Dict[str, Any]] = []
@@ -571,8 +613,11 @@ class CrowdFlowPipeline:
         # ----------------------------------------------------------------
         # Stage 4: Per-frame Incremental Loop
         # ----------------------------------------------------------------
+        completed = False
         try:
             for frame_index, frame in enumerate(frames_iterator):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise CrowdFlowError("Video processing cancelled.")
                 if time.monotonic() > deadline:
                     raise CrowdFlowError("Global deadline exceeded during pipeline processing.")
 
@@ -598,7 +643,7 @@ class CrowdFlowPipeline:
                 # Write directly to encoder stdin
                 if encoder_process.stdin:
                     try:
-                        encoder_process.stdin.write(annotated.tobytes())
+                        encoder_process.stdin.write(memoryview(np.ascontiguousarray(annotated)).cast("B"))
                     except BrokenPipeError:
                         encoder_stderr_file.seek(0)
                         stderr_tail = encoder_stderr_file.read().decode(errors="replace")
@@ -669,49 +714,55 @@ class CrowdFlowPipeline:
                     if rss_after_first_frame is not None:
                         logger.info("[PIPELINE_MEM] RSS after first frame processing: %.2f MB", rss_after_first_frame)
 
+            if cancel_event is not None and cancel_event.is_set():
+                raise CrowdFlowError("Video processing cancelled.")
+            completed = True
         except CrowdFlowError as exc:
             logger.error("[Thread %s] run() exception handler: error on frame %d: %s", thread_id, frames_processed, exc)
-            if encoder_process.poll() is None:
-                encoder_process.terminate()
-            if os.path.exists(output_path):
-                os.remove(output_path)
             raise
 
         except Exception as exc:
             logger.error("[Thread %s] run() exception handler: unexpected error on frame %d: %s", thread_id, frames_processed, exc)
-            if encoder_process.poll() is None:
-                encoder_process.terminate()
-            # Clean up the partial output file
-            if os.path.exists(output_path):
-                os.remove(output_path)
             raise CrowdFlowError(f"Unexpected error on frame {frames_processed}: {exc}") from exc
             
         finally:
             # ----------------------------------------------------------------
             # Stage 5: Teardown Encoder Process
             # ----------------------------------------------------------------
-            if encoder_process.stdin:
-                encoder_process.stdin.close()
-                
             try:
-                # Calculate remaining time for encoder to finish writing MP4 trailing metadata
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    remaining = 1.0 # Give it a small grace period to die
-                
-                encoder_process.wait(timeout=remaining)
+                close_frames = getattr(frames_iterator, "close", None)
+                if close_frames is not None:
+                    close_frames()
+                if not completed and encoder_process.poll() is None:
+                    encoder_process.terminate()
+                if encoder_process.stdin:
+                    try:
+                        encoder_process.stdin.close()
+                    except BrokenPipeError as exc:
+                        if completed:
+                            raise CrowdFlowError("Encoder pipe closed while finalizing the video.") from exc
+                encoder_process.wait(timeout=max(1.0, deadline - time.monotonic()) if completed else 1.0)
             except subprocess.TimeoutExpired:
                 logger.error("FFmpeg encoder timed out. Killing process.")
                 encoder_process.kill()
                 encoder_process.wait()
-                if os.path.exists(output_path):
-                    os.remove(output_path)
-                raise CrowdFlowError("Encoder timed out finalizing the video.")
-                
-            if encoder_stderr_file:
+                if completed:
+                    completed = False
+                    raise CrowdFlowError("Encoder timed out finalizing the video.")
+            except Exception:
+                if encoder_process.poll() is None:
+                    encoder_process.kill()
+                    encoder_process.wait()
+                if completed:
+                    completed = False
+                    raise
+                logger.exception("Failed to clean up the interrupted pipeline.")
+            finally:
                 encoder_stderr_file.close()
+                if not completed:
+                    Path(output_path).unlink(missing_ok=True)
 
-            if isinstance(encoder_process.returncode, int) and encoder_process.returncode != 0:
+            if completed and isinstance(encoder_process.returncode, int) and encoder_process.returncode != 0:
                 if os.path.exists(output_path):
                     os.remove(output_path)
                 raise CrowdFlowError(f"FFmpeg encoder failed with exit code {encoder_process.returncode}")
@@ -729,6 +780,26 @@ class CrowdFlowPipeline:
         metadata["detector_imgsz"] = getattr(self._detector, "imgsz", None)
         metadata["detector_conf"] = getattr(self._detector, "_confidence_threshold", None)
         metadata["tracker_type"] = type(self._tracker).__name__
+        elapsed = time.perf_counter() - started
+        detector_device = getattr(self._detector, "device", None)
+        density_device = getattr(self._density_estimator, "safe_device", None)
+        metadata["performance"] = {
+            "detector_backend": "pytorch",
+            "detector_precision": "fp16" if getattr(self._detector, "half", False) else "fp32",
+            "detector_device": detector_device if isinstance(detector_device, str) else None,
+            "detector_batch_size": 1,
+            "density_device": str(density_device) if density_device is not None else None,
+            "density_precision": (
+                "fp16_autocast_fp32_sum" if getattr(self._density_estimator, "mixed_precision", False)
+                else "fp32" if density_device is not None else None
+            ),
+            "encoder": "libx264",
+            "sampling_interval": sample_rate,
+            "processing_seconds": round(elapsed, 4),
+            "analyzed_fps": round(frames_processed / elapsed, 4),
+            "source_realtime_factor": round(float(metadata.get("duration_seconds", frames_processed / effective_fps)) / elapsed, 4),
+            "fallback_reasons": fallback_reasons,
+        }
         if self._runtime is not None:
             metadata["backend"] = self._runtime.backend_name
             metadata["model_format"] = self._runtime.model_format
@@ -826,24 +897,10 @@ class CrowdFlowPipeline:
 
         src_frame_num = source_frame_index if source_frame_index is not None else (frame_index + 1)
         frame_mot: List[Dict[str, Any]] = []
-        track_confidences: Dict[int, Optional[float]] = {}
+        track_confidences = _match_track_confidences(tracks, detections)
         for trk in tracks:
             tx1, ty1, tx2, ty2 = trk.bbox
-            # Recover closest detection confidence for MOT export and confidence visualization
-            det_conf = 0.0
-            best_iou = 0.0
-            area_t = max(0.0, tx2 - tx1) * max(0.0, ty2 - ty1)
-            for dx1, dy1, dx2, dy2, conf, _ in detections:
-                ix1, iy1 = max(tx1, dx1), max(ty1, dy1)
-                ix2, iy2 = min(tx2, dx2), min(ty2, dy2)
-                inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-                if inter > 0.0:
-                    union = area_t + max(0.0, dx2 - dx1) * max(0.0, dy2 - dy1) - inter
-                    iou = inter / union if union > 0.0 else 0.0
-                    if iou > best_iou:
-                        best_iou = iou
-                        det_conf = float(conf)
-            track_confidences[int(trk.track_id)] = det_conf if best_iou > 0.0 else None
+            det_conf = track_confidences[int(trk.track_id)]
             frame_mot.append(
                 {
                     "frame": int(src_frame_num),
@@ -852,7 +909,7 @@ class CrowdFlowPipeline:
                     "y": round(float(ty1), 2),
                     "w": round(max(0.0, float(tx2 - tx1)), 2),
                     "h": round(max(0.0, float(ty2 - ty1)), 2),
-                    "conf": round(det_conf, 4),
+                    "conf": round(det_conf if det_conf is not None else 0.0, 4),
                 }
             )
 

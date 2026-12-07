@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
 import type { JobResponse } from '../../../api/types';
@@ -35,8 +35,6 @@ export default function DashboardPage() {
     }
   });
 
-  const pollingRef = useRef<number | null>(null);
-
   // Sync with persistent jobs from server
   useEffect(() => {
     apiClient
@@ -67,12 +65,10 @@ export default function DashboardPage() {
 
   // Fetch job by ID
   const fetchJob = useCallback(
-    async (id: string, isSilentPoll = false) => {
+    async (id: string, signal?: AbortSignal) => {
       if (!id.trim()) return;
-      if (!isSilentPoll) {
-        setLoading(true);
-        setJobFetchError(null);
-      }
+      setLoading(true);
+      setJobFetchError(null);
 
       // Check for demo mock job
       if (id === SAMPLE_JOB_RESULT.job_id) {
@@ -83,16 +79,17 @@ export default function DashboardPage() {
       }
 
       try {
-        const data = await apiClient.getJob(id.trim());
+        const data = await apiClient.getJob(id.trim(), signal);
+        if (signal?.aborted) return;
         setCurrentJob(data);
         recordRecentJob(id.trim());
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Job retrieval failed';
-        if (!isSilentPoll) {
+        if (!signal?.aborted) {
           setJobFetchError(msg);
         }
       } finally {
-        if (!isSilentPoll) {
+        if (!signal?.aborted) {
           setLoading(false);
         }
       }
@@ -102,38 +99,51 @@ export default function DashboardPage() {
 
   // Handle URL query parameter changes
   useEffect(() => {
+    const controller = new AbortController();
     if (urlJobId) {
       setJobIdInput(urlJobId);
-      fetchJob(urlJobId);
+      void fetchJob(urlJobId, controller.signal);
     } else {
       setCurrentJob(null);
+      setLoading(false);
     }
+    return () => controller.abort();
   }, [urlJobId, fetchJob]);
 
   // Polling for queued/running jobs
+  const pendingJobId =
+    currentJob?.job_id === urlJobId &&
+    (currentJob.status === 'queued' || currentJob.status === 'running')
+      ? currentJob.job_id
+      : null;
   useEffect(() => {
-    if (currentJob && (currentJob.status === 'queued' || currentJob.status === 'running')) {
-      pollingRef.current = window.setInterval(() => {
-        fetchJob(currentJob.job_id, true);
-      }, 3000);
-    } else {
-      if (pollingRef.current) {
-        clearInterval(pollingRef.current);
-        pollingRef.current = null;
+    if (!pendingJobId) return;
+    const controller = new AbortController();
+    const poll = async () => {
+      try {
+        const job = await apiClient.getJob(pendingJobId, controller.signal);
+        if (controller.signal.aborted) return;
+        setCurrentJob((current) =>
+          current?.job_id === pendingJobId &&
+          (current.status === 'queued' || current.status === 'running') ? job : current,
+        );
+        if (job.status !== 'queued' && job.status !== 'running') return;
+      } catch {
+        // Retry transient polling failures while this job is selected.
       }
-    }
-
-    return () => {
-      if (pollingRef.current) {
-        clearInterval(pollingRef.current);
-      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, 3000);
     };
-  }, [currentJob, fetchJob]);
+    let timer = window.setTimeout(poll, 3000);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [pendingJobId]);
 
   const handleLoadJob = (id: string) => {
     setSearchParams({ job_id: id });
     setJobIdInput(id);
-    fetchJob(id);
+    if (id === urlJobId) void fetchJob(id);
   };
 
   const handleCancelJob = async (id: string) => {

@@ -119,6 +119,7 @@ class CSRNetDensityEstimator:
         weights_path: Optional[Union[str, Path]] = None,
         device: Optional[Union[str, torch.device]] = None,
         target_resolution: Optional[Tuple[int, int]] = (640, 360),
+        prefer_mixed_precision: bool = False,
     ) -> None:
         """Initializes the CSRNet estimator.
 
@@ -127,10 +128,16 @@ class CSRNetDensityEstimator:
             device: Requested device or None for safe device detection.
             target_resolution: Optional (width, height) to resize input before
                 inference for throughput acceleration. Set to None for native resolution.
+            prefer_mixed_precision: Enable the verified Blackwell mixed precision path.
         """
         self.weights_path = Path(weights_path) if weights_path else None
         self.target_resolution = target_resolution
         self.safe_device = get_safe_device(device)
+        self.mixed_precision = (
+            prefer_mixed_precision
+            and self.safe_device.type == "cuda"
+            and torch.cuda.get_device_capability(self.safe_device) == (12, 0)
+        )
         self.is_ready = False
         self.error_reason: Optional[str] = None
         self.model: Optional[CSRNet] = None
@@ -182,6 +189,8 @@ class CSRNetDensityEstimator:
                 logger.warning("CSRNet unexpected keys: %s", unexpected)
 
             model.to(self.safe_device)
+            if self.mixed_precision:
+                model.to(memory_format=torch.channels_last)
             model.eval()
             self.model = model
             self.is_ready = True
@@ -244,8 +253,14 @@ class CSRNetDensityEstimator:
         # Transform to normalized PyTorch tensor
         tensor = self._transform(pil_img).unsqueeze(0).to(self.safe_device)
 
-        with torch.no_grad():
-            out_tensor = self.model(tensor)
+        with torch.inference_mode():
+            if self.mixed_precision:
+                tensor = tensor.contiguous(memory_format=torch.channels_last)
+                with torch.autocast("cuda", dtype=torch.float16):
+                    out_tensor = self.model(tensor)
+                out_tensor = out_tensor.float()
+            else:
+                out_tensor = self.model(tensor)
             # Density counts are non-negative; ReLU clamp any small negative artifacts
             out_tensor = torch.clamp(out_tensor, min=0.0)
             total_count = float(torch.sum(out_tensor).item())

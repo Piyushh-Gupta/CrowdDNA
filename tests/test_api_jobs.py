@@ -836,6 +836,31 @@ def test_submit_inference_with_density_estimation_flag(
     assert submitted_kwargs.get("enable_density_estimation") is True
 
 
+def test_job_history_summary_preserves_full_result(
+    client: TestClient, clean_job_manager: JobManager,
+) -> None:
+    """Summary mode retains the peak and leaves timeline and MOT exports intact."""
+    response = clean_job_manager.submit_job(
+        video_path="sample.mp4",
+        task_fn=lambda **kw: InferenceResultDTO(
+            timeline=[{"frame_index": 0, "density_assisted_count": 4, "pedestrian_count": 9}],
+            mot_predictions=[{"frame": 1, "track_id": 1}],
+        ),
+    )
+    future = clean_job_manager._jobs[response.job_id].future
+    assert future is not None
+    future.result(timeout=2)
+    summary = client.get("/jobs?summary=true").json()[0]["result"]
+    assert summary["peak_count"] == 4
+    assert summary["timeline"] == []
+    assert summary["mot_predictions"] == []
+    assert summary["has_mot_predictions"] is True
+
+    full = client.get(f"/jobs/{response.job_id}").json()["result"]
+    assert len(full["timeline"]) == 1
+    assert len(full["mot_predictions"]) == 1
+
+
 def test_list_jobs_endpoint(client: TestClient, clean_job_manager: JobManager):
     """Test GET /jobs lists jobs sorted by creation time."""
     resp1 = clean_job_manager.submit_job(video_path="v1.mp4", task_fn=lambda **kw: None)
