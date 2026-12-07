@@ -5,20 +5,24 @@ the FastAPI application, registers API routes, sets up OpenAPI metadata,
 and establishes universal error handling returning standardized ErrorResponse models.
 """
 
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 import logging
 import os
 from pathlib import Path
 from typing import Any, List, Union
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from crowdflow_dna.api.routes.inference import router as inference_router
+from crowdflow_dna.api.routes.live import router as live_router, stop_live_sessions
 from crowdflow_dna.api.routes.system import router as system_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
 from crowdflow_dna.errors import (
@@ -250,13 +254,25 @@ def create_app(
     # Register routers
     app.include_router(system_router)
     app.include_router(inference_router)
+    app.include_router(live_router)
+    application_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def live_lifespan(application: FastAPI) -> AsyncIterator[Mapping[str, Any] | None]:
+        async with application_lifespan(application) as state:
+            try:
+                yield state
+            finally:
+                await run_in_threadpool(stop_live_sessions)
+
+    app.router.lifespan_context = live_lifespan
 
     # Register universal exception handlers
     register_exception_handlers(app)
 
     # Mount compiled frontend static distribution if explicitly enabled (e.g. run_app.py)
     if os.environ.get("CROWDDNA_SERVE_STATIC") == "1":
-        dist_dir = Path("frontend/dist")
+        dist_dir = Path("frontend/dist").resolve()
         index_file = dist_dir / "index.html"
         if dist_dir.is_dir() and index_file.is_file():
             from fastapi.staticfiles import StaticFiles
@@ -268,7 +284,9 @@ def create_app(
             @app.get("/{full_path:path}", include_in_schema=False)
             async def serve_spa_frontend(full_path: str) -> FileResponse:
                 """Serve frontend single-page application routes."""
-                target = dist_dir / full_path
+                target = (dist_dir / full_path).resolve()
+                if not target.is_relative_to(dist_dir):
+                    raise HTTPException(status_code=404, detail="Frontend asset not found.")
                 if full_path and target.is_file():
                     return FileResponse(str(target))
                 return FileResponse(str(index_file))

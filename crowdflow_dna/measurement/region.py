@@ -135,6 +135,10 @@ class RegionManager:
         self._seen_track_ids.clear()
         self._track_vel_ema.clear()
 
+    def prune_live_history(self, retained_ids: set[int]) -> None:
+        """Retain motion history only for tracks that can still be associated."""
+        self._seen_track_ids.intersection_update(retained_ids)
+
     def add_region(self, region: PolygonRegion) -> None:
         """Registers a region of interest."""
         self._regions[region.region_id] = region

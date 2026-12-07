@@ -159,12 +159,14 @@ class PedestrianCounter:
         """
         self.fps = max(0.1, float(fps))
         self._all_seen_track_ids: Set[int] = set()
+        self._retired_identity_count = 0
         self._previous_active_ids: Set[int] = set()
         self._frame_history: Dict[int, FrameCountMeasurement] = {}
 
     def reset(self) -> None:
         """Resets the internal tracking state."""
         self._all_seen_track_ids.clear()
+        self._retired_identity_count = 0
         self._previous_active_ids.clear()
         self._frame_history.clear()
 
@@ -202,7 +204,7 @@ class PedestrianCounter:
                 timestamp_s=t_s,
                 raw_detection_count=0,
                 active_track_count=0,
-                unique_ids_to_date=len(self._all_seen_track_ids),
+                unique_ids_to_date=self.total_unique_identities,
                 status=MeasurementStatus.MISSING_DATA,
                 quality_score=0.0,
                 density_map_count=None,
@@ -227,7 +229,7 @@ class PedestrianCounter:
 
         # 3. Update cumulative unique identities
         self._all_seen_track_ids.update(current_active_ids)
-        unique_to_date = len(self._all_seen_track_ids)
+        unique_to_date = self.total_unique_identities
 
         # 4. Compute frame quality score based on mean detection confidence
         if raw_det_count > 0:
@@ -278,7 +280,14 @@ class PedestrianCounter:
     @property
     def total_unique_identities(self) -> int:
         """Returns the total number of unique pedestrian identities seen."""
-        return len(self._all_seen_track_ids)
+        return self._retired_identity_count + len(self._all_seen_track_ids)
+
+    def prune_live_history(self, retained_ids: set[int]) -> None:
+        """Discard expired IDs and frame history while retaining the cumulative count."""
+        previous_size = len(self._all_seen_track_ids)
+        self._all_seen_track_ids.intersection_update(retained_ids)
+        self._retired_identity_count += previous_size - len(self._all_seen_track_ids)
+        self._frame_history.clear()
 
     def get_history(self) -> Dict[int, FrameCountMeasurement]:
         """Returns the historical count measurements keyed by frame index."""

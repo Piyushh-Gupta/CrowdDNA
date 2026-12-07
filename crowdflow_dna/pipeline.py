@@ -21,6 +21,7 @@ neutral grey. This satisfies the Phase 7/8 Definition of Done.
 """
 
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -356,217 +357,9 @@ class CrowdFlowPipeline:
 
         thread_id = __import__('threading').get_ident()
 
-        # ----------------------------------------------------------------
-        # Stage 1.5: Deferred Initialization of Heavy Models
-        # ----------------------------------------------------------------
-        rss_before_init = get_rss_mb()
-        if rss_before_init is not None:
-            logger.info("[PIPELINE_MEM] RSS before heavy model init: %.2f MB", rss_before_init)
-
-        if self._detector is None:
-            logger.info("Initialising heavy pipeline components (Detector, Tracker, Models)...")
-            raw_det_model = self._detector_model_path or getattr(
-                config, "DETECTOR_MODEL_PATH", "yolov8n.pt"
-            )
-            repo_root = Path(__file__).resolve().parent.parent
-            det_candidate = Path(raw_det_model)
-            det_model = (
-                str(repo_root / raw_det_model)
-                if (not det_candidate.is_absolute() and not det_candidate.exists() and (repo_root / raw_det_model).is_file())
-                else str(raw_det_model)
-            )
-            det_conf = (
-                self._detector_conf
-                if self._detector_conf is not None
-                else float(config.CONFIDENCE_THRESHOLD)
-            )
-            det_iou = float(getattr(config, "NMS_IOU_THRESHOLD", 0.65))
-            det_max_det = int(getattr(config, "DETECTOR_MAX_DET", 1000))
-            try:
-                self._detector = Yolov8Detector(
-                    model_path=det_model,
-                    conf_threshold=det_conf,
-                    imgsz=self._detector_imgsz,
-                    iou_threshold=det_iou,
-                    max_det=det_max_det,
-                )
-            except ModelInferenceError:
-                raw_fallback = getattr(config, "DETECTOR_FALLBACK_MODEL_PATH", "yolov8n.pt")
-                fb_candidate = Path(raw_fallback)
-                fallback_model = (
-                    str(repo_root / raw_fallback)
-                    if (not fb_candidate.is_absolute() and not fb_candidate.exists() and (repo_root / raw_fallback).is_file())
-                    else str(raw_fallback)
-                )
-                if det_model != fallback_model:
-                    logger.warning(
-                        "Failed to load detector '%s'; falling back cleanly to '%s'.",
-                        det_model,
-                        fallback_model,
-                    )
-                    self._detector = Yolov8Detector(
-                        model_path=fallback_model,
-                        conf_threshold=det_conf,
-                        imgsz=self._detector_imgsz,
-                        iou_threshold=det_iou,
-                        max_det=det_max_det,
-                    )
-                    fallback_reasons.append(f"Detector checkpoint {Path(det_model).name} failed to load")
-                else:
-                    raise
-
-        effective_fps_for_tracker = max(
-            1, int(round(input_fps / max(1, sample_rate)))
-        )
-        if self._tracker is None:
-            requested_tracker = (
-                self._tracker_type
-                or ("two_stage_bytetrack" if getattr(self, "_use_two_stage_tracker", False) else getattr(config, "TRACKER_TYPE", "botsort"))
-            ).lower()
-            if ByteTracker is not _ORIG_BYTE_TRACKER:
-                self._tracker = ByteTracker()
-            elif requested_tracker == "botsort":
-                self._tracker = BoTSORTTracker(
-                    track_high_thresh=float(getattr(config, "TRACKER_HIGH_THRESH", 0.16)),
-                    track_low_thresh=float(getattr(config, "TRACKER_LOW_THRESH", 0.10)),
-                    new_track_thresh=float(getattr(config, "TRACKER_NEW_THRESH", 0.14)),
-                    track_buffer=int(getattr(config, "TRACKER_BUFFER", 45)),
-                    match_thresh=float(getattr(config, "TRACKER_MATCH_THRESH", 0.88)),
-                    frame_rate=effective_fps_for_tracker,
-                    fuse_score=bool(getattr(config, "TRACKER_FUSE_SCORE", False)),
-                )
-            elif requested_tracker == "two_stage_bytetrack" or getattr(self, "_use_two_stage_tracker", False):
-                self._tracker = TwoStageByteTracker(
-                    track_high_thresh=float(getattr(config, "TRACKER_HIGH_THRESH", 0.16)),
-                    track_low_thresh=float(getattr(config, "TRACKER_LOW_THRESH", 0.10)),
-                    new_track_thresh=float(getattr(config, "TRACKER_NEW_THRESH", 0.14)),
-                    track_buffer=int(getattr(config, "TRACKER_BUFFER", 45)),
-                    match_thresh=float(getattr(config, "TRACKER_MATCH_THRESH", 0.88)),
-                    frame_rate=effective_fps_for_tracker,
-                    occlusion_grace_frames=0,
-                    frame_bounds=(int(metadata["width"]), int(metadata["height"])),
-                )
-            else:
-                self._tracker = ByteTracker()
-        elif isinstance(self._tracker, BoTSORTTracker):
-            self._tracker.frame_rate = effective_fps_for_tracker
-            self._tracker.reset()
-        if self._annotator is None:
-            self._annotator = FrameAnnotator(
-                visualization_mode=getattr(self, "_visualization_mode", "track_id"),
-                show_boxes=getattr(self, "_show_boxes", True),
-                show_track_ids=getattr(self, "_show_track_ids", True),
-            )
-        if self._timeline is None:
-            self._timeline = TimelineBuilder()
-
-        if getattr(self, "_use_density_estimator", False) and getattr(self, "_density_estimator", None) is None:
-            from crowdflow_dna.density.csrnet import CSRNetDensityEstimator
-            default_weights = Path(__file__).resolve().parent.parent / "models" / "density" / "csrnet_shanghaitech.pth"
-            w_path = getattr(self, "_density_weights_path", None) or default_weights
-            self._density_estimator = CSRNetDensityEstimator(
-                weights_path=w_path,
-                target_resolution=(1280, 720),
-                prefer_mixed_precision=True,
-            )
-            if not self._density_estimator.is_ready:
-                if getattr(self, "_counting_mode", "discrete_tracking") in ("standalone_density", "hybrid"):
-                    raise ModelInferenceError(
-                        f"Requested counting mode '{self._counting_mode}' requires a ready density model, "
-                        f"but initialization failed: {self._density_estimator.error_reason}"
-                    )
-                logger.warning(
-                    "Density estimator requested but unready: %s. Falling back to discrete tracking.",
-                    self._density_estimator.error_reason,
-                )
-            
-        if self._model_path is not None and self._runtime is None:
-            self._runtime = InferenceRuntime()
-            self._runtime.load_model(self._model_path, version=self._model_version)
-            self._seq_buffer = SequenceBuffer(window_size=self._window_size)
-            logger.info(
-                "CrowdFlowPipeline initialised in inference mode: %s (window=%d)",
-                self._model_path,
-                self._window_size,
-            )
-        elif self._model_path is None and self._runtime is None:
-            logger.info("CrowdFlowPipeline initialised in dummy mode (no model).")
-
-        rss_after_init = get_rss_mb()
-        if rss_after_init is not None:
-            logger.info("[PIPELINE_MEM] RSS after heavy model init: %.2f MB", rss_after_init)
-            if rss_before_init is not None:
-                logger.info("[PIPELINE_MEM] Model init memory cost: %.2f MB", rss_after_init - rss_before_init)
-
-        # ----------------------------------------------------------------
-        # Stage 2: Build GraphBuilder with normalised proximity radius
-        # ----------------------------------------------------------------
-        width: int = metadata["width"]
-        height: int = metadata["height"]
-        min_dim = min(width, height)
-
-        raw_radius = float(config.PROXIMITY_RADIUS)
-        if self._calibration_config.enabled:
-            # Metric space expects the physical 2.0m radius from training
-            final_radius = 2.0
-            logger.info("Calibration enabled: using metric PROXIMITY_RADIUS=%.1f m", final_radius)
-        else:
-            norm_radius = raw_radius / min_dim if min_dim > 0 else 1.0
-            if norm_radius > 1.0:
-                logger.warning(
-                    "Normalised proximity radius %.4f > 1.0 (frame %dx%d, "
-                    "PROXIMITY_RADIUS=%.1f). Clamping to 1.0.",
-                    norm_radius,
-                    width,
-                    height,
-                    raw_radius,
-                )
-                norm_radius = 1.0
-            final_radius = norm_radius
-
-        graph_builder = GraphBuilder(proximity_radius=final_radius)
-
-        # ----------------------------------------------------------------
-        # Stage 3: Reset stateful components for this run
-        # ----------------------------------------------------------------
-        self._timeline.reset()
-        if self._seq_buffer is not None:
-            self._seq_buffer.reset()
-
-        # Calculate exact effective FPS based on source FPS and sample rate
-        input_fps = float(metadata.get("fps", 30.0))
-        sample_rate = max(1, int(metadata.get("sample_rate", 1)))
-        effective_fps = input_fps / float(sample_rate) if input_fps > 0 else 1.0
+        graph_builder, effective_fps = self._prepare_analysis(metadata, fallback_reasons)
+        width, height = metadata["width"], metadata["height"]
         output_fps = max(1.0, effective_fps)
-        self._dt = 1.0 / effective_fps if effective_fps > 0 else 0.1
-
-        # Initialize or reset unified measurement and indicator engines
-        homography = getattr(self._calibrator, "homography", None) if self._calibration_config.enabled else None
-        calibrated_area_m2 = self._calibrator.calibrated_area_m2 if self._calibration_config.enabled else None
-        calib_prov = getattr(self._calibrator, "calibration_method", "uncalibrated") if self._calibration_config.enabled else "uncalibrated"
-
-        active_regions = getattr(self, "_regions", None) or [
-            PolygonRegion(
-                region_id="global_scene",
-                name="Full Scene ROI",
-                polygon_points=[
-                    (0.0, 0.0),
-                    (float(width), 0.0),
-                    (float(width), float(height)),
-                    (0.0, float(height)),
-                ],
-            )
-        ]
-        self._measurement_engine = MeasurementEngine(
-            fps=max(0.1, effective_fps),
-            image_width=width,
-            image_height=height,
-            regions=active_regions,
-            calibrated_homography=homography,
-            calibrated_area_m2=calibrated_area_m2,
-            calibration_provenance=calib_prov,
-        )
-        self._indicator_engine = IndicatorEngine()
 
         # ----------------------------------------------------------------
         # Stage 3.5: Set up FFmpeg Output Encoder
@@ -848,6 +641,230 @@ class CrowdFlowPipeline:
         logger.info("[Thread %s] Exiting CrowdFlowPipeline.run() successfully", thread_id)
         return result
 
+    def _prepare_analysis(
+        self, metadata: Dict[str, Any], fallback_reasons: list[str], *, live: bool = False,
+    ) -> tuple[GraphBuilder, float]:
+        """Initialize shared inference models and reset observation state."""
+        input_fps = float(metadata.get("fps", 30.0))
+        sample_rate = int(metadata.get("sample_rate", 5))
+        # ----------------------------------------------------------------
+        # Stage 1.5: Deferred Initialization of Heavy Models
+        # ----------------------------------------------------------------
+        rss_before_init = get_rss_mb()
+        if rss_before_init is not None:
+            logger.info("[PIPELINE_MEM] RSS before heavy model init: %.2f MB", rss_before_init)
+
+        if self._detector is None:
+            logger.info("Initialising heavy pipeline components (Detector, Tracker, Models)...")
+            raw_det_model = self._detector_model_path or getattr(
+                config, "DETECTOR_MODEL_PATH", "yolov8n.pt"
+            )
+            repo_root = Path(__file__).resolve().parent.parent
+            det_candidate = Path(raw_det_model)
+            det_model = (
+                str(repo_root / raw_det_model)
+                if (not det_candidate.is_absolute() and not det_candidate.exists() and (repo_root / raw_det_model).is_file())
+                else str(raw_det_model)
+            )
+            det_conf = (
+                self._detector_conf
+                if self._detector_conf is not None
+                else float(config.CONFIDENCE_THRESHOLD)
+            )
+            det_iou = float(getattr(config, "NMS_IOU_THRESHOLD", 0.65))
+            det_max_det = int(getattr(config, "DETECTOR_MAX_DET", 1000))
+            try:
+                self._detector = Yolov8Detector(
+                    model_path=det_model,
+                    conf_threshold=det_conf,
+                    imgsz=self._detector_imgsz,
+                    iou_threshold=det_iou,
+                    max_det=det_max_det,
+                )
+            except ModelInferenceError:
+                raw_fallback = getattr(config, "DETECTOR_FALLBACK_MODEL_PATH", "yolov8n.pt")
+                fb_candidate = Path(raw_fallback)
+                fallback_model = (
+                    str(repo_root / raw_fallback)
+                    if (not fb_candidate.is_absolute() and not fb_candidate.exists() and (repo_root / raw_fallback).is_file())
+                    else str(raw_fallback)
+                )
+                if det_model != fallback_model:
+                    logger.warning(
+                        "Failed to load detector '%s'; falling back cleanly to '%s'.",
+                        det_model,
+                        fallback_model,
+                    )
+                    self._detector = Yolov8Detector(
+                        model_path=fallback_model,
+                        conf_threshold=det_conf,
+                        imgsz=self._detector_imgsz,
+                        iou_threshold=det_iou,
+                        max_det=det_max_det,
+                    )
+                    fallback_reasons.append(f"Detector checkpoint {Path(det_model).name} failed to load")
+                else:
+                    raise
+
+        effective_fps_for_tracker = max(
+            1, int(round(input_fps / max(1, sample_rate)))
+        )
+        if self._tracker is None:
+            requested_tracker = (
+                self._tracker_type
+                or ("two_stage_bytetrack" if getattr(self, "_use_two_stage_tracker", False) else getattr(config, "TRACKER_TYPE", "botsort"))
+            ).lower()
+            if ByteTracker is not _ORIG_BYTE_TRACKER:
+                self._tracker = ByteTracker()
+            elif requested_tracker == "botsort":
+                self._tracker = BoTSORTTracker(
+                    track_high_thresh=float(getattr(config, "TRACKER_HIGH_THRESH", 0.16)),
+                    track_low_thresh=float(getattr(config, "TRACKER_LOW_THRESH", 0.10)),
+                    new_track_thresh=float(getattr(config, "TRACKER_NEW_THRESH", 0.14)),
+                    track_buffer=int(getattr(config, "TRACKER_BUFFER", 45)),
+                    match_thresh=float(getattr(config, "TRACKER_MATCH_THRESH", 0.88)),
+                    frame_rate=effective_fps_for_tracker,
+                    fuse_score=bool(getattr(config, "TRACKER_FUSE_SCORE", False)),
+                )
+            elif requested_tracker == "two_stage_bytetrack" or getattr(self, "_use_two_stage_tracker", False):
+                self._tracker = TwoStageByteTracker(
+                    track_high_thresh=float(getattr(config, "TRACKER_HIGH_THRESH", 0.16)),
+                    track_low_thresh=float(getattr(config, "TRACKER_LOW_THRESH", 0.10)),
+                    new_track_thresh=float(getattr(config, "TRACKER_NEW_THRESH", 0.14)),
+                    track_buffer=int(getattr(config, "TRACKER_BUFFER", 45)),
+                    match_thresh=float(getattr(config, "TRACKER_MATCH_THRESH", 0.88)),
+                    frame_rate=effective_fps_for_tracker,
+                    occlusion_grace_frames=0,
+                    frame_bounds=(int(metadata["width"]), int(metadata["height"])),
+                )
+            else:
+                self._tracker = ByteTracker()
+        elif isinstance(self._tracker, BoTSORTTracker):
+            self._tracker.frame_rate = effective_fps_for_tracker
+            self._tracker.reset()
+        if self._annotator is None:
+            self._annotator = FrameAnnotator(
+                visualization_mode=getattr(self, "_visualization_mode", "track_id"),
+                show_boxes=getattr(self, "_show_boxes", True),
+                show_track_ids=getattr(self, "_show_track_ids", True),
+            )
+        if self._timeline is None:
+            self._timeline = TimelineBuilder()
+
+        if getattr(self, "_use_density_estimator", False) and getattr(self, "_density_estimator", None) is None:
+            from crowdflow_dna.density.csrnet import CSRNetDensityEstimator
+            default_weights = Path(__file__).resolve().parent.parent / "models" / "density" / "csrnet_shanghaitech.pth"
+            w_path = getattr(self, "_density_weights_path", None) or default_weights
+            self._density_estimator = CSRNetDensityEstimator(
+                weights_path=w_path,
+                target_resolution=(1280, 720),
+                prefer_mixed_precision=True,
+            )
+            if not self._density_estimator.is_ready:
+                if getattr(self, "_counting_mode", "discrete_tracking") in ("standalone_density", "hybrid"):
+                    raise ModelInferenceError(
+                        f"Requested counting mode '{self._counting_mode}' requires a ready density model, "
+                        f"but initialization failed: {self._density_estimator.error_reason}"
+                    )
+                logger.warning(
+                    "Density estimator requested but unready: %s. Falling back to discrete tracking.",
+                    self._density_estimator.error_reason,
+                )
+
+        if self._model_path is not None and self._runtime is None:
+            self._runtime = InferenceRuntime()
+            self._runtime.load_model(self._model_path, version=self._model_version)
+            self._seq_buffer = SequenceBuffer(window_size=self._window_size)
+            logger.info(
+                "CrowdFlowPipeline initialised in inference mode: %s (window=%d)",
+                self._model_path,
+                self._window_size,
+            )
+        elif self._model_path is None and self._runtime is None:
+            logger.info("CrowdFlowPipeline initialised in dummy mode (no model).")
+
+        rss_after_init = get_rss_mb()
+        if rss_after_init is not None:
+            logger.info("[PIPELINE_MEM] RSS after heavy model init: %.2f MB", rss_after_init)
+            if rss_before_init is not None:
+                logger.info("[PIPELINE_MEM] Model init memory cost: %.2f MB", rss_after_init - rss_before_init)
+
+        # ----------------------------------------------------------------
+        # Stage 2: Build GraphBuilder with normalised proximity radius
+        # ----------------------------------------------------------------
+        width: int = metadata["width"]
+        height: int = metadata["height"]
+        min_dim = min(width, height)
+
+        raw_radius = float(config.PROXIMITY_RADIUS)
+        if self._calibration_config.enabled:
+            # Metric space expects the physical 2.0m radius from training
+            final_radius = 2.0
+            logger.info("Calibration enabled: using metric PROXIMITY_RADIUS=%.1f m", final_radius)
+        else:
+            norm_radius = raw_radius / min_dim if min_dim > 0 else 1.0
+            if norm_radius > 1.0:
+                logger.warning(
+                    "Normalised proximity radius %.4f > 1.0 (frame %dx%d, "
+                    "PROXIMITY_RADIUS=%.1f). Clamping to 1.0.",
+                    norm_radius,
+                    width,
+                    height,
+                    raw_radius,
+                )
+                norm_radius = 1.0
+            final_radius = norm_radius
+
+        graph_builder = GraphBuilder(proximity_radius=final_radius)
+
+        # ----------------------------------------------------------------
+        # Stage 3: Reset stateful components for this run
+        # ----------------------------------------------------------------
+        self._timeline.reset()
+        if self._seq_buffer is not None:
+            self._seq_buffer.reset()
+
+        # Calculate exact effective FPS based on source FPS and sample rate
+        input_fps = float(metadata.get("fps", 30.0))
+        sample_rate = max(1, int(metadata.get("sample_rate", 1)))
+        effective_fps = input_fps / float(sample_rate) if input_fps > 0 else 1.0
+        self._dt = 1.0 / effective_fps if effective_fps > 0 else 0.1
+
+        # Initialize or reset unified measurement and indicator engines
+        matrix_attribute = "H" if live else "homography"
+        homography = getattr(self._calibrator, matrix_attribute, None) if self._calibration_config.enabled else None
+        calibrated_area_m2 = self._calibrator.calibrated_area_m2 if self._calibration_config.enabled else None
+        calib_prov = getattr(self._calibrator, "calibration_method", "uncalibrated") if self._calibration_config.enabled else "uncalibrated"
+
+        active_regions = getattr(self, "_regions", None) or [
+            PolygonRegion(
+                region_id="global_scene",
+                name="Full Scene ROI",
+                polygon_points=[
+                    (0.0, 0.0),
+                    (float(width), 0.0),
+                    (float(width), float(height)),
+                    (0.0, float(height)),
+                ],
+            )
+        ]
+        self._measurement_engine = MeasurementEngine(
+            fps=max(0.1, effective_fps),
+            image_width=width,
+            image_height=height,
+            regions=active_regions,
+            calibrated_homography=homography,
+            calibrated_area_m2=calibrated_area_m2,
+            calibration_provenance=calib_prov,
+        )
+        self._indicator_engine = IndicatorEngine()
+        if live:
+            self._live_previous_ids: set[int] = set()
+            self._live_nominal_dt = self._dt
+            self._live_variable_cadence = False
+
+        return graph_builder, effective_fps
+
     def _process_frame(
         self,
         frame_index: int,
@@ -857,6 +874,8 @@ class CrowdFlowPipeline:
         height: int,
         source_frame_index: Optional[int] = None,
         timestamp_s: Optional[float] = None,
+        observation_interval_s: Optional[float] = None,
+        annotate: bool = True,
     ) -> tuple:
         """Process a single frame through detection, tracking, measurement, indicators, graph, and rendering.
 
@@ -868,10 +887,24 @@ class CrowdFlowPipeline:
             height: Frame height in pixels (used for centroid normalisation).
             source_frame_index: Optional 1-based frame index in the source stream.
             timestamp_s: Optional exact source presentation timestamp in seconds.
+            observation_interval_s: Actual elapsed seconds between live observations.
+            annotate: Whether to draw overlays into the returned image.
 
         Returns:
             Tuple of (annotated_frame, predictions, count_m, reg_m, density_m, indicators, window_agg, frame_mot).
         """
+        variable_interval = None
+        if observation_interval_s is not None:
+            self._dt = observation_interval_s
+            # A regular live epoch reproduces M7, including the fixed-size window.
+            # Once cadence diverges, use elapsed-time safeguards until epoch reset.
+            nominal_dt = getattr(self, "_live_nominal_dt", 0.0)
+            self._live_variable_cadence = getattr(self, "_live_variable_cadence", False) or not math.isclose(
+                observation_interval_s, nominal_dt, abs_tol=1e-6,
+            )
+            if self._live_variable_cadence:
+                variable_interval = observation_interval_s
+
         # Stage 4a — Detection
         detections = self._detector.detect(frame)
         if detections is None:
@@ -947,6 +980,12 @@ class CrowdFlowPipeline:
                 if hasattr(self._tracker, "has_motion_history")
                 else None
             )
+            if observation_interval_s is not None:
+                current_ids = {int(track.track_id) for track in tracks}
+                previous_ids = getattr(self, "_live_previous_ids", set())
+                if variable_interval is not None:
+                    vel_valid_ids = (vel_valid_ids if vel_valid_ids is not None else current_ids) & previous_ids
+                self._live_previous_ids = current_ids
             count_m, reg_m, density_m, crossing_events, window_agg = self._measurement_engine.process_frame(
                 frame_index=frame_index,
                 detections=detections,
@@ -955,7 +994,12 @@ class CrowdFlowPipeline:
                 density_map_count=density_map_count,
                 counting_mode=getattr(self, "_counting_mode", "discrete_tracking"),
                 velocity_valid_track_ids=vel_valid_ids,
+                **({"observation_interval_s": variable_interval} if variable_interval is not None else {}),
             )
+            if observation_interval_s is not None and isinstance(self._tracker, BoTSORTTracker):
+                retained = self._tracker.prune_live_history()
+                self._measurement_engine.counter.prune_live_history(retained)
+                self._measurement_engine.region_manager.prune_live_history(retained)
 
         if self._indicator_engine is not None:
             indicators = self._indicator_engine.evaluate_frame(
@@ -974,7 +1018,7 @@ class CrowdFlowPipeline:
             )
 
         # Stage 4e — Annotation
-        if isinstance(self._annotator, _ORIG_FRAME_ANNOTATOR):
+        if annotate and isinstance(self._annotator, _ORIG_FRAME_ANNOTATOR):
             region_polys = {
                 r.region_id: [tuple(pt) for pt in r.points.tolist()]
                 for r in (getattr(self, "_regions", None) or [])
@@ -985,7 +1029,7 @@ class CrowdFlowPipeline:
                 region_measurements=reg_m,
                 region_polygons=region_polys,
             )
-        annotated = self._annotator.annotate(frame, tracks, predictions)
+        annotated = self._annotator.annotate(frame, tracks, predictions) if annotate else frame
 
         logger.debug(
             "Frame %d: %d detection(s), %d track(s), %d prediction(s), %d indicator(s)",

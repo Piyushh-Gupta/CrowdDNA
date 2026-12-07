@@ -185,6 +185,26 @@ def test_run_returns_pipeline_result() -> None:
     assert isinstance(result, PipelineResult)
 
 
+def test_live_cadence_switch_preserves_nominal_path_until_gap() -> None:
+    """Use frozen measurements before a gap and elapsed time afterward."""
+    with _make_pipeline_mocks() as (pipeline, mocks):
+        graph, fps = pipeline._prepare_analysis(mocks["metadata"], [], live=True)
+        nominal = 1.0 / fps
+        with patch.object(
+            pipeline._measurement_engine, "process_frame", wraps=pipeline._measurement_engine.process_frame,
+        ) as measure:
+            for index, interval in enumerate((nominal, 2 * nominal, nominal)):
+                pipeline._process_frame(
+                    index, _make_frame(), graph, _W, _H,
+                    observation_interval_s=interval, annotate=False,
+                )
+            assert "observation_interval_s" not in measure.call_args_list[0].kwargs
+            assert measure.call_args_list[1].kwargs["observation_interval_s"] == 2 * nominal
+            assert measure.call_args_list[2].kwargs["observation_interval_s"] == nominal
+        pipeline._prepare_analysis(mocks["metadata"], [], live=True)
+        assert not pipeline._live_variable_cadence
+
+
 def test_annotated_frames_length_matches_sampled_frames() -> None:
     """One annotated frame must be produced per sampled frame."""
     n = 4

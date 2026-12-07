@@ -119,7 +119,7 @@ describe('Command Center Frontend Suite', () => {
       expect(screen.getByTestId('live-monitor-page')).toBeInTheDocument();
       expect(screen.getByText(/Live Telemetry & Spatial Monitor/i)).toBeInTheDocument();
       expect(screen.getByText(/Real-time Headcount/i)).toBeInTheDocument();
-      expect(screen.getByText(/Fruin Level of Service/i)).toBeInTheDocument();
+      expect(screen.getByText(/BBox union coverage/i)).toBeInTheDocument();
       expect(screen.getByText(/Flow Alignment Order/i)).toBeInTheDocument();
     });
   });

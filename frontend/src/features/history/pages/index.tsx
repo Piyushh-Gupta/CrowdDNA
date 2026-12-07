@@ -5,10 +5,13 @@ import type { JobResponse } from '../../../api/types';
 import { SubBar } from '../../../components/layout/SubBar';
 import { MetricCard } from '../../../components/ui/MetricCard';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
+import { loadLiveSessions, type LiveSnapshot } from '../../live/api';
+import { LiveRecordingList } from '../../live/components/LiveRecordingList';
 
 export function JobHistoryPage() {
   const navigate = useNavigate();
   const [jobs, setJobs] = useState<JobResponse[]>([]);
+  const [liveRecordings, setLiveRecordings] = useState<LiveSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -32,6 +35,12 @@ export function JobHistoryPage() {
   useEffect(() => {
     void fetchJobs();
   }, [fetchJobs]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadLiveSessions(controller.signal).then(setLiveRecordings).catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   const handleCopy = (id: string) => {
     navigator.clipboard?.writeText(id);
@@ -102,6 +111,7 @@ export function JobHistoryPage() {
       )}
 
       {/* Summary KPIs */}
+      <LiveRecordingList sessions={liveRecordings} />
       <div className="grid-4">
         <MetricCard label="Total Persisted Jobs" value={jobs.length} subtext="Indexed from disk storage" />
         <MetricCard

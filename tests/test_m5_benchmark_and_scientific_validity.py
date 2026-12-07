@@ -515,9 +515,10 @@ def test_source_video_retained_separately_and_temp_cleaned(tmp_path: Path) -> No
     )
     job_id = resp.job_id
 
+    # The worker publishes completion before its final temporary-file cleanup.
     for _ in range(40):
         cur = mgr.get_job(job_id)
-        if cur is not None and cur.status.value == "completed":
+        if cur is not None and cur.status.value == "completed" and not src_upload.exists():
             break
         time.sleep(0.05)
 

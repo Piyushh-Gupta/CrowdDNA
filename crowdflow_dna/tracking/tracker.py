@@ -602,6 +602,16 @@ class BoTSORTTracker:
         """Return True iff the track had a prior centroid observation before this frame."""
         return int(track_id) in self._velocity_initialized_ids
 
+    def prune_live_history(self) -> set[int]:
+        """Retain centroid history for active and recoverable identities."""
+        retained = {
+            int(track.track_id)
+            for track in (*self._tracker.tracked_stracks, *self._tracker.lost_stracks)
+        }
+        for track_id in self._prev_centroids.keys() - retained:
+            del self._prev_centroids[track_id]
+        return retained
+
     def update(
         self,
         detections: List[BoundingBox],

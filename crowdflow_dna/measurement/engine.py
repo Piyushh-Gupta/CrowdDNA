@@ -101,6 +101,7 @@ class MeasurementEngine:
         density_map_count: Optional[float] = None,
         counting_mode: str = "hybrid",
         velocity_valid_track_ids: Optional[set[int]] = None,
+        observation_interval_s: Optional[float] = None,
     ) -> Tuple[
         FrameCountMeasurement,
         Dict[str, RegionMeasurement],
@@ -118,6 +119,7 @@ class MeasurementEngine:
             is_missing_frame: True if frame could not be read / was dropped.
             density_map_count: Optional continuous density count from CSRNet.
             counting_mode: Counting strategy ('discrete_tracking', 'standalone_density', or 'hybrid').
+            observation_interval_s: Actual elapsed seconds for live velocity and window calculations.
 
         Returns:
             Tuple of:
@@ -146,7 +148,7 @@ class MeasurementEngine:
             reg_m = self.region_manager.measure_regions(
                 tracks=tracks,
                 total_frame_count=count_m.active_track_count,
-                fps=self.fps,
+                fps=self.fps if observation_interval_s is None else 1.0 / observation_interval_s,
                 velocity_valid_track_ids=velocity_valid_track_ids,
             )
         else:
@@ -185,7 +187,14 @@ class MeasurementEngine:
         self._window_frame_counts.append(count_m)
         self._window_region_measurements.append(reg_m)
 
-        if len(self._window_frame_counts) > self._window_size:
+        cutoff = t_s - self.window_aggregator.window_duration_s
+        while (
+            len(self._window_frame_counts) > self._window_size
+            or (
+                observation_interval_s is not None and len(self._window_frame_counts) > 1
+                and self._window_frame_counts[0].timestamp_s <= cutoff + 1e-8
+            )
+        ):
             self._window_frame_counts.pop(0)
             self._window_region_measurements.pop(0)
 
