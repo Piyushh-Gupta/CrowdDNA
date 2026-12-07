@@ -129,8 +129,8 @@ export function SpatialIntelligencePage() {
           <CalibrationBanner calibration={calibration} />
 
           <div className="callout callout-info">
-            <strong>Spatial Coordinate &amp; ROI Disclosure:</strong> Unless an explicit 4-point camera homography matrix is provided and verified, M4 executes in fail-closed{' '}
-            <strong>Mode A (`IMAGE_PROXY`)</strong> — physical density (`ped/m²`) and real-world speed (`m/s`) remain withheld (`null`) rather than guessed. By default, jobs define a single global scene ROI (`region_0`), while multi-zone polygons or virtual counting gates appear automatically when configured.
+            <strong>Spatial Coordinate &amp; Calibration Validity Disclosure:</strong> Unless an explicit 4-point planar ground homography is computed, passes condition/determinant/area-distortion checks, and is audited on independent ground check-points, CrowdDNA executes fail-closed in{' '}
+            <strong>Mode A (`IMAGE_PROXY`)</strong> — physical density (`ped/m²`) and real-world speed (`m/s`) remain withheld (`null`). Fit residual on the 4 defining GCPs does NOT prove accuracy outside the surveyed convex hull or off the planar floor.
           </div>
 
           {/* KPI Strip */}
@@ -217,7 +217,7 @@ export function SpatialIntelligencePage() {
                       <tr>
                         <th>Region</th>
                         <th>Count</th>
-                        <th>Coverage</th>
+                        <th>Union / Sum Coverage</th>
                         <th>Stagnant</th>
                         <th>Speed (px/s)</th>
                         <th>Status</th>
@@ -231,7 +231,11 @@ export function SpatialIntelligencePage() {
                             <div className="caption mono-value">{r.region_id}</div>
                           </td>
                           <td className="mono-value">{r.pedestrian_count}</td>
-                          <td className="mono-value">{(r.bbox_coverage_proxy * 100).toFixed(1)}%</td>
+                          <td className="mono-value">
+                            {r.bbox_union_coverage_proxy != null
+                              ? `${(r.bbox_union_coverage_proxy * 100).toFixed(1)}% union / ${(r.bbox_coverage_proxy * 100).toFixed(1)}% sum`
+                              : `${(r.bbox_coverage_proxy * 100).toFixed(1)}% sum`}
+                          </td>
                           <td className="mono-value">{(r.stagnant_ratio * 100).toFixed(1)}%</td>
                           <td className="mono-value">{r.mean_speed_px_s.toFixed(1)}</td>
                           <td>
