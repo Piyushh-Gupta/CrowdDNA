@@ -24,6 +24,7 @@ from crowdflow_dna.api.schemas.inference import (
     VideoMetadataDTO,
 )
 from crowdflow_dna.calibration import CalibrationConfig
+from crowdflow_dna.live.admission import inference_admission
 from crowdflow_dna.pipeline import CrowdFlowPipeline
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,8 @@ class InferenceService:
             return None
 
         try:
-            pipeline_result = pipeline.run(video_path)
+            with inference_admission.offline():
+                pipeline_result = pipeline.run(video_path)
         except Exception as exc:
             if cancel_event is not None and cancel_event.is_set():
                 logger.info("Job %s cancelled during pipeline execution.", job_id)

@@ -1,0 +1,291 @@
+"""Loopback live session control, bounded snapshots and recording access."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import os
+import subprocess
+import threading
+from collections import deque
+from pathlib import Path
+from typing import Any, Iterator
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, Response, StreamingResponse
+
+from crowdflow_dna.live.admission import inference_admission
+from crowdflow_dna.live.recording import Recorder
+from crowdflow_dna.live.schemas import SessionConfig
+from crowdflow_dna.live.session import LiveSession
+from crowdflow_dna.live.sources import Source, available_sources
+
+router = APIRouter(prefix="/api/live", tags=["Live monitoring"])
+_sessions: dict[str, LiveSession] = {}
+_lock = threading.RLock()
+_subscribers = threading.BoundedSemaphore(4)
+_video_export = threading.Lock()
+
+
+def _is_local(peer: str | None, host: str, origin: str | None) -> bool:
+    try:
+        if not peer or not ipaddress.ip_address(peer).is_loopback:
+            return False
+        if urlsplit(f"//{host}").hostname not in {"localhost", "127.0.0.1", "::1"}:
+            return False
+        if origin is None:
+            return True
+        parsed = urlsplit(origin)
+        return parsed.scheme in {"http", "https"} and (
+            parsed.netloc == host or parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            and parsed.port in {5173, 8000}
+        )
+    except ValueError:
+        return False
+
+
+def _require_local(request: Request) -> None:
+    if not _is_local(request.client.host if request.client else None, request.headers.get("host", ""),
+                     request.headers.get("origin")):
+        raise HTTPException(403, "Live monitoring is restricted to the local workstation.")
+
+
+def _source(source_id: str) -> Source:
+    try:
+        item = available_sources().get(source_id)
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from None
+    if item is None:
+        raise HTTPException(422, "Select an enrolled live source.")
+    return item
+
+
+def _root() -> Path:
+    return Path(os.environ.get("CROWDDNA_LIVE_RECORDING_ROOT", "data/live"))
+
+
+def _session(session_id: UUID) -> LiveSession:
+    with _lock:
+        item = _sessions.get(str(session_id))
+    if item is None:
+        raise HTTPException(404, "Live session not found.")
+    return item
+
+
+@router.get("/sources")
+def list_sources(request: Request) -> list[dict[str, str]]:
+    """List enrolled source IDs and kinds without exposing input credentials."""
+    _require_local(request)
+    try:
+        return [source.public() for source in available_sources().values()]
+    except ValueError as exc:
+        raise HTTPException(503, str(exc)) from None
+
+
+@router.get("/sessions")
+def list_sessions(request: Request) -> list[dict[str, Any]]:
+    """List recent live sessions and completed recordings retained on disk."""
+    _require_local(request)
+    with _lock:
+        results = {key: value.snapshot(include_frame=False) for key, value in _sessions.items()}
+    for item in sorted(_root().glob("*/session.json"))[:16]:
+        if item.parent.name not in results:
+            try:
+                results[item.parent.name] = json.loads(item.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                continue
+    ordered = sorted(results.values(), key=lambda record: record["created_at"], reverse=True)
+    return [{**record, "observation": None, "events": []} for record in ordered]
+
+
+@router.post("/sessions", status_code=201)
+def create_session(settings: SessionConfig, request: Request) -> dict[str, Any]:
+    """Create a stopped session for an enrolled input."""
+    _require_local(request)
+    source = _source(settings.source_id)
+    with _lock:
+        if len(_sessions) >= 16:
+            removable = next(
+                (key for key, item in _sessions.items()
+                 if item.snapshot(include_frame=False)["state"] in {"completed", "stopped", "failed"}),
+                None,
+            )
+            if removable is None:
+                raise HTTPException(429, "Live session limit reached.")
+            del _sessions[removable]
+        reserved = sum(
+            item.settings.recording and not item.recording_root.exists() for item in _sessions.values()
+        )
+        if settings.recording and sum(1 for p in _root().glob("*") if p.is_dir()) + reserved >= 16:
+            raise HTTPException(409, "Local recording limit reached.")
+        item = LiveSession(settings, source, _root())
+        _sessions[item.id] = item
+    return item.snapshot(include_frame=False)
+
+
+@router.get("/sessions/{session_id}")
+def get_session(session_id: UUID, request: Request) -> dict[str, Any]:
+    """Read session state or the persistent recording summary."""
+    _require_local(request)
+    with _lock:
+        item = _sessions.get(str(session_id))
+    if item is not None:
+        return item.snapshot(include_frame=False)
+    path = _root() / str(session_id) / "session.json"
+    if not path.is_file():
+        raise HTTPException(404, "Live session not found.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@router.patch("/sessions/{session_id}")
+def configure(session_id: UUID, settings: SessionConfig, request: Request) -> dict[str, Any]:
+    """Configure a ready session."""
+    _require_local(request)
+    item = _session(session_id)
+    try:
+        with _lock:
+            if settings.recording and not item.settings.recording:
+                raise ValueError("Create a recording-enabled session to reserve storage.")
+            item.update(settings, _source(settings.source_id))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return item.snapshot(include_frame=False)
+
+
+@router.delete("/sessions/{session_id}", status_code=204, response_class=Response)
+def forget_session(session_id: UUID, request: Request) -> Response:
+    """Release a ready or terminal in-memory session without deleting recordings."""
+    _require_local(request)
+    with _lock:
+        item = _session(session_id)
+        if item.snapshot(include_frame=False)["state"] not in {"ready", "stopped", "completed", "failed"}:
+            raise HTTPException(409, "Stop the session before removing it.")
+        del _sessions[str(session_id)]
+    return Response(status_code=204)
+
+
+def live_slot_reserved() -> bool:
+    """Return whether a live worker currently owns or is releasing inference."""
+    return inference_admission.live_active()
+
+
+@router.post("/sessions/{session_id}/{action}")
+def control(session_id: UUID, action: str, request: Request) -> dict[str, Any]:
+    """Start, stop or reconnect a session."""
+    _require_local(request)
+    item = _session(session_id)
+    operation = {"start": item.start, "stop": item.stop, "reconnect": item.reconnect}.get(action)
+    if operation is None:
+        raise HTTPException(404, "Unknown live session action.")
+    try:
+        operation()
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return item.snapshot(include_frame=False)
+
+
+@router.websocket("/sessions/{session_id}/ws")
+async def snapshots(socket: WebSocket, session_id: UUID) -> None:
+    """Publish one replaceable frame and periodic freshness updates."""
+    if not _is_local(socket.client.host if socket.client else None, socket.headers.get("host", ""),
+                     socket.headers.get("origin")):
+        await socket.close(code=1008)
+        return
+    with _lock:
+        item = _sessions.get(str(session_id))
+    if item is None or not _subscribers.acquire(blocking=False):
+        await socket.close(code=1013)
+        return
+    try:
+        await socket.accept()
+        version = -1
+        while True:
+            summary = item.snapshot(include_frame=False)
+            if summary["version"] != version:
+                packet = item.snapshot()
+                packet["type"] = "snapshot"
+                version = packet["version"]
+            else:
+                observation = summary["observation"]
+                packet = {
+                    "type": "heartbeat", "version": version, "state": summary["state"],
+                    "age_ms": observation["age_ms"] if observation else None,
+                    "fresh": observation["fresh"] if observation else False,
+                }
+            await asyncio.wait_for(socket.send_json(packet), timeout=1.0)
+            try:
+                incoming = await asyncio.wait_for(socket.receive(), timeout=0.1)
+                if incoming["type"] == "websocket.disconnect":
+                    return
+                await socket.close(code=1008)
+                return
+            except asyncio.TimeoutError:
+                continue
+    except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError, OSError):
+        return
+    finally:
+        _subscribers.release()
+
+
+def _stream_record(path: Path) -> Iterator[str]:
+    yield '{"session":'
+    yield (path.parent / "session.json").read_text(encoding="utf-8")
+    yield ',"observations":['
+    with path.open(encoding="utf-8") as stream:
+        for index, line in enumerate(stream):
+            yield ("," if index else "") + line.rstrip()
+    yield "]}"
+
+
+@router.get("/sessions/{session_id}/export/{extension}")
+def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
+    """Export timestamped measurements, MOT observations or the analyzed-frame video."""
+    _require_local(request)
+    root = _root() / str(session_id)
+    if not (root / "session.json").is_file():
+        raise HTTPException(404, "Completed recording not found.")
+    payload = root / "observations.jsonl"
+    if extension == "json" and payload.is_file():
+        return StreamingResponse(
+            _stream_record(payload), media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{session_id}.json"'},
+        )
+    if extension == "mp4":
+        if not _video_export.acquire(blocking=False):
+            raise HTTPException(409, "Another recording export is in progress.")
+        try:
+            path = Recorder.video(root)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise HTTPException(422, "Analyzed video could not be exported.") from None
+        finally:
+            _video_export.release()
+        return FileResponse(path, filename=f"{session_id}.mp4", media_type="video/mp4")
+    paths = {"csv": ("measurements.csv", "text/csv"), "mot": ("tracks.txt", "text/plain")}
+    if extension in paths:
+        name, mime = paths[extension]
+        if (root / name).is_file():
+            return FileResponse(root / name, filename=f"{session_id}-{name}", media_type=mime)
+    raise HTTPException(404, "Recording export not available.")
+
+
+@router.get("/sessions/{session_id}/chart")
+def recording_chart(session_id: UUID, request: Request) -> dict[str, Any]:
+    """Return the most recent recorded measurements for history and charts."""
+    _require_local(request)
+    root = _root() / str(session_id)
+    if not (root / "session.json").is_file():
+        raise HTTPException(404, "Completed recording not found.")
+    with (root / "observations.jsonl").open(encoding="utf-8") as stream:
+        rows = deque((json.loads(line) for line in stream), maxlen=180)
+    return {"observations": list(rows)}
+
+
+def stop_live_sessions() -> None:
+    """Terminate live capture during local API shutdown."""
+    with _lock:
+        sessions = list(_sessions.values())
+    for session in sessions:
+        session.stop(wait=5)

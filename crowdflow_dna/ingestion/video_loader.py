@@ -14,6 +14,7 @@ import tempfile
 import time
 from fractions import Fraction
 from pathlib import Path
+from threading import Event
 from typing import Any, Dict, Iterator, Tuple, Optional
 
 import numpy as np
@@ -153,7 +154,9 @@ class VideoIngestor:
                 f"allowed {config.MAX_DURATION_SECONDS}s."
             )
 
-    def _extract_metadata_ffprobe(self, path: Path, deadline: float) -> Dict[str, Any]:
+    def _extract_metadata_ffprobe(
+        self, path: Path, deadline: float, cancel_event: Event | None = None,
+    ) -> Dict[str, Any]:
         """Extract stream metadata using ffprobe."""
         if not shutil.which("ffprobe"):
             raise VideoCorruptionError("ffprobe executable not found in PATH")
@@ -174,7 +177,10 @@ class VideoIngestor:
             raise VideoCorruptionError("Global deadline exceeded before starting FFprobe.")
 
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            result = (
+                subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                if cancel_event is None else self._run_interruptible_probe(cmd, deadline, cancel_event)
+            )
             if result.returncode != 0:
                 stderr_trunc = result.stderr[:8192] if result.stderr else ""
                 raise VideoCorruptionError(f"ffprobe failed (exit {result.returncode}): {stderr_trunc}")
@@ -259,6 +265,29 @@ class VideoIngestor:
             except (KeyError, ValueError, ZeroDivisionError):
                 pass
         return metadata
+
+    @staticmethod
+    def _run_interruptible_probe(
+        command: list[str], deadline: float, cancel_event: Event,
+    ) -> subprocess.CompletedProcess[str]:
+        with subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as process:
+            try:
+                while not cancel_event.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, 0)
+                    try:
+                        stdout, stderr = process.communicate(timeout=min(0.1, remaining))
+                        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                    except subprocess.TimeoutExpired:
+                        continue
+                raise VideoCorruptionError("Video metadata probe cancelled.")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
 
     def _sample_frames_ffmpeg(self, path: Path, metadata: Dict[str, Any], deadline: float) -> Iterator[np.ndarray]:
         """Extract and yield sampled frames using an ffmpeg subprocess.

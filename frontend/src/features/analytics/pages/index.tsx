@@ -7,6 +7,8 @@ import { MetricCard } from '../../../components/ui/MetricCard';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { RiskTimeline } from '../../dashboard/components/RiskTimeline';
 import { CrowdIntelligenceCard } from '../../dashboard/components/CrowdIntelligenceCard';
+import { loadLiveSessions, type LiveSnapshot } from '../../live/api';
+import { LiveRecordingList } from '../../live/components/LiveRecordingList';
 
 export function AnalyticsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -14,9 +16,16 @@ export function AnalyticsPage() {
 
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobResponse | null>(null);
+  const [liveRecordings, setLiveRecordings] = useState<LiveSnapshot[]>([]);
   const [activeFrameIndex, setActiveFrameIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadLiveSessions(controller.signal).then(setLiveRecordings).catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -211,6 +220,7 @@ export function AnalyticsPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="analytics-page">
+      <LiveRecordingList sessions={liveRecordings} />
       <SubBar
         breadcrumbs={['CrowdDNA', 'Analytics']}
         title="Cross-Frame Behavioral Analytics"

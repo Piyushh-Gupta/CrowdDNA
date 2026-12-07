@@ -31,6 +31,7 @@ from crowdflow_dna.api.jobs.manager import (
     get_job_manager,
 )
 from crowdflow_dna.api.routes.system import discover_local_samples
+from crowdflow_dna.api.routes.live import live_slot_reserved
 from crowdflow_dna.api.schemas.inference import (
     InferenceResultDTO,
     JobResponse,
@@ -107,6 +108,8 @@ async def submit_inference(
         HTTPException: 413 if the uploaded file exceeds maximum allowed size.
         HTTPException: 500 if storing the uploaded file fails.
     """
+    if live_slot_reserved():
+        raise HTTPException(status_code=409, detail="Stop live monitoring before submitting an offline job.")
     filename = file.filename or ""
     suffix = Path(filename).suffix.lower()
 
@@ -201,6 +204,8 @@ def submit_sample_inference(
     job_manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
     """Enqueue an asynchronous inference job using a verified local sample video."""
+    if live_slot_reserved():
+        raise HTTPException(status_code=409, detail="Stop live monitoring before submitting an offline job.")
     allowed_modes = {"discrete_tracking", "standalone_density", "hybrid"}
     if payload.counting_mode not in allowed_modes:
         raise HTTPException(

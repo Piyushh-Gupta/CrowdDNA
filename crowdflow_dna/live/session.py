@@ -1,0 +1,378 @@
+"""Single-stream live session lifecycle and shared M7 inference integration."""
+
+from __future__ import annotations
+
+import base64
+import json
+import math
+import threading
+import time
+from collections import deque
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Callable
+from uuid import uuid4
+
+from crowdflow_dna.live.admission import inference_admission
+from crowdflow_dna.live.capture import Capture
+from crowdflow_dna.live.events import ObservationEvents
+from crowdflow_dna.live.recording import Recorder
+from crowdflow_dna.live.schemas import SessionConfig
+from crowdflow_dna.live.sources import Source
+
+_ACTIVE = {"connecting", "streaming", "reconnecting", "stopping"}
+
+
+class LiveSession:
+    """Own one source, one model set and one replaceable published snapshot."""
+
+    def __init__(
+        self, settings: SessionConfig, source: Source, recording_root: Path,
+        observation_sink: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.id = str(uuid4())
+        self.created_at = time.time()
+        self.settings = settings
+        self.source = source
+        self.recording_root = recording_root / self.id
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._reconnect = threading.Event()
+        self._worker: threading.Thread | None = None
+        self._state = "ready"
+        self._version = 0
+        self._events: deque[dict[str, Any]] = deque(maxlen=100)
+        self._latest: dict[str, Any] | None = None
+        self._recorder: Recorder | None = None
+        self._metadata: dict[str, Any] = {}
+        self._counters: dict[str, Any] = {}
+        self._observation_at: float | None = None
+        self._observation_sink = observation_sink
+
+    def _state_change(self, state: str, detail: str | None = None) -> None:
+        with self._lock:
+            if self._stop.is_set() and state in {"connecting", "streaming", "reconnecting"}:
+                return
+            self._state = state
+            if state != "streaming":
+                self._latest = None
+                self._observation_at = None
+            self._events.append({"type": "session", "state": state, "at": time.time(), "detail": detail})
+            self._version += 1
+
+    def update(self, settings: SessionConfig, source: Source) -> None:
+        """Replace settings before the session starts."""
+        with self._lock:
+            if self._state != "ready":
+                raise ValueError("Create a new session to change settings after starting.")
+            self.settings = settings
+            self.source = source
+            self._version += 1
+
+    def start(self) -> None:
+        """Acquire the shared inference slot and launch the session."""
+        with self._lock:
+            if self._state != "ready":
+                raise ValueError("Only ready sessions can be started.")
+            if not inference_admission.acquire_live():
+                raise ValueError("Inference is busy with an offline job or another live session.")
+            self._state_change("connecting")
+            self._worker = threading.Thread(target=self._run, name=f"live-{self.id}", daemon=True)
+            try:
+                self._worker.start()
+            except RuntimeError:
+                inference_admission.release_live()
+                self._state_change("failed", "Unable to start the inference worker.")
+                raise
+
+    def stop(self, wait: float = 0) -> None:
+        """Request a stop. Hold the inference slot until cleanup completes."""
+        with self._lock:
+            if self._state not in _ACTIVE:
+                return
+            self._stop.set()
+            if self._state != "stopping":
+                self._state_change("stopping")
+            worker = self._worker
+        if worker is not None and wait:
+            worker.join(timeout=wait)
+
+    def reconnect(self) -> None:
+        """Interrupt capture and connect again with a clean tracking epoch."""
+        with self._lock:
+            if self._state not in {"connecting", "streaming", "reconnecting"}:
+                raise ValueError("The session must be running to reconnect.")
+            self._reconnect.set()
+            self._state_change("reconnecting", "Reconnect requested.")
+
+    def snapshot(self, *, include_frame: bool = True) -> dict[str, Any]:
+        """Return the latest state, with age computed independently of publisher progress."""
+        with self._lock:
+            age = time.perf_counter() - self._observation_at if self._observation_at is not None else None
+            observation = dict(self._latest) if self._latest is not None else None
+            if observation is not None:
+                observation["fresh"] = (
+                    bool(observation["valid"]) and self._state == "streaming"
+                    and age is not None and age <= self.settings.stale_after_s
+                )
+                observation["age_ms"] = round(age * 1000, 2) if age is not None else None
+                if not include_frame:
+                    observation.pop("jpeg", None)
+            return {
+                "id": self.id, "version": self._version, "state": self._state,
+                "created_at": self.created_at, "source": self.source.public(),
+                "config": self.settings.model_dump(mode="json"), "metadata": self._metadata.copy(),
+                "metrics": self._counters.copy(), "observation": observation, "events": list(self._events),
+                "recording": {
+                    "enabled": self.settings.recording,
+                    "dropped": self._recorder.dropped if self._recorder else 0,
+                    "limited_reason": self._recorder.error if self._recorder else None,
+                    "exports_ready": self._state in {"stopped", "completed", "failed"}
+                    and (self.recording_root / "observations.jsonl").is_file(),
+                },
+            }
+
+    def _run(self) -> None:
+        final_state, detail = "completed", None
+        try:
+            if self.settings.recording:
+                self._recorder = Recorder(self.recording_root, self.settings.record_seconds)
+            self._analyze()
+        except Exception as exc:
+            # Exceptions from multimedia libraries may contain private input locators.
+            final_state = "failed"
+            detail = f"Live inference stopped ({type(exc).__name__})."
+        finally:
+            try:
+                if self._recorder is not None:
+                    self._recorder.stop()
+                if self._stop.is_set():
+                    final_state, detail = "stopped", None
+                with self._lock:
+                    self._state_change(final_state, detail)
+                    if self._recorder is not None and self.recording_root.is_dir():
+                        report = self.snapshot(include_frame=False)
+                        temporary = self.recording_root / "session.json.tmp"
+                        try:
+                            temporary.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+                            temporary.replace(self.recording_root / "session.json")
+                        except OSError:
+                            self._recorder.error = "Recording summary could not be written."
+                        finally:
+                            temporary.unlink(missing_ok=True)
+            finally:
+                inference_admission.release_live()
+
+    def _analyze(self) -> None:
+        import cv2
+
+        from crowdflow_dna.calibration import CalibrationConfig
+        from crowdflow_dna.ingestion.video_loader import VideoIngestor
+        from crowdflow_dna.pipeline import CrowdFlowPipeline
+
+        settings, source = self.settings, self.source
+        metadata: dict[str, Any] = {
+            "width": source.width, "height": source.height, "fps": source.fps,
+            "sample_rate": settings.interval,
+        }
+        if source.kind == "replay":
+            metadata.update(VideoIngestor()._extract_metadata_ffprobe(
+                Path(source.locator), time.monotonic() + settings.timeout_s, self._stop,
+            ))
+            metadata["sample_rate"] = settings.interval
+        if not (2 <= metadata["width"] <= 3840 and 2 <= metadata["height"] <= 2160 and 0 < metadata["fps"] <= 120):
+            raise ValueError("Unsupported frame dimensions or cadence.")
+
+        calibration = CalibrationConfig()
+        if settings.calibration is not None:
+            width, height = metadata["width"], metadata["height"]
+            corners = {(0, 0), (width, 0), (width, height), (0, height)}
+            points = settings.calibration
+            if set(points.image_points) != corners:
+                raise ValueError("Global physical density requires full-frame calibration.")
+            calibration = CalibrationConfig(True, points.image_points, points.world_points_m)
+        if self._stop.is_set():
+            return
+        pipeline = CrowdFlowPipeline(
+            counting_mode=settings.counting_mode, calibration_config=calibration, tracker_type="botsort",
+        )
+        reasons: list[str] = []
+        graph, nominal_fps = pipeline._prepare_analysis(metadata, reasons, live=True)
+        self._metadata = {
+            "width": metadata["width"], "height": metadata["height"], "source_fps": metadata["fps"],
+            "source_fps_kind": "file_metadata" if source.kind == "replay" else "configured",
+            "timestamp_origin": "nominal_file_grid" if metadata.get("sample_in_decoder") else "frame_receipt",
+            "calibration": "PHYSICAL" if calibration.enabled else "IMAGE_PROXY",
+            "detector_device": str(pipeline._detector.device),
+            "detector_model": Path(pipeline._detector.model_path).name,
+            "detector_imgsz": pipeline._detector.imgsz, "detector_precision": "fp32",
+            "density_precision": (
+                "fp16_autocast_fp32_sum" if getattr(pipeline._density_estimator, "mixed_precision", False)
+                else "fp32" if pipeline._density_estimator is not None else None
+            ),
+            "fallback_reasons": reasons,
+        }
+
+        counter = 0
+        epoch = 0
+        retries = 0
+        total_seen = total_skips = total_overwritten = expired = 0
+        interval = settings.interval
+        start_clock = time.perf_counter()
+        analyzed_at: deque[float] = deque(maxlen=1024)
+        average = 0.0
+        prior_overwrites = 0
+        last_published_timestamp = -1.0
+        observations = ObservationEvents(settings.persistence_s, settings.hysteresis_s, settings.cooldown_s)
+        while not self._stop.is_set():
+            self._reconnect.clear()
+            capture = Capture(source, metadata, interval)
+            self._state_change("connecting" if epoch == 0 else "reconnecting")
+            epoch += 1
+            prior_timestamp: float | None = None
+            source_anchor: float | None = None
+            timeline_anchor: float | None = None
+            origin_receipt: float | None = None
+            if epoch > 1:
+                graph, _ = pipeline._prepare_analysis(metadata, reasons, live=True)
+                observations.invalidate()
+            try:
+                capture.start()
+                while not self._stop.is_set() and not self._reconnect.is_set():
+                    frame = capture.take(0.05)
+                    if frame is None:
+                        if capture.done.is_set() or time.perf_counter() - capture.last_receipt >= settings.timeout_s:
+                            break
+                        continue
+                    if frame.receipt_monotonic + settings.stale_after_s < time.perf_counter():
+                        expired += 1
+                        continue
+                    timestamp = frame.receipt_monotonic - start_clock
+                    if frame.source_timestamp_s is not None:
+                        if source_anchor is None:
+                            source_anchor, timeline_anchor = frame.source_timestamp_s, timestamp
+                        timestamp = timeline_anchor + frame.source_timestamp_s - source_anchor
+                    timestamp = max(timestamp, last_published_timestamp + 1e-6)
+                    gap = timestamp - prior_timestamp if prior_timestamp is not None else 1.0 / nominal_fps
+                    if prior_timestamp is not None and gap > settings.gap_reset_s:
+                        graph, _ = pipeline._prepare_analysis(metadata, reasons, live=True)
+                        observations.invalidate()
+                        self._state_change("connecting", "Reset tracking after observation gap.")
+                        epoch += 1
+                        gap = 1.0 / nominal_fps
+                    prior_timestamp = timestamp
+                    origin_receipt = origin_receipt or frame.receipt_monotonic
+                    infer_start = time.perf_counter()
+                    _, _, count, regions, density, indicators, window, tracks = pipeline._process_frame(
+                        counter, frame.bgr, graph, metadata["width"], metadata["height"],
+                        source_frame_index=frame.index, timestamp_s=timestamp,
+                        observation_interval_s=gap, annotate=False,
+                    )
+                    inference_done = time.perf_counter()
+                    counter += 1
+                    analyzed_at.append(inference_done)
+                    while analyzed_at and inference_done - analyzed_at[0] > 5.0:
+                        analyzed_at.popleft()
+                    analyzed_fps = (
+                        (len(analyzed_at) - 1) / (analyzed_at[-1] - analyzed_at[0])
+                        if len(analyzed_at) > 1 else 0.0
+                    )
+                    image_ok, jpeg = cv2.imencode(".jpg", frame.bgr, [cv2.IMWRITE_JPEG_QUALITY, 73])
+                    if not image_ok:
+                        continue
+                    latency = (time.perf_counter() - frame.receipt_monotonic) * 1000
+                    fresh = count is not None and latency <= settings.stale_after_s * 1000
+                    items = [asdict(item) for item in indicators]
+                    notifications_allowed = settings.experimental_notifications and settings.sampling == "fixed"
+                    continuous = gap <= 1.5 / nominal_fps
+                    if not fresh or not continuous:
+                        observations.invalidate()
+                    events = (
+                        observations.update(items, timestamp, frame.receipt_unix, latency)
+                        if fresh and continuous and notifications_allowed else []
+                    )
+                    row = {
+                        "observation": counter, "timestamp_s": timestamp, "captured_at": frame.receipt_unix,
+                        "source_frame_index": frame.index, "source_timestamp_s": frame.source_timestamp_s,
+                        "epoch": epoch, "observed_interval_s": gap, "valid": count is not None, "fresh": fresh,
+                        "estimated_count": count.density_assisted_count if count else None,
+                        "active_tracks": count.active_track_count if count else None,
+                        "pedestrian_count": count.raw_detection_count if count else None,
+                        "density_map_count": count.density_map_count if count else None,
+                        "density_observed_at": frame.receipt_unix if count and count.density_map_count is not None else None,
+                        "density_mode": density.mode.value if density else None,
+                        "density_status": density.status.value if density else None,
+                        "physical_density_m2": density.physical_density_m2 if density else None,
+                        "regions": [asdict(item) for item in regions.values()],
+                        "window": asdict(window) if window else None, "indicators": items,
+                        "tracks": tracks, "latency_ms": round(latency, 2), "events": events,
+                    }
+                    jpeg_bytes = jpeg.tobytes()
+                    service_time = time.perf_counter() - infer_start
+                    average = service_time if not average else 0.85 * average + 0.15 * service_time
+                    if settings.sampling == "adaptive" and counter % 8 == 0:
+                        target = max(settings.interval, min(30, math.ceil(metadata["fps"] * average / 0.85)))
+                        dropped = total_overwritten + capture.overwritten
+                        if dropped - prior_overwrites >= 2 or latency > settings.stale_after_s * 750:
+                            target = min(30, max(target, interval + 1))
+                        prior_overwrites = dropped
+                        interval = max(interval - 1, min(interval + 1, target))
+                        capture.interval = interval
+                    with self._lock:
+                        if self._state != "streaming":
+                            self._state_change("streaming")
+                        if not self._stop.is_set() and not self._reconnect.is_set():
+                            self._latest = {**row, "jpeg": base64.b64encode(jpeg_bytes).decode("ascii")}
+                            self._observation_at = frame.receipt_monotonic
+                            self._events.extend(events)
+                            self._counters = {
+                                "captured_frames": total_seen + capture.frames_seen,
+                                "sampling_skips": total_skips + capture.sampling_skips,
+                                "dropped_frames": total_overwritten + capture.overwritten + expired,
+                                "expired_before_analysis": expired,
+                                "analyzed_frames": counter, "analyzed_fps": round(analyzed_fps, 3),
+                                "effective_interval": interval, "queue_capacity": 1,
+                                "receipt_fps": round((capture.frames_seen - 1) /
+                                                     max(0.001, capture.last_receipt - origin_receipt), 2),
+                                **_resources(pipeline),
+                            }
+                            self._version += 1
+                    if self._observation_sink is not None:
+                        self._observation_sink(row, self._counters)
+                    last_published_timestamp = timestamp
+                    if self._recorder is not None and not self._stop.is_set():
+                        self._recorder.add(row, jpeg_bytes)
+                    retries = 0
+            finally:
+                capture.close()
+                total_seen += capture.frames_seen
+                total_skips += capture.sampling_skips
+                total_overwritten += capture.overwritten
+            if self._stop.is_set():
+                return
+            if self._reconnect.is_set():
+                continue
+            if source.kind == "replay" and capture.frames_seen >= metadata["frame_count"]:
+                if settings.replay_loop:
+                    continue
+                return
+            if retries >= settings.retries:
+                raise RuntimeError("Capture interrupted.")
+            retries += 1
+            self._state_change("reconnecting", "Capture stopped or timed out.")
+            self._stop.wait(min(4.0, 0.25 * 2**retries))
+
+
+def _resources(pipeline: Any) -> dict[str, float | None]:
+    rss = vram = None
+    try:
+        import psutil
+
+        rss = psutil.Process().memory_info().rss / 2**20
+    except (ImportError, OSError):
+        pass
+    if str(pipeline._detector.device).startswith("cuda"):
+        import torch
+
+        vram = torch.cuda.memory_allocated() / 2**20
+    return {"rss_mib": rss, "vram_mib": vram}

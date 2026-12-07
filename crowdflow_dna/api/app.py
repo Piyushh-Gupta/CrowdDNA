@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any, List, Union
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from crowdflow_dna.api.routes.inference import router as inference_router
+from crowdflow_dna.api.routes.live import router as live_router, stop_live_sessions
 from crowdflow_dna.api.routes.system import router as system_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
 from crowdflow_dna.errors import (
@@ -250,13 +251,15 @@ def create_app(
     # Register routers
     app.include_router(system_router)
     app.include_router(inference_router)
+    app.include_router(live_router)
+    app.add_event_handler("shutdown", stop_live_sessions)
 
     # Register universal exception handlers
     register_exception_handlers(app)
 
     # Mount compiled frontend static distribution if explicitly enabled (e.g. run_app.py)
     if os.environ.get("CROWDDNA_SERVE_STATIC") == "1":
-        dist_dir = Path("frontend/dist")
+        dist_dir = Path("frontend/dist").resolve()
         index_file = dist_dir / "index.html"
         if dist_dir.is_dir() and index_file.is_file():
             from fastapi.staticfiles import StaticFiles
@@ -268,7 +271,9 @@ def create_app(
             @app.get("/{full_path:path}", include_in_schema=False)
             async def serve_spa_frontend(full_path: str) -> FileResponse:
                 """Serve frontend single-page application routes."""
-                target = dist_dir / full_path
+                target = (dist_dir / full_path).resolve()
+                if not target.is_relative_to(dist_dir):
+                    raise HTTPException(status_code=404, detail="Frontend asset not found.")
                 if full_path and target.is_file():
                     return FileResponse(str(target))
                 return FileResponse(str(index_file))
