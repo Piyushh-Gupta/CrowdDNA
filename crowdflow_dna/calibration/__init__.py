@@ -28,6 +28,7 @@ from crowdflow_dna.calibration.validator import (
     check_area_distortion,
     check_condition_number,
     check_error_bounds,
+    check_non_singular_homography,
     check_positive_determinant,
     validate_homography_matrix,
 )
@@ -73,9 +74,9 @@ class CalibrationConfig:
             cond_ok, cond_val = check_condition_number(H, max_condition_number=1e9)
             if not cond_ok:
                 raise ValueError(f"Homography condition number {cond_val:.2e} is ill-conditioned.")
-            det_ok, det_val = check_positive_determinant(H)
+            det_ok, det_val = check_non_singular_homography(H, src)
             if not det_ok:
-                raise ValueError(f"Homography determinant {det_val:.2e} is not strictly positive.")
+                raise ValueError(f"Homography determinant {det_val:.2e} is singular or crosses camera horizon.")
         except Exception as exc:
             raise ValueError(
                 f"Failed to compute a valid, finite homography matrix. Points may be collinear or ill-conditioned: {exc}"
@@ -101,9 +102,9 @@ class MetricCalibrator:
             cond_ok, cond_val = check_condition_number(self.H, max_condition_number=1e9)
             if not cond_ok:
                 raise ValueError(f"Ill-conditioned homography matrix: condition number {cond_val:.2e}")
-            det_ok, det_val = check_positive_determinant(self.H)
+            det_ok, det_val = check_non_singular_homography(self.H, src)
             if not det_ok:
-                raise ValueError(f"Homography matrix determinant {det_val:.2e} is not positive.")
+                raise ValueError(f"Homography matrix determinant {det_val:.2e} is singular or crosses horizon.")
             self.reprojection_error_m = compute_reprojection_error(src, dst, self.H, unit="meters")
             self.calibrated_area_m2 = max(1e-4, _polygon_area_m2(dst))
             self.is_calibrated = True
