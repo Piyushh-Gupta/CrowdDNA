@@ -70,6 +70,7 @@ class IndicatorDTO(BaseModel):
     confidence_semantics: Optional[str] = Field(default=None, description="Provenance semantics for confidence score.")
     validation_status: Optional[str] = Field(default="UNVALIDATED_EXPERIMENTAL_HEURISTIC")
     evidence: dict = Field(default_factory=dict, description="Supporting evidence dictionary.")
+    metadata: dict = Field(default_factory=dict, description="Scientific evidence & formula version metadata.")
 
 
 class RegionMeasurementDTO(BaseModel):
@@ -81,7 +82,8 @@ class RegionMeasurementDTO(BaseModel):
     region_name: str = Field(..., description="Human-readable display name.")
     pedestrian_count: int = Field(default=0, ge=0, description="Pedestrian count in region.")
     occupancy_ratio: float = Field(default=0.0, ge=0.0, le=1.0, description="Fraction of scene crowd in region.")
-    bbox_coverage_proxy: float = Field(default=0.0, ge=0.0, le=1.0, description="Image-space bounding box coverage.")
+    bbox_coverage_proxy: float = Field(default=0.0, ge=0.0, le=1.0, description="Image-space bounding box coverage (summed).")
+    bbox_union_coverage_proxy: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Non-overlapping bbox union coverage.")
     stagnant_ratio: float = Field(default=0.0, ge=0.0, le=1.0, description="Fraction moving below stagnation speed.")
     counterflow_ratio: float = Field(default=0.0, ge=0.0, le=1.0, description="Fraction opposing dominant direction.")
     flow_order_param: float = Field(default=0.0, ge=0.0, le=1.0, description="Flow alignment order parameter.")

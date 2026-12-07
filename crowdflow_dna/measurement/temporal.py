@@ -149,20 +149,31 @@ class TemporalWindowAggregator:
         mean_flow_order = 0.0
         mean_stagnant = 0.0
         mean_counterflow = 0.0
+        mean_indiv_cv = 0.0
         speeds: List[float] = []
+        indiv_cvs: List[float] = []
         stagnant_ratios: List[float] = []
         counterflow_ratios: List[float] = []
         flow_orders: List[float] = []
 
         if region_measurements and len(region_measurements) > 0:
-            # Collect per-region counts across frames
+            # Collect per-region counts across frames using aligned valid timestamps
             reg_frame_counts: Dict[str, List[int]] = {}
+            reg_frame_times: Dict[str, List[float]] = {}
+            aligned_times = (
+                [f.timestamp_s for f in frame_counts[-len(region_measurements):]]
+                if len(frame_counts) >= len(region_measurements)
+                else [float(i) / self.fps for i in range(len(region_measurements))]
+            )
 
-            for frame_dict in region_measurements:
+            for idx, frame_dict in enumerate(region_measurements):
+                ts_val = aligned_times[idx]
                 for rid, rm in frame_dict.items():
                     reg_frame_counts.setdefault(rid, []).append(rm.pedestrian_count)
+                    reg_frame_times.setdefault(rid, []).append(ts_val)
                     if rm.pedestrian_count > 0 and getattr(rm, "has_valid_kinematics", True):
                         speeds.append(rm.mean_speed_px_s)
+                        indiv_cvs.append(getattr(rm, "individual_speed_cv", 0.0))
                         stagnant_ratios.append(rm.stagnant_ratio)
                         if getattr(rm, "has_valid_directional_flow", True):
                             counterflow_ratios.append(rm.counterflow_ratio)
@@ -170,15 +181,23 @@ class TemporalWindowAggregator:
 
             for rid, counts_list in reg_frame_counts.items():
                 reg_mean_counts[rid] = round(float(np.mean(counts_list)), 2)
-                if len(counts_list) >= 3 and duration_s > 0:
-                    delta = counts_list[-1] - counts_list[0]
-                    reg_trends[rid] = round(float(delta / duration_s), 2)
+                r_times = reg_frame_times.get(rid, [])
+                if len(counts_list) >= 3 and len(r_times) == len(counts_list):
+                    rt_arr = np.asarray(r_times, dtype=np.float64)
+                    rt_rel = rt_arr - rt_arr[0]
+                    if np.max(rt_rel) > 1e-4:
+                        r_slope, _ = np.polyfit(rt_rel, np.asarray(counts_list, dtype=np.float64), deg=1)
+                        reg_trends[rid] = round(float(r_slope), 3)
+                    else:
+                        reg_trends[rid] = 0.0
                 else:
                     reg_trends[rid] = 0.0
 
             if speeds:
                 mean_speed = float(np.mean(speeds))
                 speed_var = float(np.var(speeds))
+            if indiv_cvs:
+                mean_indiv_cv = float(np.mean(indiv_cvs))
             if stagnant_ratios:
                 mean_stagnant = float(np.mean(stagnant_ratios))
             if counterflow_ratios:
@@ -207,6 +226,10 @@ class TemporalWindowAggregator:
             region_mean_counts=reg_mean_counts,
             region_occupancy_trends=reg_trends,
             line_crossings=dict(line_crossings) if line_crossings else {},
+            individual_speed_variance_px_s=round((mean_indiv_cv * max(5.0, mean_speed)) ** 2, 2)
+            if mean_indiv_cv > 0.0
+            else 0.0,
+            individual_speed_cv=round(mean_indiv_cv, 4),
             metadata={
                 "has_valid_kinematics": len(speeds) > 0,
                 "kinematic_valid_frames": len(speeds),

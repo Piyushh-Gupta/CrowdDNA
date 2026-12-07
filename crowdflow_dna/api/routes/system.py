@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import StreamingResponse
@@ -335,3 +335,42 @@ async def get_system_diagnostics(request: Request) -> SystemDiagnosticsResponse:
         detector_imgsz=int(getattr(cfg, "DETECTOR_IMGSZ", 1600)),
         tracker_type=str(getattr(cfg, "TRACKER_TYPE", "botsort")),
     )
+
+
+@router.get(
+    "/system/validation",
+    status_code=status.HTTP_200_OK,
+    summary="Inspect stored M6 scientific validation manifest and per-indicator evidence levels",
+)
+async def get_system_validation_summary() -> Dict[str, Any]:
+    """Return stored M6 scientific validation results, calibration audits, and human gate status."""
+    from crowdflow_dna.indicators.validation_registry import (
+        DEFAULT_MANIFEST_PATH,
+        load_validation_records,
+    )
+
+    records = {iid: rec.to_dict() for iid, rec in load_validation_records().items()}
+    if DEFAULT_MANIFEST_PATH.is_file():
+        import json
+
+        manifest = json.loads(DEFAULT_MANIFEST_PATH.read_text(encoding="utf-8"))
+        return {
+            "manifest_available": True,
+            "schema_version": manifest.get("schema_version", "m6.validation_summary.v1"),
+            "reproducibility": manifest.get("reproducibility", {}),
+            "human_behavioural_validation_gate": manifest.get("human_behavioural_validation_gate", {}),
+            "controlled_heldout_metrics": manifest.get("controlled_heldout_metrics", {}),
+            "controlled_heldout_selected": manifest.get("controlled_heldout_selected", {}),
+            "frozen_selected_thresholds": manifest.get("frozen_selected_thresholds", {}),
+            "radial_divergence_audit": manifest.get("radial_divergence_audit", {}),
+            "trajectory_reference_summary": manifest.get("trajectory_reference_summary", {}),
+            "perception_perturbation_summary": manifest.get("perception_perturbation_summary", {}),
+            "spatial_calibration_pets2009": manifest.get("spatial_calibration_pets2009", {}),
+            "indicator_validation_records": records,
+        }
+    return {
+        "manifest_available": False,
+        "schema_version": "m6.validation_summary.default",
+        "human_behavioural_validation_gate": {"status": "PENDING_INDEPENDENT_HUMAN_ANNOTATIONS"},
+        "indicator_validation_records": records,
+    }

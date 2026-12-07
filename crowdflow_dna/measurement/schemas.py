@@ -81,6 +81,10 @@ class RegionMeasurement:
     moving_track_count: int = 0
     has_valid_kinematics: bool = True
     has_valid_directional_flow: bool = True
+    bbox_union_coverage_proxy: Optional[float] = None
+    axial_order_param: float = 0.0
+    spatial_divergence_per_s: float = 0.0
+    individual_speed_cv: float = 0.0
 
 
 @dataclass
@@ -154,4 +158,6 @@ class WindowAggregateMeasurement:
     region_occupancy_trends: Dict[str, float] = field(default_factory=dict)
     # Line crossing totals
     line_crossings: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    individual_speed_variance_px_s: float = 0.0
+    individual_speed_cv: float = 0.0
     metadata: Dict[str, Any] = field(default_factory=dict)

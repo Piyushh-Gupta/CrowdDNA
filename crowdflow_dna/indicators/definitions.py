@@ -22,6 +22,7 @@ from crowdflow_dna.indicators.schemas import (
     IndicatorState,
     IndicatorThresholds,
 )
+from crowdflow_dna.indicators.validation_registry import get_indicator_metadata
 from crowdflow_dna.measurement.schemas import (
     DensityMeasurement,
     FrameCountMeasurement,
@@ -65,6 +66,7 @@ def _insufficient_result(
         evidence_quality="UNAVAILABLE",
         confidence_semantics="UNAVAILABLE",
         validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+        metadata=get_indicator_metadata(ind.indicator_id),
     )
 
 
@@ -80,22 +82,25 @@ def _velocity_sufficiency(rm: RegionMeasurement) -> Tuple[float, str]:
 
 
 class HighOccupancyIndicator(BaseIndicator):
-    """Detects high localized crowd occupancy using image-space bounding-box coverage."""
+    """Detects high localized crowd occupancy using image-space bounding-box union coverage."""
 
     def __init__(self, thresholds: Optional[IndicatorThresholds] = None) -> None:
         th = thresholds or IndicatorThresholds(
-            elevated_trigger=0.35,
-            high_trigger=0.55,
-            critical_trigger=0.75,
-            elevated_release=0.25,
-            high_release=0.45,
-            critical_release=0.65,
+            elevated_trigger=0.28,
+            high_trigger=0.45,
+            critical_trigger=0.62,
+            elevated_release=0.20,
+            high_release=0.35,
+            critical_release=0.52,
             persistence_frames=3,
         )
         super().__init__(
             indicator_id="IND_OCCUPANCY",
             name="High Local Occupancy",
-            description="Evaluates pedestrian spatial concentration using bounding-box area coverage proxy.",
+            description=(
+                "Evaluates pedestrian spatial screen concentration using non-overlapping "
+                "bounding-box union coverage (distinct from human silhouette segmentation and physical ped/m^2)."
+            ),
             unit="ratio",
             thresholds=th,
             requires_calibration=False,
@@ -118,22 +123,31 @@ class HighOccupancyIndicator(BaseIndicator):
                 region_id=region_id,
                 timestamp_s=t_s,
                 window_duration_s=w_dur,
-                input_measurements=["region_measurement.bbox_coverage_proxy"],
-                calculation_method="Image-space bounding box area divided by region pixel area.",
+                input_measurements=[
+                    "region_measurement.bbox_union_coverage_proxy",
+                    "region_measurement.bbox_coverage_proxy",
+                ],
+                calculation_method="Non-overlapping bounding box union area divided by region pixel area.",
                 evidence={"status": "Region measurement missing or corrupt"},
                 explanation="Insufficient measurement data to evaluate local occupancy.",
             )
 
-        val = region_measurement.bbox_coverage_proxy
+        sum_cov = float(region_measurement.bbox_coverage_proxy)
+        raw_union = getattr(region_measurement, "bbox_union_coverage_proxy", None)
+        using_union = raw_union is not None
+        val = float(raw_union) if raw_union is not None else sum_cov
+        union_cov = float(raw_union) if raw_union is not None else sum_cov
+        overlap_factor = round(sum_cov / union_cov, 3) if union_cov > 1e-6 else 1.0
         state, p_count = self._apply_hysteresis_state_machine(val)
         suff = float(frame_count.quality_score) if frame_count else 1.0
         suff = round(min(1.0, max(0.0, suff)), 3)
         eq = "COMPLETE" if suff >= 0.8 else ("PARTIAL" if suff > 0.0 else "UNAVAILABLE")
 
         explanation = (
-            f"Region '{region_id}' bbox coverage proxy is {val:.2f} "
-            f"(Elevated >= {self.thresholds.elevated_trigger}, High >= {self.thresholds.high_trigger}, "
-            f"Critical >= {self.thresholds.critical_trigger}). State: {state.value} (persisted {p_count} frames)."
+            f"Region '{region_id}' bbox union coverage proxy is {val:.2f} (summed legacy proxy: {sum_cov:.2f}; "
+            f"Elevated >= {self.thresholds.elevated_trigger}, High >= {self.thresholds.high_trigger}, "
+            f"Critical >= {self.thresholds.critical_trigger}; NOT silhouette or physical ped/m^2). "
+            f"State: {state.value} (persisted {p_count} frames)."
         )
 
         return IndicatorResult(
@@ -146,10 +160,20 @@ class HighOccupancyIndicator(BaseIndicator):
             region_id=region_id,
             timestamp_s=t_s,
             window_duration_s=w_dur,
-            input_measurements=["region_measurement.bbox_coverage_proxy", "region_measurement.pedestrian_count"],
-            calculation_method="Sum of pedestrian bbox areas intersecting ROI / total ROI pixel area.",
+            input_measurements=[
+                "region_measurement.bbox_union_coverage_proxy",
+                "region_measurement.bbox_coverage_proxy",
+                "region_measurement.pedestrian_count",
+            ],
+            calculation_method=(
+                "Non-overlapping geometric union of pedestrian bboxes / ROI pixel area "
+                "(falls back to summed bbox area if union omitted; distinct from human silhouettes and ped/m^2)."
+            ),
             evidence={
-                "bbox_coverage_proxy": val,
+                "coverage_metric_source": "bbox_union_coverage_proxy" if using_union else "bbox_coverage_proxy_fallback",
+                "bbox_union_coverage_proxy": union_cov,
+                "bbox_coverage_proxy": sum_cov,
+                "overlap_inflation_factor": overlap_factor,
                 "pedestrian_count": region_measurement.pedestrian_count,
                 "persistence_frames": p_count,
             },
@@ -158,6 +182,7 @@ class HighOccupancyIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
 
 
@@ -216,14 +241,20 @@ class CrowdAccumulationIndicator(BaseIndicator):
                 explanation="Insufficient window frames to evaluate accumulation slope.",
             )
 
-        val = window_aggregate.count_trend_slope
+        reg_trends = getattr(window_aggregate, "region_occupancy_trends", {}) or {}
+        if region_id != "global" and region_id in reg_trends:
+            val = float(reg_trends[region_id])
+            slope_source = f"region:{region_id}"
+        else:
+            val = float(window_aggregate.count_trend_slope)
+            slope_source = "global_scene"
         state, p_count = self._apply_hysteresis_state_machine(val)
         exp_f = max(1, int(window_aggregate.expected_frames))
         suff = round(min(1.0, float(window_aggregate.total_frames_observed) / exp_f), 3)
         eq = "COMPLETE" if suff >= 0.99 else "PARTIAL"
 
         explanation = (
-            f"Pedestrian count accumulation rate is {val:+.2f} ped/s over {w_dur:.1f}s window. "
+            f"Pedestrian count accumulation rate in '{region_id}' is {val:+.2f} ped/s over {w_dur:.1f}s window. "
             f"State: {state.value}."
         )
 
@@ -237,10 +268,12 @@ class CrowdAccumulationIndicator(BaseIndicator):
             region_id=region_id,
             timestamp_s=t_s,
             window_duration_s=w_dur,
-            input_measurements=["window_aggregate.count_trend_slope"],
-            calculation_method="First-order linear regression slope dN/dt across temporal window.",
+            input_measurements=["window_aggregate.region_occupancy_trends", "window_aggregate.count_trend_slope"],
+            calculation_method="First-order OLS linear regression slope dN/dt across temporal window.",
             evidence={
                 "trend_slope_ped_s": val,
+                "slope_source": slope_source,
+                "global_trend_slope_ped_s": window_aggregate.count_trend_slope,
                 "window_mean_count": window_aggregate.mean_count,
                 "observed_frames": window_aggregate.total_frames_observed,
                 "expected_frames": window_aggregate.expected_frames,
@@ -251,6 +284,7 @@ class CrowdAccumulationIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
 
 
@@ -337,6 +371,7 @@ class MovementReductionIndicator(BaseIndicator):
             evidence={
                 "stagnant_ratio": val,
                 "mean_speed_px_s": region_measurement.mean_speed_px_s,
+                "individual_speed_cv": getattr(region_measurement, "individual_speed_cv", 0.0),
                 "valid_velocity_count": getattr(region_measurement, "valid_velocity_count", region_measurement.pedestrian_count),
                 "velocity_unavailable_count": getattr(region_measurement, "velocity_unavailable_count", 0),
                 "persistence_frames": p_count,
@@ -346,6 +381,7 @@ class MovementReductionIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
 
 
@@ -427,6 +463,7 @@ class CounterFlowIndicator(BaseIndicator):
             evidence={
                 "counterflow_ratio": val,
                 "flow_order_param": region_measurement.flow_order_param,
+                "axial_order_param": getattr(region_measurement, "axial_order_param", 0.0),
                 "moving_track_count": getattr(region_measurement, "moving_track_count", region_measurement.pedestrian_count),
                 "persistence_frames": p_count,
             },
@@ -435,6 +472,7 @@ class CounterFlowIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
 
 
@@ -453,8 +491,11 @@ class MovementDivergenceIndicator(BaseIndicator):
         )
         super().__init__(
             indicator_id="IND_DIVERGENCE",
-            name="Movement Flow Divergence",
-            description="Evaluates macroscopic movement disorder (1 - Flow Order Parameter).",
+            name="Directional Flow Disorder (Polar Proxy)",
+            description=(
+                "Evaluates macroscopic directional disorder (1 - Vicsek Polar Order Parameter), "
+                "not vector-field spatial divergence."
+            ),
             unit="index",
             thresholds=th,
             requires_calibration=False,
@@ -493,13 +534,16 @@ class MovementDivergenceIndicator(BaseIndicator):
             )
 
         order_p = region_measurement.flow_order_param
+        axial_p = getattr(region_measurement, "axial_order_param", 0.0)
+        spatial_div = getattr(region_measurement, "spatial_divergence_per_s", 0.0)
         val = max(0.0, min(1.0, 1.0 - order_p))
         state, p_count = self._apply_hysteresis_state_machine(val)
         suff, eq = _velocity_sufficiency(region_measurement)
 
         explanation = (
-            f"Flow disorder index in '{region_id}' is {val:.2f} "
-            f"(order param: {order_p:.2f}). State: {state.value}."
+            f"Polar directional disorder (1 - Phi) in '{region_id}' is {val:.2f} "
+            f"(polar Phi: {order_p:.2f}, axial order: {axial_p:.2f}, spatial div: {spatial_div:+.3f} 1/s). "
+            f"State: {state.value}."
         )
 
         return IndicatorResult(
@@ -512,11 +556,14 @@ class MovementDivergenceIndicator(BaseIndicator):
             region_id=region_id,
             timestamp_s=t_s,
             window_duration_s=w_dur,
-            input_measurements=["region_measurement.flow_order_param"],
-            calculation_method="Disorder metric 1.0 - ||sum(unit_v)|| / N.",
+            input_measurements=["region_measurement.flow_order_param", "region_measurement.axial_order_param"],
+            calculation_method="Polar angular disorder 1.0 - ||sum(unit_v)|| / N (audited with axial nematic order & spatial div).",
             evidence={
                 "disorder_index": val,
                 "flow_order_param": order_p,
+                "axial_order_param": axial_p,
+                "nematic_disorder": round(max(0.0, 1.0 - axial_p), 4),
+                "spatial_divergence_per_s": spatial_div,
                 "moving_track_count": getattr(region_measurement, "moving_track_count", region_measurement.pedestrian_count),
                 "persistence_frames": p_count,
             },
@@ -525,26 +572,30 @@ class MovementDivergenceIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
 
 
 class PersistentBottleneckIndicator(BaseIndicator):
-    """Detects joint occurrence of high density and velocity stagnation (bottleneck formation)."""
+    """Detects joint occurrence of high concentration and velocity stagnation."""
 
     def __init__(self, thresholds: Optional[IndicatorThresholds] = None) -> None:
         th = thresholds or IndicatorThresholds(
-            elevated_trigger=0.20,
-            high_trigger=0.35,
-            critical_trigger=0.55,
-            elevated_release=0.15,
-            high_release=0.25,
-            critical_release=0.45,
+            elevated_trigger=0.18,
+            high_trigger=0.30,
+            critical_trigger=0.48,
+            elevated_release=0.12,
+            high_release=0.22,
+            critical_release=0.38,
             persistence_frames=3,
         )
         super().__init__(
             indicator_id="IND_BOTTLENECK",
-            name="Persistent Bottleneck Formation",
-            description="Measures joint co-occurrence of high coverage proxy and movement stagnation.",
+            name="Crowd Concentration & Slowdown Index",
+            description=(
+                "Measures joint co-occurrence of image bbox union coverage and movement stagnation "
+                "(proxy without physical constriction geometry verification)."
+            ),
             unit="index",
             thresholds=th,
             requires_calibration=False,
@@ -572,21 +623,26 @@ class PersistentBottleneckIndicator(BaseIndicator):
                 region_id=region_id,
                 timestamp_s=t_s,
                 window_duration_s=w_dur,
-                input_measurements=["region_measurement.bbox_coverage_proxy", "region_measurement.stagnant_ratio"],
-                calculation_method="bbox_coverage_proxy * stagnant_ratio (requires valid kinematics).",
+                input_measurements=[
+                    "region_measurement.bbox_union_coverage_proxy",
+                    "region_measurement.stagnant_ratio",
+                ],
+                calculation_method="bbox_union_coverage_proxy * stagnant_ratio (requires valid kinematics).",
                 evidence={"status": "Awaiting valid velocity history for bottleneck co-occurrence"},
-                explanation="Insufficient kinematic data to compute bottleneck formation index.",
+                explanation="Insufficient kinematic data to compute concentration & slowdown index.",
             )
 
-        cov = region_measurement.bbox_coverage_proxy
+        sum_cov = float(region_measurement.bbox_coverage_proxy)
+        raw_union = getattr(region_measurement, "bbox_union_coverage_proxy", None)
+        cov = float(raw_union) if raw_union is not None else sum_cov
         stag = region_measurement.stagnant_ratio
         val = cov * stag
         state, p_count = self._apply_hysteresis_state_machine(val)
         suff, eq = _velocity_sufficiency(region_measurement)
 
         explanation = (
-            f"Bottleneck co-occurrence index in '{region_id}' is {val:.2f} "
-            f"(coverage: {cov:.2f}, stagnation: {stag:.2f}). State: {state.value}."
+            f"Concentration & slowdown index in '{region_id}' is {val:.2f} "
+            f"(union coverage: {cov:.2f}, summed proxy: {sum_cov:.2f}, stagnation: {stag:.2f}). State: {state.value}."
         )
 
         return IndicatorResult(
@@ -599,12 +655,22 @@ class PersistentBottleneckIndicator(BaseIndicator):
             region_id=region_id,
             timestamp_s=t_s,
             window_duration_s=w_dur,
-            input_measurements=["region_measurement.bbox_coverage_proxy", "region_measurement.stagnant_ratio"],
-            calculation_method="Multiplicative interaction of spatial occupancy and velocity stagnation.",
+            input_measurements=[
+                "region_measurement.bbox_union_coverage_proxy",
+                "region_measurement.bbox_coverage_proxy",
+                "region_measurement.stagnant_ratio",
+            ],
+            calculation_method=(
+                "Multiplicative interaction of non-overlapping bbox union coverage and velocity stagnation "
+                "(falls back to summed bbox coverage if union omitted)."
+            ),
             evidence={
                 "bottleneck_index": val,
-                "bbox_coverage_proxy": cov,
+                "coverage_metric_source": "bbox_union_coverage_proxy" if raw_union is not None else "bbox_coverage_proxy_fallback",
+                "bbox_union_coverage_proxy": cov,
+                "bbox_coverage_proxy": sum_cov,
                 "stagnant_ratio": stag,
+                "geometry_constriction_verified": False,
                 "persistence_frames": p_count,
             },
             explanation=explanation,
@@ -612,6 +678,7 @@ class PersistentBottleneckIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
 
 
@@ -671,6 +738,7 @@ class FlowInstabilityIndicator(BaseIndicator):
         var_spd = window_aggregate.speed_variance_px_s
         cv = (var_spd ** 0.5) / max(5.0, mean_spd)
         val = min(1.0, float(cv))
+        indiv_cv = float(getattr(window_aggregate, "individual_speed_cv", 0.0))
         state, p_count = self._apply_hysteresis_state_machine(val)
 
         exp_f = max(1, int(window_aggregate.expected_frames))
@@ -678,8 +746,8 @@ class FlowInstabilityIndicator(BaseIndicator):
         eq = "COMPLETE" if suff >= 0.99 else "PARTIAL"
 
         explanation = (
-            f"Flow instability coefficient of variation is {val:.2f} "
-            f"(mean speed: {mean_spd:.1f} px/s, variance: {var_spd:.1f}). State: {state.value}."
+            f"Window mean-speed CV in '{region_id}' is {val:.2f} (intra-frame individual speed CV: {indiv_cv:.2f}; "
+            f"mean speed: {mean_spd:.1f} px/s, variance: {var_spd:.1f}). State: {state.value}."
         )
 
         return IndicatorResult(
@@ -693,9 +761,10 @@ class FlowInstabilityIndicator(BaseIndicator):
             timestamp_s=t_s,
             window_duration_s=w_dur,
             input_measurements=["window_aggregate.speed_variance_px_s", "window_aggregate.mean_speed_px_s"],
-            calculation_method="Standard deviation of velocity / max(5.0, mean speed).",
+            calculation_method="Standard deviation of window regional mean speed / max(5.0, mean speed).",
             evidence={
                 "instability_index": val,
+                "individual_speed_cv": indiv_cv,
                 "mean_speed_px_s": mean_spd,
                 "speed_variance_px_s": var_spd,
                 "persistence_frames": p_count,
@@ -705,6 +774,7 @@ class FlowInstabilityIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
 
 
@@ -723,8 +793,11 @@ class CombinedCongestionIndicator(BaseIndicator):
         )
         super().__init__(
             indicator_id="IND_COMBINED_CONGESTION",
-            name="Combined Congestion Risk Warning",
-            description="Weighted composite over available spatial, temporal, stagnation, and counter-flow components.",
+            name="Combined Congestion Index (Experimental)",
+            description=(
+                "Experimental renormalized weighted composite index over occupancy, accumulation, "
+                "stagnation, and counter-flow (not a validated safety/risk predictor)."
+            ),
             unit="risk_index",
             thresholds=th,
             requires_calibration=False,
@@ -753,8 +826,10 @@ class CombinedCongestionIndicator(BaseIndicator):
                 explanation="Insufficient data to compute composite congestion warning.",
             )
 
-        cov = region_measurement.bbox_coverage_proxy
-        cov_norm = min(1.0, cov / 0.70)
+        sum_cov = float(region_measurement.bbox_coverage_proxy)
+        raw_union = getattr(region_measurement, "bbox_union_coverage_proxy", None)
+        cov = float(raw_union) if raw_union is not None else sum_cov
+        cov_norm = min(1.0, cov / (0.55 if raw_union is not None else 0.70))
         kin_avail = bool(
             region_measurement.pedestrian_count > 0
             and getattr(region_measurement, "has_valid_kinematics", True)
@@ -775,7 +850,13 @@ class CombinedCongestionIndicator(BaseIndicator):
 
         accel: Optional[float] = None
         if win_avail and window_aggregate is not None:
-            accel = min(1.0, max(0.0, window_aggregate.count_trend_slope / 3.0))
+            reg_trends = getattr(window_aggregate, "region_occupancy_trends", {}) or {}
+            slope_val = (
+                float(reg_trends[region_id])
+                if region_id != "global" and region_id in reg_trends
+                else float(window_aggregate.count_trend_slope)
+            )
+            accel = min(1.0, max(0.0, slope_val / 3.0))
             weighted_sum += 0.25 * accel
             weight_total += 0.25
             avail_names.append("accumulation")
@@ -842,21 +923,26 @@ class CombinedCongestionIndicator(BaseIndicator):
             timestamp_s=t_s,
             window_duration_s=w_dur,
             input_measurements=[
+                "region_measurement.bbox_union_coverage_proxy",
                 "region_measurement.bbox_coverage_proxy",
                 "window_aggregate.count_trend_slope",
                 "region_measurement.stagnant_ratio",
                 "region_measurement.counterflow_ratio",
             ],
-            calculation_method="Renormalized weighted sum over available occupancy, accumulation, stagnation, and counterflow signals.",
+            calculation_method="Renormalized weighted sum over available bbox-union occupancy, accumulation, stagnation, and counterflow signals.",
             evidence={
                 "composite_score": val,
+                "coverage_metric_source": "bbox_union_coverage_proxy" if raw_union is not None else "bbox_coverage_proxy_fallback",
                 "coverage_component": cov,
+                "bbox_coverage_proxy_legacy": sum_cov,
                 "accumulation_component": accel,
                 "stagnation_component": stag,
                 "counterflow_component": cflow,
+                "occupancy_share": round((0.30 * cov_norm) / max(1e-6, weighted_sum), 3) if weighted_sum > 0 else 0.0,
                 "window_available": win_avail,
                 "available_components": avail_names,
                 "unavailable_components": unavail_names,
+                "classification_claim": "EXPERIMENTAL_COMPOSITE_CONGESTION_INDEX_ONLY",
                 "persistence_frames": p_count,
             },
             explanation=explanation,
@@ -864,4 +950,5 @@ class CombinedCongestionIndicator(BaseIndicator):
             evidence_quality=eq,
             confidence_semantics="DATA_SUFFICIENCY_RATIO",
             validation_status=VALIDATION_STATUS_EXPERIMENTAL,
+            metadata=get_indicator_metadata(self.indicator_id),
         )
