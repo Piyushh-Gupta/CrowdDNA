@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, Iterator, Tuple, Optional
 
@@ -161,8 +162,9 @@ class VideoIngestor:
             "ffprobe",
             "-v", "error",
             "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,avg_frame_rate,nb_frames,duration",
+            "-show_entries", "stream=width,height,avg_frame_rate,nb_frames,duration,time_base",
             "-show_entries", "format=duration",
+            "-show_entries", "packet=pts",
             "-of", "json",
             str(path)
         ]
@@ -237,7 +239,7 @@ class VideoIngestor:
 
         duration_seconds = frame_count / fps
 
-        return {
+        metadata = {
             "fps": fps,
             "width": width,
             "height": height,
@@ -245,6 +247,18 @@ class VideoIngestor:
             "duration_seconds": duration_seconds,
             "sample_rate": self.frame_sample_rate,
         }
+        packets = probe_data.get("packets", [])
+        # The legacy muxer can duplicate/drop VFR frames. Only sample before
+        # the muxer when every packet has a timestamp on the nominal grid.
+        if frame_count_str not in (None, "N/A") and len(packets) == frame_count and frame_count > 1:
+            try:
+                ticks = sorted(int(packet["pts"]) for packet in packets)
+                step = Fraction(1) / (Fraction(avg_frame_rate) * Fraction(stream["time_base"]))
+                if all(right - left == step for left, right in zip(ticks, ticks[1:])):
+                    metadata["sample_in_decoder"] = True
+            except (KeyError, ValueError, ZeroDivisionError):
+                pass
+        return metadata
 
     def _sample_frames_ffmpeg(self, path: Path, metadata: Dict[str, Any], deadline: float) -> Iterator[np.ndarray]:
         """Extract and yield sampled frames using an ffmpeg subprocess.
@@ -260,17 +274,20 @@ class VideoIngestor:
         frame_bytes = width * height * 3
         sample_rate = metadata["sample_rate"]
 
+        select_in_decoder = metadata.get("sample_in_decoder", False)
+        sample_args = ["-vf", f"select=not(mod(n\\,{sample_rate}))", "-fps_mode", "passthrough"] if select_in_decoder else []
         cmd = [
             "ffmpeg",
             "-v", "error",
             "-i", str(path),
+            *sample_args,
             "-f", "image2pipe",
             "-pix_fmt", "bgr24",
             "-vcodec", "rawvideo",
             "-"
         ]
         
-        logger.info("[FFMPEG_INGEST] Command/configuration: ffmpeg -i <file> -f image2pipe -pix_fmt bgr24")
+        logger.info("[FFMPEG_INGEST] Sampling every %d frames in %s", sample_rate, "FFmpeg" if select_in_decoder else "Python")
         
         stderr_file = tempfile.TemporaryFile()
         process = subprocess.Popen(
@@ -279,7 +296,8 @@ class VideoIngestor:
         logger.info("[FFMPEG_INGEST] Process started (PID: %d)", process.pid)
         logger.info("[FFMPEG_INGEST] Waiting for first frame bytes...")
 
-        frame_index = 0
+        completed = False
+        pipe_frame_index = 0
 
         try:
             while True:
@@ -305,31 +323,16 @@ class VideoIngestor:
                     raw_frame.extend(chunk)
                     bytes_needed -= len(chunk)
                 
-                raw_frame = bytes(raw_frame)
-                
                 if not raw_frame:
+                    completed = True
                     break # EOF
                     
                 if len(raw_frame) != frame_bytes:
                     raise VideoCorruptionError(f"Partial frame read: {len(raw_frame)} / {frame_bytes} bytes. Subprocess may have crashed.")
 
-                if frame_index == 0:
-                    logger.info("[FFMPEG_INGEST] First complete raw frame received (size: %d bytes)", len(raw_frame))
-
-                if frame_index % sample_rate == 0:
-                    frame_array = np.frombuffer(raw_frame, dtype=np.uint8).reshape((height, width, 3))
-                    frame_array = frame_array.copy()
-                    
-                    if frame_index == 0:
-                        logger.info("[FFMPEG_INGEST] First sampled frame yielded")
-                    elif frame_index % (sample_rate * 50) == 0:
-                        logger.info("[FFMPEG_INGEST] Yielding sampled frame index %d", frame_index)
-                        
-                    yield frame_array
-                
-                # raw_frame buffer is discarded, memory reclaimed
-                del raw_frame
-                frame_index += 1
+                if select_in_decoder or pipe_frame_index % sample_rate == 0:
+                    yield np.frombuffer(raw_frame, dtype=np.uint8).reshape((height, width, 3))
+                pipe_frame_index += 1
 
         finally:
             # Clean up subprocess guarantees
@@ -343,7 +346,9 @@ class VideoIngestor:
                 if process.stdout:
                     process.stdout.close()
                 
-                if process.poll() is None:
+                if completed:
+                    process.wait(timeout=max(0.1, deadline - time.monotonic()))
+                elif process.poll() is None:
                     process.terminate()
                     try:
                         process.wait(timeout=1.0)
@@ -359,7 +364,7 @@ class VideoIngestor:
 
             logger.info("[FFMPEG_INGEST] Process reaped. Return code: %s", process.returncode)
 
-            if process.returncode != 0 and process.returncode is not None:
+            if completed and process.returncode != 0 and process.returncode is not None:
                 stderr_trunc = stderr_tail[:8192] if stderr_tail else ""
                 if process.returncode == -15 or process.returncode == -9: # SIGTERM or SIGKILL
                     raise VideoCorruptionError(f"FFmpeg was killed or terminated. stderr: {stderr_trunc}")

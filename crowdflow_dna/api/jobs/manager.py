@@ -59,8 +59,31 @@ class JobRecord:
     temp_files: List[Path] = field(default_factory=list)
     source_video_path: Optional[Path] = None
 
-    def to_response(self) -> JobResponse:
-        """Convert this internal record to a client-facing JobResponse schema."""
+    def to_response(self, summary: bool = False) -> JobResponse:
+        """Build a full job response or omit frame data for history listings."""
+        result = self.result
+        if summary and result is not None:
+            peak = result.peak_count
+            if peak is None:
+                peak = max(
+                    (
+                        next(count for count in (
+                            entry.density_assisted_count, entry.active_tracks, entry.pedestrian_count, 0,
+                        ) if count is not None)
+                        for entry in result.timeline
+                    ),
+                    default=0,
+                )
+            result = InferenceResultDTO(
+                output_video_path=result.output_video_path,
+                source_video_path=result.source_video_path,
+                has_source_video=result.has_source_video,
+                has_mot_predictions=result.has_mot_predictions,
+                metadata=result.metadata,
+                calibration=result.calibration,
+                model_info=result.model_info,
+                peak_count=max(0, peak),
+            )
         return JobResponse(
             job_id=self.job_id,
             status=self.status,
@@ -70,7 +93,7 @@ class JobRecord:
             started_at=self.started_at,
             completed_at=self.completed_at,
             error=self.error,
-            result=self.result,
+            result=result,
         )
 
 
@@ -405,7 +428,7 @@ class JobManager:
 
             with self._lock:
                 record = self._jobs.get(job_id)
-                if record is not None and record.status != JobStatusEnum.CANCELLED:
+                if record is not None and record.status == JobStatusEnum.RUNNING:
                     if cancel_event.is_set():
                         record.status = JobStatusEnum.CANCELLED
                         record.completed_at = datetime.now(timezone.utc)
@@ -567,10 +590,10 @@ class JobManager:
                 remaining.append(path)
         record.temp_files = remaining
 
-    def list_jobs(self) -> List[JobResponse]:
+    def list_jobs(self, summary: bool = False) -> List[JobResponse]:
         """List all current jobs in memory, sorted by created_at descending."""
         with self._lock:
-            jobs = [record.to_response() for record in self._jobs.values()]
+            jobs = [record.to_response(summary=summary) for record in self._jobs.values()]
             jobs.sort(key=lambda j: j.created_at, reverse=True)
             return jobs
 
@@ -601,7 +624,8 @@ def get_job_manager() -> JobManager:
     with _job_manager_lock:
         if _job_manager is None:
             jobs_dir = os.environ.get("CROWDDNA_JOBS_DIR", "data/jobs")
-            _job_manager = JobManager(storage_dir=Path(jobs_dir))
+            # Ultralytics 8.1.29 resets a process-wide track ID counter.
+            _job_manager = JobManager(max_workers=1, storage_dir=Path(jobs_dir))
         return _job_manager
 
 

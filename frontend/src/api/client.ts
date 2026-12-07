@@ -188,7 +188,7 @@ export async function submitInference(
  * Retrieve all registered jobs in history.
  */
 export async function listJobs(signal?: AbortSignal): Promise<JobResponse[]> {
-  return apiClient.get<JobResponse[]>('/jobs', signal);
+  return apiClient.get<JobResponse[]>('/jobs?summary=true', signal);
 }
 
 /**

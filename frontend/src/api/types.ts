@@ -146,6 +146,20 @@ export interface VideoMetadataDTO {
   detector_imgsz?: number | null;
   detector_conf?: number | null;
   tracker_type?: string | null;
+  performance?: {
+    detector_backend: string;
+    detector_precision: string;
+    detector_device: string | null;
+    detector_batch_size: number;
+    density_device: string | null;
+    density_precision: string | null;
+    encoder: string;
+    sampling_interval: number;
+    processing_seconds: number;
+    analyzed_fps: number;
+    source_realtime_factor: number;
+    fallback_reasons: string[];
+  } | null;
 }
 
 export interface MotPredictionDTO {
@@ -159,6 +173,7 @@ export interface MotPredictionDTO {
 }
 
 export interface InferenceResultDTO {
+  peak_count?: number | null;
   output_video_path?: string | null;
   source_video_path?: string | null;
   has_source_video?: boolean | null;

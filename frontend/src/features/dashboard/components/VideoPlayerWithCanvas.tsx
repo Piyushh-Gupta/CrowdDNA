@@ -259,34 +259,46 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
     return computeRenderedVideoRect(containerW, containerH, srcW, srcH, 'contain');
   }, [resolveSourceSize]);
 
+  const timestampIndex = useMemo(() => {
+    const entries = timeline.flatMap((entry, index) =>
+      typeof entry.timestamp_s === 'number' && Number.isFinite(entry.timestamp_s)
+        ? [{ time: entry.timestamp_s, index }]
+        : [],
+    );
+    entries.sort((a, b) => a.time - b.time || a.index - b.index);
+    return entries.filter((entry, i) => i === 0 || entry.time !== entries[i - 1].time);
+  }, [timeline]);
+
   const computeTimelineIndex = useCallback(
     (currentTime: number, vidDuration: number): number => {
       if (timeline.length <= 1) return 0;
-      const hasTs = timeline.some((e) => typeof e.timestamp_s === 'number');
-      if (hasTs && timeline.length > 0) {
+      if (timestampIndex.length > 0) {
         const lastTs = timeline[timeline.length - 1]?.timestamp_s ?? vidDuration;
         const scaledTime =
           vidDuration > 0 && lastTs > 0
             ? (currentTime / vidDuration) * lastTs
             : currentTime;
-        let bestIdx = 0;
-        let bestDist = Infinity;
-        for (let i = 0; i < timeline.length; i += 1) {
-          const ts = timeline[i]?.timestamp_s;
-          if (typeof ts !== 'number') continue;
-          const dist = Math.abs(ts - scaledTime);
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestIdx = i;
-          }
+        let left = 0;
+        let right = timestampIndex.length;
+        while (left < right) {
+          const mid = Math.floor((left + right) / 2);
+          if (timestampIndex[mid].time < scaledTime) left = mid + 1;
+          else right = mid;
         }
-        return bestIdx;
+        const before = timestampIndex[left - 1];
+        const after = timestampIndex[left];
+        if (!before) return after.index;
+        if (!after) return before.index;
+        const distanceBefore = scaledTime - before.time;
+        const distanceAfter = after.time - scaledTime;
+        if (distanceBefore === distanceAfter) return Math.min(before.index, after.index);
+        return distanceBefore < distanceAfter ? before.index : after.index;
       }
       if (vidDuration <= 0) return 0;
       const progress = Math.min(1.0, Math.max(0.0, currentTime / vidDuration));
       return Math.min(timeline.length - 1, Math.floor(progress * timeline.length));
     },
-    [timeline]
+    [timeline, timestampIndex]
   );
 
   const computeTargetTime = useCallback(
@@ -622,7 +634,6 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
     const idx = computeTimelineIndex(videoRef.current.currentTime, vidDuration);
     if (idx !== currentFrame) {
       setCurrentFrame(idx);
-      drawOverlay(idx);
       if (onFrameScrub) {
         onFrameScrub(idx);
       }
@@ -680,7 +691,6 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
       const vidDuration = videoRef.current.duration || duration;
       videoRef.current.currentTime = computeTargetTime(idx, vidDuration);
     }
-    drawOverlay(idx);
     if (onFrameScrub) {
       onFrameScrub(idx);
     }

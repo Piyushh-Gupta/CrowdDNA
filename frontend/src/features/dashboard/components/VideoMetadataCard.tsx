@@ -34,6 +34,7 @@ export const VideoMetadataCard: FC<VideoMetadataCardProps> = ({ metadata }) => {
     detector_model,
     detector_imgsz,
     tracker_type,
+    performance,
   } = metadata;
   const resolution = width && height ? `${width} × ${height}` : '—';
   const aspectRatio =
@@ -82,7 +83,7 @@ export const VideoMetadataCard: FC<VideoMetadataCardProps> = ({ metadata }) => {
             {typeof fps === 'number' ? `${fps.toFixed(1)}` : '—'}
           </span>
           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            {effective_fps ? `${effective_fps.toFixed(1)} FPS analyzed` : 'Frames / sec'}
+            {effective_fps ? `${effective_fps.toFixed(1)} FPS sampling cadence` : 'Frames / sec'}
           </span>
         </div>
 
@@ -109,6 +110,29 @@ export const VideoMetadataCard: FC<VideoMetadataCardProps> = ({ metadata }) => {
           </span>
         </div>
       </div>
+      {performance && (
+        <div className="metrics-row">
+          <div className="metric-cell">
+            <span className="metric-cell-label">Detector runtime</span>
+            <span>{performance.detector_backend} · {performance.detector_precision} · {performance.detector_device ?? 'Unknown device'}</span>
+            <span>Batch {performance.detector_batch_size} · {performance.encoder}</span>
+            {performance.density_device && (
+              <span>CSRNet · {performance.density_precision?.replaceAll('_', ' ')} · {performance.density_device}</span>
+            )}
+          </div>
+          <div className="metric-cell">
+            <span className="metric-cell-label">Processing throughput</span>
+            <span>{performance.analyzed_fps.toFixed(2)} analyzed FPS</span>
+            <span>{performance.source_realtime_factor.toFixed(2)}× source pace · {performance.processing_seconds.toFixed(2)}s</span>
+          </div>
+          {performance.fallback_reasons.length > 0 && (
+            <div className="metric-cell">
+              <span className="metric-cell-label">Fallback</span>
+              <span>{performance.fallback_reasons.join(' · ')}</span>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 };

@@ -180,7 +180,7 @@ describe('DashboardPage Component Integration Tests', () => {
     fireEvent.click(inspectBtn);
 
     await waitFor(() => {
-      expect(getJobSpy).toHaveBeenCalledWith('job-real-dto-9001');
+      expect(getJobSpy).toHaveBeenCalledWith('job-real-dto-9001', expect.any(AbortSignal));
     });
 
     expect(await screen.findByTestId('job-id-display')).toHaveTextContent(

@@ -246,6 +246,9 @@ class InferenceResultDTO(BaseModel):
         default_factory=list,
         description="Per-frame risk predictions accumulated across the video.",
     )
+    peak_count: Optional[int] = Field(
+        default=None, description="Maximum mode-selected headcount across analyzed frames."
+    )
     metadata: Optional[VideoMetadataDTO] = Field(
         default=None,
         description="Video stream metadata extracted during processing.",

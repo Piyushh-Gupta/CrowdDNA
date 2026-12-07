@@ -85,6 +85,7 @@ export default function OverviewPage() {
   const [diag, setDiag] = useState<SystemDiagnosticsResponse | null>(null);
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [selectedShowcaseId, setSelectedShowcaseId] = useState<string>('');
+  const [showcaseDetails, setShowcaseDetails] = useState<JobResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [backendError, setBackendError] = useState<string | null>(null);
 
@@ -130,10 +131,21 @@ export default function OverviewPage() {
   const completedJobs = jobs.filter((j) => j.status === 'completed');
   const showcaseJob =
     completedJobs.find((j) => j.job_id === selectedShowcaseId) || completedJobs[0] || null;
+  const showcaseId = showcaseJob?.job_id;
+  useEffect(() => {
+    if (!showcaseId) return;
+    const controller = new AbortController();
+    apiClient.getJob(showcaseId, controller.signal).then((job) => {
+      if (!controller.signal.aborted) setShowcaseDetails(job);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [showcaseId]);
   const availableCheckpoints = (diag?.checkpoints || []).filter((c) => c.exists);
   const activeStage = PIPELINE_STAGES[selectedStageIdx];
 
-  const showcaseTimeline = showcaseJob?.result?.timeline || [];
+  const showcaseTimeline = (showcaseDetails?.job_id === showcaseId
+    ? showcaseDetails?.result?.timeline
+    : showcaseJob?.result?.timeline) || [];
   const peakCount = showcaseTimeline.reduce((max, entry) => {
     const c =
       entry.density_assisted_count ??

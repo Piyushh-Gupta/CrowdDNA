@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import logging
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Response,
     UploadFile,
     status,
@@ -55,6 +55,7 @@ MAX_UPLOAD_SIZE_BYTES = config.MAX_FILE_SIZE_MB * 1024 * 1024
 )
 def list_jobs(
     job_manager: JobManager = Depends(get_job_manager),
+    summary: bool = Query(False, description="Omit frame-level data from history results."),
 ) -> List[JobResponse]:
     """Retrieve all jobs in history.
 
@@ -64,7 +65,7 @@ def list_jobs(
     Returns:
         List of JobResponse objects sorted newest first.
     """
-    return job_manager.list_jobs()
+    return job_manager.list_jobs(summary=summary)
 
 
 @router.post(
@@ -627,12 +628,9 @@ def export_job_json(
             detail=f"Job '{job_id}' is in status '{job.status.value}'. JSON export is available only for completed jobs.",
         )
 
-    result_dict = job.result.model_dump(mode="json")
-    result_dict["job_id"] = job.job_id
-    result_dict["status"] = job.status.value
-    json_str = json.dumps(result_dict, indent=2)
+    export = job.result.model_copy(update={"job_id": job.job_id, "status": job.status.value})
     return Response(
-        content=json_str,
+        content=export.model_dump_json(indent=2),
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_results.json"'},
     )

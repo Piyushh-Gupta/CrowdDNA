@@ -205,7 +205,7 @@ export function JobHistoryPage() {
             <tbody>
               {filteredJobs.map((job) => {
                 const timeline = job.result?.timeline || [];
-                const maxCount = timeline.reduce(
+                const maxCount = job.result?.peak_count ?? timeline.reduce(
                   (acc, cur) =>
                     Math.max(
                       acc,

@@ -9,6 +9,7 @@ and the _extract_arrays() helper.
 import sys
 from dataclasses import fields
 from pathlib import Path
+from threading import Event
 from contextlib import contextmanager
 from typing import Any, Dict
 from unittest.mock import MagicMock, patch
@@ -19,7 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from crowdflow_dna.errors import CrowdFlowError, ModelInferenceError, VideoCorruptionError
-from crowdflow_dna.pipeline import CrowdFlowPipeline, PipelineResult
+from crowdflow_dna.pipeline import CrowdFlowPipeline, PipelineResult, _match_track_confidences
 from crowdflow_dna.rendering.timeline import TimelineEntry
 from crowdflow_dna.schemas import RiskPrediction, TrackItem
 
@@ -138,6 +139,43 @@ def test_pipeline_result_defaults_to_empty() -> None:
 # ---------------------------------------------------------------------------
 # run() — return type and basic structure
 # ---------------------------------------------------------------------------
+
+
+def test_cancelled_pipeline_closes_decoder_and_removes_partial_output(tmp_path: Path) -> None:
+    """Stop before the second inference call and release both video subprocesses."""
+    cancel = Event()
+    decoder_closed = Event()
+    output = tmp_path / "partial.mp4"
+    output.touch()
+
+    def frames():
+        try:
+            yield _make_frame()
+            cancel.set()
+            yield _make_frame()
+        finally:
+            decoder_closed.set()
+
+    with _make_pipeline_mocks(n_frames=2) as (pipeline, mocks):
+        pipeline._cancel_event = cancel
+        mocks["ingestor"].load.return_value = (frames(), mocks["metadata"])
+        with patch.object(pipeline, "_create_output_file", return_value=str(output)):
+            with pytest.raises(CrowdFlowError, match="cancelled"):
+                pipeline.run("fake.mp4")
+        assert mocks["detector"].detect.call_count == 1
+
+    assert decoder_closed.is_set()
+    assert not output.exists()
+
+
+def test_vectorized_confidence_match_preserves_ties_and_missing_values() -> None:
+    """Pick the first positive-IoU detection and preserve absent confidence."""
+    track = _make_track(1)
+    x1, y1, x2, y2 = track.bbox
+    assert _match_track_confidences([track], [
+        (x1, y1, x2, y2, 0.1, 0), (x1, y1, x2, y2, 0.9, 0),
+    ]) == {1: 0.1}
+    assert _match_track_confidences([track], [(x2, y2, x2 + 1, y2 + 1, 0.9, 0)]) == {1: None}
 
 
 def test_run_returns_pipeline_result() -> None:

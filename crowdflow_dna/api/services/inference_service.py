@@ -129,6 +129,8 @@ class InferenceService:
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             ):
                 pipeline_kwargs["counting_mode"] = counting_mode
+            if "cancel_event" in sig.parameters:
+                pipeline_kwargs["cancel_event"] = cancel_event
         except (ValueError, TypeError):
             pass
 
