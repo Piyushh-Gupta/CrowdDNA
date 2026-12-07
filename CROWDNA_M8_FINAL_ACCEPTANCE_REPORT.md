@@ -5,8 +5,8 @@ M8 provides local single-stream monitoring through supervised capture, the share
 | Final verification | Outcome |
 | --- | --- |
 | Ruff | Passed |
-| Backend suite | 903 passed, 9 optional checkpoint skips |
-| Targeted backend suite | 103 passed |
+| Backend suite | 904 passed, 9 optional checkpoint skips |
+| Targeted backend suite | 104 passed on the local stack, 86 API checks passed on the CI FastAPI stack |
 | Frontend suite | 81 passed, including three dedicated Live regressions |
 | Frontend build and lint | Passed |
 | M7 identical-frame parity | Three of three passed with 100% eligible indicator agreement |

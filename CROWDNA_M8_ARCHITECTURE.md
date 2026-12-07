@@ -34,6 +34,8 @@ The loopback API verifies the peer address, request authority and browser origin
 
 Each active session owns one FFmpeg child and a reader. Stop and timeout kill the child before joining the reader, including when Windows stdout is blocked. Replay metadata probing is interruptible. A Python stop request cannot interrupt an in-flight native GPU call. Retry/backoff is bounded by the session configuration. Four WebSocket subscribers share one replaceable snapshot. Sends that exceed one second are disconnected.
 
+Application lifespan shutdown waits for live-session cleanup before the underlying lifespan exits.
+
 Optional recordings use a four-entry disk queue and stop at the configured duration or 128 MiB of JPEG and observation payload. Up to 16 local recordings are retained. JSON includes the session events and observation timestamps, CSV includes source indices and sampling gaps, and MOT uses the recorded observation ordinal with epoch-scoped identities. Video is encoded on demand, uses relative millisecond presentation times, and is verified for frame count. It contains analyzed observations. History and Analytics link to the recorded live chart and exports. Closing the browser leaves the server session running.
 
 ## Operator setup

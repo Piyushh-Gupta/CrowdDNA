@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import threading
 import time
-from contextlib import ExitStack
+from collections.abc import AsyncIterator
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -22,6 +24,31 @@ from crowdflow_dna.live.schemas import SessionConfig
 from crowdflow_dna.live.session import LiveSession
 from crowdflow_dna.live.sources import Source, available_sources
 from crowdflow_dna.measurement.engine import MeasurementEngine
+
+
+def test_app_lifespan_stops_live_sessions_and_preserves_caller_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose live cleanup with a caller-provided lifespan and its request state."""
+    phases: list[str] = []
+
+    @asynccontextmanager
+    async def lifespan(_application: FastAPI) -> AsyncIterator[dict[str, bool]]:
+        phases.append("startup")
+        try:
+            yield {"ready": True}
+        finally:
+            phases.append("shutdown")
+
+    monkeypatch.setattr("crowdflow_dna.api.app.stop_live_sessions", lambda: phases.append("stop live"))
+    application = create_app(lifespan=lifespan)
+
+    @application.get("/lifespan-test-state")
+    def get_state(request: Request) -> dict[str, bool]:
+        return {"ready": request.state.ready}
+
+    with TestClient(application) as client:
+        assert client.get("/lifespan-test-state").json() == {"ready": True}
+        assert phases == ["startup"]
+    assert phases == ["startup", "stop live", "shutdown"]
 
 
 def test_sources_hide_credentials_and_exclude_symlink_escape(

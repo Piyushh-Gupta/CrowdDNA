@@ -24,3 +24,4 @@
 - Rechecked the 47 shared adaptive frames and accounted for planned skips separately from overload. Adaptive remains experimental and notification-ineligible. Fixed-sampling notifications require explicit opt-in and complete evidence.
 - Verified 300 distinct Edge paints and three dedicated Live UI regressions. Rechecked all three identical-frame comparisons and normal offline MOT20-01 hybrid parity.
 - Final local checks passed with 103 targeted backend passes, 903 full backend passes, 9 optional skips and 81 frontend passes. Raw integration evidence is under data/m8/integration.
+- CI exposed a FastAPI shutdown registration incompatibility. The application lifespan now owns live cleanup and preserves caller-managed lifespan state. The follow-up passed 904 backend tests with nine optional skips, plus 86 targeted API checks on the CI FastAPI stack. The offline cleanup regression now waits for the completion status and the temporary-file removal it asserts.

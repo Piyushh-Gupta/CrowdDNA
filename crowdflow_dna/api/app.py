@@ -5,6 +5,8 @@ the FastAPI application, registers API routes, sets up OpenAPI metadata,
 and establishes universal error handling returning standardized ErrorResponse models.
 """
 
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from http import HTTPStatus
 import logging
 import os
@@ -16,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from crowdflow_dna.api.routes.inference import router as inference_router
@@ -252,7 +255,17 @@ def create_app(
     app.include_router(system_router)
     app.include_router(inference_router)
     app.include_router(live_router)
-    app.add_event_handler("shutdown", stop_live_sessions)
+    application_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def live_lifespan(application: FastAPI) -> AsyncIterator[Mapping[str, Any] | None]:
+        async with application_lifespan(application) as state:
+            try:
+                yield state
+            finally:
+                await run_in_threadpool(stop_live_sessions)
+
+    app.router.lifespan_context = live_lifespan
 
     # Register universal exception handlers
     register_exception_handlers(app)

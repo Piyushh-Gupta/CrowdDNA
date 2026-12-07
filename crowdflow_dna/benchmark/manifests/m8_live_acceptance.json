@@ -1080,13 +1080,14 @@
     "termination_ms": 29.56
   },
   "verification": {
-    "backend_passed": 903,
+    "backend_passed": 904,
     "backend_optional_skips": 9,
     "frontend_passed": 81,
     "ruff": "passed",
     "frontend_build": "passed",
     "scientific_cli": "passed",
-    "targeted_backend_passed": 103,
+    "targeted_backend_passed": 104,
+    "targeted_api_fastapi_0_165_2_passed": 86,
     "live_frontend_regressions": 3,
     "frontend_lint": "passed"
   },
