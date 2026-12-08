@@ -1,15 +1,35 @@
 # CrowdDNA M9 operations guide
 
-## Start the local service
+## Start and stop the local service
 
-From the repository root using the existing GPU interpreter, install the maintained web and media overlay into a new local directory and build the existing frontend.
+For normal workstation startup, run the root PowerShell launcher from the repository root:
+
+```powershell
+.\start.ps1
+```
+
+`start.ps1` resolves the GPU interpreter (`..\CrowdDNA\.venv-gpu\Scripts\python.exe`), validates the maintained `data/m9/runtime-api` overlay and FFmpeg, ensures `frontend/dist` is built (rebuilding only if missing), blocks duplicate server instances, checks whether one-time administrator bootstrap is required (guiding interactive `security_cli bootstrap admin` without storing or generating plaintext passwords), starts CrowdDNA on `http://127.0.0.1:8000`, waits for `/health`, and opens your browser.
+
+Useful switches:
+- `.\start.ps1 -Foreground` — stay attached and trigger graceful shutdown when cancelled.
+- `.\start.ps1 -NoBrowser` — start the server without opening a browser tab.
+- `.\start.ps1 -Port 8000` — verify or start on the configured loopback port.
+
+To stop the verified CrowdDNA server and any child processes (`ffmpeg`/`ffprobe`/worker processes) safely:
+
+```powershell
+.\stop.ps1
+```
+
+Use `.\stop.ps1 -All` to stop any verified `scripts.run_m9_local` instances across ports. Unrelated processes are never terminated.
+
+### Manual setup (first-time overlay installation)
+
+If `data/m9/runtime-api` has not been installed yet, run once before `.\start.ps1`:
 
 ```powershell
 $python = (Resolve-Path ..\CrowdDNA\.venv-gpu\Scripts\python.exe).Path
 & $python -m pip install --target data/m9/runtime-api -r requirements-m9-api.txt
-$env:PYTHONPATH = (Resolve-Path data/m9/runtime-api).Path
-npm --prefix frontend run build
-& $python -m scripts.run_m9_local
 ```
 
 The service listens at http://127.0.0.1:8000. One process owns the shared offline and Live admission state. The Windows launcher uses a selector event loop and caps WebSocket messages at 64 KiB.
