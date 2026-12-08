@@ -54,6 +54,7 @@ from crowdflow_dna.inference.sequence_buffer import (
     _NODE_FEATURE_DIM,
 )
 from crowdflow_dna.ingestion.video_loader import VideoIngestor
+from crowdflow_dna.ingestion.process_guard import ProcessWatchdog
 from crowdflow_dna.rendering.timeline import TimelineBuilder, TimelineEntry
 from crowdflow_dna.rendering.video_renderer import FrameAnnotator
 from crowdflow_dna.schemas import (
@@ -328,7 +329,7 @@ class CrowdFlowPipeline:
             ModelInferenceError: If the runtime raises during inference.
             CrowdFlowError: For any other unexpected failure during processing.
         """
-        logger.info("Entering CrowdFlowPipeline.run() for video: %s", video_path)
+        logger.info("Starting video inference")
 
         started = time.perf_counter()
         fallback_reasons: list[str] = []
@@ -341,7 +342,10 @@ class CrowdFlowPipeline:
         # ----------------------------------------------------------------
         # Stage 1: Ingestion (Streaming Metadata & Iterator)
         # ----------------------------------------------------------------
-        frames_iterator, metadata = self._ingestor.load(video_path, deadline)
+        if cancel_event is None:
+            frames_iterator, metadata = self._ingestor.load(video_path, deadline)
+        else:
+            frames_iterator, metadata = self._ingestor.load(video_path, deadline, cancel_event)
         
         input_fps = float(metadata.get("fps", 30.0))
         sample_rate = int(metadata.get("sample_rate", 5))
@@ -370,6 +374,7 @@ class CrowdFlowPipeline:
             raise CrowdFlowError("Video processing cancelled.")
 
         output_path = self._create_output_file()
+        output_limit_bytes = 400 * 1024**2
 
         encoder_cmd = [
             "ffmpeg",
@@ -384,6 +389,7 @@ class CrowdFlowPipeline:
             "-preset", "fast",
             "-crf", "23",
             "-pix_fmt", "yuv420p",
+            "-fs", str(output_limit_bytes),
             str(output_path)
         ]
         
@@ -396,6 +402,7 @@ class CrowdFlowPipeline:
             encoder_stderr_file.close()
             Path(output_path).unlink(missing_ok=True)
             raise
+        encoder_watchdog = ProcessWatchdog(encoder_process, deadline, cancel_event)
 
         frames_processed = 0
         mot_predictions: List[Dict[str, Any]] = []
@@ -438,9 +445,7 @@ class CrowdFlowPipeline:
                     try:
                         encoder_process.stdin.write(memoryview(np.ascontiguousarray(annotated)).cast("B"))
                     except BrokenPipeError:
-                        encoder_stderr_file.seek(0)
-                        stderr_tail = encoder_stderr_file.read().decode(errors="replace")
-                        raise CrowdFlowError(f"Encoder subprocess died unexpectedly. stderr: {stderr_tail}")
+                        raise CrowdFlowError("Encoder process closed before the frame was written.") from None
 
                 if predictions:
                     status = (
@@ -511,11 +516,11 @@ class CrowdFlowPipeline:
                 raise CrowdFlowError("Video processing cancelled.")
             completed = True
         except CrowdFlowError as exc:
-            logger.error("[Thread %s] run() exception handler: error on frame %d: %s", thread_id, frames_processed, exc)
+            logger.error("pipeline_failed frame=%d type=%s", frames_processed, type(exc).__name__)
             raise
 
         except Exception as exc:
-            logger.error("[Thread %s] run() exception handler: unexpected error on frame %d: %s", thread_id, frames_processed, exc)
+            logger.error("pipeline_failed frame=%d type=%s", frames_processed, type(exc).__name__)
             raise CrowdFlowError(f"Unexpected error on frame {frames_processed}: {exc}") from exc
             
         finally:
@@ -551,6 +556,7 @@ class CrowdFlowPipeline:
                     raise
                 logger.exception("Failed to clean up the interrupted pipeline.")
             finally:
+                encoder_watchdog.close()
                 encoder_stderr_file.close()
                 if not completed:
                     Path(output_path).unlink(missing_ok=True)
@@ -559,6 +565,10 @@ class CrowdFlowPipeline:
                 if os.path.exists(output_path):
                     os.remove(output_path)
                 raise CrowdFlowError(f"FFmpeg encoder failed with exit code {encoder_process.returncode}")
+
+        if os.path.isfile(output_path) and os.path.getsize(output_path) >= output_limit_bytes:
+            Path(output_path).unlink(missing_ok=True)
+            raise CrowdFlowError("Annotated video exceeds the output storage limit.")
 
         if frames_processed == 0:
             logger.warning("[Thread %s] No frames processed from iterator.", thread_id)

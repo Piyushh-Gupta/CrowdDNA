@@ -40,6 +40,7 @@ from crowdflow_dna.api.services.inference_service import (  # noqa: E402
     InferenceService,
     set_inference_service,
 )
+from crowdflow_dna.api.security import security_store  # noqa: E402
 from crowdflow_dna_sdk import (  # noqa: E402
     CrowdDNAClient,
     JobCancelledError,
@@ -55,10 +56,12 @@ def _find_free_port() -> int:
         return int(s.getsockname()[1])
 
 
-@pytest.fixture(scope="module")
-def live_server() -> Generator[str, None, None]:
+@pytest.fixture
+def live_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[str, None, None]:
     """Spin up a live Uvicorn ASGI server running create_app() in background thread."""
     port = _find_free_port()
+    monkeypatch.setenv("CROWDDNA_SECURITY_DB", str(tmp_path / "security.sqlite3"))
+    security_store().create_user("sdk-test", "operator", "fixture-only-sdk-password")
     app = create_app()
 
     config = uvicorn.Config(
@@ -118,6 +121,7 @@ def sample_mp4_file(tmp_path: Path) -> Path:
 def test_e2e_system_endpoints(live_server: str) -> None:
     """Verify SDK methods against system health and version endpoints."""
     client = CrowdDNAClient(base_url=live_server)
+    client.login('sdk-test', 'fixture-only-sdk-password')
 
     # 1. /health
     health = client.get_health()
@@ -182,6 +186,7 @@ def test_e2e_inference_submission_and_wait(
     set_inference_service(mock_service)
 
     client = CrowdDNAClient(base_url=live_server)
+    client.login('sdk-test', 'fixture-only-sdk-password')
 
     # Submit inference job
     job = client.submit_inference(
@@ -236,6 +241,7 @@ def test_e2e_inference_cancellation(
     set_inference_service(mock_service)
 
     client = CrowdDNAClient(base_url=live_server)
+    client.login('sdk-test', 'fixture-only-sdk-password')
 
     # Submit job
     job = client.submit_inference(video_path=str(sample_mp4_file))
@@ -282,6 +288,7 @@ def test_e2e_temporary_file_cleanup(
     set_inference_service(mock_service)
 
     client = CrowdDNAClient(base_url=live_server)
+    client.login('sdk-test', 'fixture-only-sdk-password')
 
     job = client.submit_inference(video_path=str(sample_mp4_file))
     client.wait_for_job(job.job_id, timeout=5.0, poll_interval=0.05)
@@ -306,6 +313,7 @@ def test_e2e_validation_error_on_unsupported_file(
     unsupported.write_text("not a video")
 
     client = CrowdDNAClient(base_url=live_server)
+    client.login('sdk-test', 'fixture-only-sdk-password')
 
     with pytest.raises(ValidationError) as exc_info:
         client.submit_inference(video_path=str(unsupported))
@@ -317,6 +325,7 @@ def test_e2e_validation_error_on_unsupported_file(
 def test_e2e_not_found_error_on_unknown_job(live_server: str) -> None:
     """Verify querying an unknown job ID raises NotFoundError."""
     client = CrowdDNAClient(base_url=live_server)
+    client.login('sdk-test', 'fixture-only-sdk-password')
 
     with pytest.raises(NotFoundError) as exc_info:
         client.get_job("00000000-0000-0000-0000-000000000000")

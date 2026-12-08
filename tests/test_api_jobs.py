@@ -24,7 +24,6 @@ import time
 from typing import Any, Dict, List
 from unittest.mock import MagicMock
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
@@ -34,7 +33,7 @@ from crowdflow_dna.api.jobs.manager import (
     reset_job_manager,
     set_job_manager,
 )
-from crowdflow_dna.api.routes.inference import router as inference_router
+from crowdflow_dna.api.app import create_app
 from crowdflow_dna.api.schemas.inference import (
     InferenceResultDTO,
     JobResponse,
@@ -118,9 +117,7 @@ def clean_job_manager():
 @pytest.fixture
 def test_app():
     """Build a minimal FastAPI application with the inference router."""
-    app = FastAPI(title="CrowdDNA API Test")
-    app.include_router(inference_router)
-    return app
+    return create_app(title="CrowdDNA API Test")
 
 
 @pytest.fixture
@@ -525,7 +522,7 @@ def test_get_job_polling_completion(client: TestClient, clean_job_manager: JobMa
 
     assert completed_data["status"] == "completed"
     assert completed_data["result"] is not None
-    assert completed_data["result"]["output_video_path"] == "/tmp/dummy_output.mp4"
+    assert completed_data["result"]["output_video_path"] == "annotated.mp4"
     assert len(completed_data["result"]["timeline"]) == 2
     assert completed_data["result"]["metadata"]["fps"] == 30.0
 
@@ -601,7 +598,7 @@ def test_concurrent_job_execution(client: TestClient, clean_job_manager: JobMana
     )
     set_inference_service(test_service)
 
-    num_jobs = 6
+    num_jobs = 3
     job_ids = []
 
     def submit_one(i: int) -> str:
@@ -782,7 +779,7 @@ def test_submit_inference_upload_size_limit_rejection(
     monkeypatch.setattr(inf_route, "MAX_UPLOAD_SIZE_BYTES", 500)
 
     # 1. Above limit (800 bytes) -> 413
-    oversized_data = b"X" * 800
+    oversized_data = b"\x00\x00\x00\x20ftypisom" + b"X" * 788
     r_over = client.post(
         "/inference",
         files={"file": ("large.mp4", oversized_data, "video/mp4")},
@@ -791,7 +788,7 @@ def test_submit_inference_upload_size_limit_rejection(
     assert "exceeds" in r_over.json()["detail"].lower()
 
     # 2. Exactly at limit (500 bytes) -> 202 Accepted
-    exact_data = b"Y" * 500
+    exact_data = b"\x00\x00\x00\x20ftypisom" + b"Y" * 488
     r_exact = client.post(
         "/inference",
         files={"file": ("exact.mp4", exact_data, "video/mp4")},
@@ -799,7 +796,7 @@ def test_submit_inference_upload_size_limit_rejection(
     assert r_exact.status_code == 202
 
     # 3. Below limit (200 bytes) -> 202 Accepted
-    below_data = b"Z" * 200
+    below_data = b"\x00\x00\x00\x20ftypisom" + b"Z" * 188
     r_below = client.post(
         "/inference",
         files={"file": ("below.mp4", below_data, "video/mp4")},
@@ -826,7 +823,7 @@ def test_submit_inference_with_density_estimation_flag(
 
     monkeypatch.setattr(clean_job_manager, "submit_job", mock_submit_job)
 
-    data = io.BytesIO(b"fake mp4 video bytes")
+    data = io.BytesIO(b"\x00\x00\x00\x20ftypisom")
     r = client.post(
         "/inference",
         files={"file": ("video.mp4", data, "video/mp4")},
@@ -972,7 +969,7 @@ def test_submit_inference_counting_mode(
 
     monkeypatch.setattr(clean_job_manager, "submit_job", mock_submit)
 
-    data = io.BytesIO(b"dummy mp4")
+    data = io.BytesIO(b"\x00\x00\x00\x20ftypisom")
     r = client.post(
         "/inference",
         files={"file": ("video.mp4", data, "video/mp4")},

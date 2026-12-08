@@ -11,6 +11,7 @@ import type {
 } from '../../../api/types';
 import { SubBar } from '../../../components/layout/SubBar';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
+import { useAuth } from '../../../providers/AuthProvider';
 import {
   type CrowdDNAPreferences,
   DEFAULT_PREFERENCES,
@@ -19,6 +20,14 @@ import {
 } from '../../../stores/preferencesStore';
 
 export function SettingsPage() {
+  const admin = useAuth().account?.role === 'admin';
+  const [operations, setOperations] = useState<{
+    queue: { pending: number; capacity: number };
+    storage: { used_bytes: number; quota_bytes: number; available_bytes: number };
+    http: { requests: number; errors: number };
+    retention_candidates: { id: string }[];
+  } | null>(null);
+  const [operationsError, setOperationsError] = useState('');
   const [prefs, setPrefs] = useState<CrowdDNAPreferences>(() => loadPreferences());
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
@@ -93,6 +102,15 @@ export function SettingsPage() {
 
   const activeDevice = diagnostics?.device.selected_device || ready?.device || 'cpu';
 
+  async function refreshOperations() {
+    setOperationsError('');
+    try {
+      setOperations(await apiClient.get<NonNullable<typeof operations>>('/api/admin/operations'));
+    } catch (err) {
+      setOperationsError(err instanceof Error ? err.message : 'Operations are unavailable.');
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="settings-page">
       <SubBar
@@ -124,6 +142,19 @@ export function SettingsPage() {
           <strong>Saved:</strong> {savedNotice}
         </div>
       )}
+
+      {admin && <section className="card" aria-label="Operations and storage">
+        <h2>Operations and storage</h2>
+        <button className="btn btn-secondary btn-sm" type="button" onClick={() => void refreshOperations()}>Refresh status</button>
+        {operationsError && <p role="alert">{operationsError}</p>}
+        {operations && <dl>
+          <dt>Pending offline jobs</dt><dd>{operations.queue.pending} / {operations.queue.capacity}</dd>
+          <dt>Managed storage</dt><dd>{Math.round(operations.storage.used_bytes / 2 ** 20)} / {Math.round(operations.storage.quota_bytes / 2 ** 20)} MiB</dd>
+          <dt>Free storage</dt><dd>{Math.round(operations.storage.available_bytes / 2 ** 20)} MiB</dd>
+          <dt>Request errors</dt><dd>{operations.http.errors} / {operations.http.requests}</dd>
+          <dt>Retention candidates</dt><dd>{operations.retention_candidates.length}</dd>
+        </dl>}
+      </section>}
 
       <div className="grid-2">
         {/* Left: Real Endpoint Health Probes */}

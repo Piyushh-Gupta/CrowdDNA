@@ -83,7 +83,7 @@ class InferenceService:
         Raises:
             Exception: Any exception raised by CrowdFlowPipeline during processing.
         """
-        logger.info("Starting inference execution for job %s on %s (mode=%s)", job_id, video_path, counting_mode)
+        logger.info("inference_started id=%s mode=%s", job_id, counting_mode)
 
         if cancel_event is not None and cancel_event.is_set():
             logger.info("Job %s cancelled before pipeline execution.", job_id)

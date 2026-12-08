@@ -19,12 +19,14 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Union
 import uuid
 
+from crowdflow_dna.api.storage import StorageLimitError, artifact_id, check_storage
 from crowdflow_dna.api.schemas.inference import (
     InferenceResultDTO,
     JobResponse,
     JobStatusEnum,
 )
 from crowdflow_dna.errors import CrowdFlowError
+from crowdflow_dna.live.admission import inference_admission
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,10 @@ class JobNotFoundError(JobError):
 
 class InvalidJobStateError(JobError):
     """Raised when an operation is invalid for the current job state."""
+
+
+class SubmissionConflict(JobError):
+    """Raised when a request conflicts with existing inference work."""
 
 
 @dataclass
@@ -58,6 +64,7 @@ class JobRecord:
     future: Optional[concurrent.futures.Future[Any]] = None
     temp_files: List[Path] = field(default_factory=list)
     source_video_path: Optional[Path] = None
+    owner: str | None = None
 
     def to_response(self, summary: bool = False) -> JobResponse:
         """Build a full job response or omit frame data for history listings."""
@@ -126,6 +133,8 @@ class JobManager:
             thread_name_prefix="crowddna-inference-worker",
         )
         self._jobs: Dict[str, JobRecord] = {}
+        self._pending: set[concurrent.futures.Future[Any]] = set()
+        self._submissions: dict[tuple[str, str], tuple[str, str]] = {}
         self._lock = threading.RLock()
         self._inference_service = inference_service
         self._storage_dir: Optional[Path] = (
@@ -140,15 +149,17 @@ class JobManager:
         if self._storage_dir is None or not self._storage_dir.is_dir():
             return
         with self._lock:
-            for job_dir in self._storage_dir.iterdir():
-                if not job_dir.is_dir():
+            for job_dir in self._storage_dir.resolve().iterdir():
+                if not job_dir.is_dir() or job_dir.is_symlink():
                     continue
                 job_file = job_dir / "job.json"
-                if not job_file.is_file():
+                if not job_file.is_file() or job_file.resolve() != job_file:
                     continue
                 try:
                     raw_text = job_file.read_text(encoding="utf-8")
                     resp = JobResponse.model_validate_json(raw_text)
+                    if artifact_id("job", resp.job_id) != job_dir.name:
+                        continue
 
                     # Reconcile interrupted states from prior server process
                     status = resp.status
@@ -163,15 +174,14 @@ class JobManager:
                     result = resp.result
                     if result is not None:
                         annotated_file = job_dir / "annotated.mp4"
-                        if annotated_file.is_file():
+                        if annotated_file.is_file() and annotated_file.resolve() == annotated_file:
                             result.output_video_path = str(annotated_file)
+                        else:
+                            result.output_video_path = None
                         source_mp4 = job_dir / "source.mp4"
                         source_avi = job_dir / "source.avi"
-                        retained_src = (
-                            source_mp4
-                            if source_mp4.is_file()
-                            else (source_avi if source_avi.is_file() else None)
-                        )
+                        retained_src = next((path for path in (source_mp4, source_avi)
+                                             if path.is_file() and path.resolve() == path), None)
                         if retained_src is not None:
                             result.source_video_path = str(retained_src)
                             result.has_source_video = True
@@ -195,15 +205,43 @@ class JobManager:
                         result=result,
                     )
                     self._jobs[resp.job_id] = record
+                    if status != resp.status:
+                        self._persist_job(record)
                 except Exception as exc:
-                    logger.warning("Failed to load persisted job from %s: %s", job_file, exc)
+                    logger.warning("job_recovery_failed type=%s", type(exc).__name__)
 
-    def _persist_job(self, record: JobRecord) -> None:
+    @staticmethod
+    def _copy_artifact(source: Path, target: Path) -> None:
+        if target.resolve() != target or target.with_suffix(target.suffix + ".part").is_symlink():
+            raise OSError("Linked artifact path.")
+        if source.resolve() == target.resolve():
+            return
+        temporary = target.with_suffix(target.suffix + ".part")
+        try:
+            shutil.copy2(source, temporary)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _write_artifact(target: Path, contents: str) -> None:
+        temporary = target.with_suffix(target.suffix + ".part")
+        if target.resolve() != target or temporary.is_symlink():
+            raise OSError("Linked artifact path.")
+        try:
+            temporary.write_text(contents, encoding="utf-8")
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _persist_job(self, record: JobRecord) -> bool:
         """Persist job state and output video to storage directory."""
         if self._storage_dir is None:
-            return
+            return True
         try:
-            job_dir = self._storage_dir / record.job_id
+            job_dir = self._storage_dir.resolve() / artifact_id("job", record.job_id)
+            if job_dir.resolve() != job_dir:
+                return False
             job_dir.mkdir(parents=True, exist_ok=True)
 
             resp = record.to_response()
@@ -218,14 +256,10 @@ class JobManager:
                 src_orig = record.source_video_path
                 suffix = src_orig.suffix.lower() or ".mp4"
                 dst_src = job_dir / ("source.mp4" if suffix == ".mp4" else f"source{suffix}")
-                if src_orig.resolve() != dst_src.resolve() and not dst_src.exists():
-                    try:
-                        shutil.copy2(src_orig, dst_src)
-                    except Exception as src_copy_exc:
-                        logger.warning(
-                            "Failed to copy source video to persistent storage: %s",
-                            src_copy_exc,
-                        )
+                if dst_src.resolve() != dst_src:
+                    return False
+                if not dst_src.exists():
+                    self._copy_artifact(src_orig, dst_src)
                 if dst_src.is_file():
                     resp.result.source_video_path = str(dst_src)
                     resp.result.has_source_video = True
@@ -235,23 +269,12 @@ class JobManager:
             if resp.result and resp.result.output_video_path:
                 src_vid = Path(resp.result.output_video_path)
                 dst_vid = job_dir / "annotated.mp4"
-                if (
-                    src_vid.is_file()
-                    and src_vid.resolve() != dst_vid.resolve()
-                    and not dst_vid.exists()
-                ):
-                    try:
-                        shutil.copy2(src_vid, dst_vid)
-                        resp.result.output_video_path = str(dst_vid)
-                        record.result = resp.result
-                    except Exception as copy_exc:
-                        logger.warning(
-                            "Failed to copy annotated video to persistent storage: %s",
-                            copy_exc,
-                        )
-                elif dst_vid.is_file():
-                    resp.result.output_video_path = str(dst_vid)
-                    record.result = resp.result
+                if dst_vid.resolve() != dst_vid:
+                    return False
+                if src_vid.is_file() and not dst_vid.is_file():
+                    self._copy_artifact(src_vid, dst_vid)
+                resp.result.output_video_path = str(dst_vid) if dst_vid.is_file() else None
+                record.result = resp.result
 
             # Persist MOT predictions to predictions_mot.txt alongside job.json when available
             if resp.result and getattr(resp.result, "mot_predictions", None):
@@ -267,28 +290,30 @@ class JobManager:
                         f"{float(row.get('w', 0.0)):.2f},{float(row.get('h', 0.0)):.2f},"
                         f"{float(row.get('conf', 0.0)):.4f},-1,-1,-1\n"
                     )
-                mot_file.write_text("".join(lines), encoding="utf-8")
+                self._write_artifact(mot_file, "".join(lines))
 
-            job_file = job_dir / "job.json"
-            temp_file = job_dir / "job.json.tmp"
-            temp_file.write_text(resp.model_dump_json(indent=2), encoding="utf-8")
-            temp_file.replace(job_file)
+            self._write_artifact(job_dir / "job.json", resp.model_dump_json(indent=2))
+            return True
         except Exception as exc:
-            logger.warning("Failed to persist job %s: %s", record.job_id, exc)
+            logger.warning("job_persistence_failed type=%s", type(exc).__name__)
+            return False
 
     def delete_job(self, job_id: str) -> bool:
         """Remove a job from memory and delete its persisted disk files."""
         with self._lock:
-            record = self._jobs.pop(job_id, None)
+            record = self._jobs.get(job_id)
+            if record and record.future is not None and not record.future.done():
+                return False
             if self._storage_dir is not None:
                 job_dir = self._storage_dir / job_id
                 if job_dir.exists():
                     try:
-                        shutil.rmtree(job_dir, ignore_errors=True)
-                    except Exception as exc:
-                        logger.warning(
-                            "Failed to delete job directory %s: %s", job_dir, exc
-                        )
+                        if job_dir.resolve() != self._storage_dir.resolve() / job_id:
+                            return False
+                        shutil.rmtree(job_dir)
+                    except OSError:
+                        return False
+            self._jobs.pop(job_id, None)
             return record is not None
 
     def submit_job(
@@ -300,6 +325,9 @@ class JobManager:
         task_fn: Optional[Callable[..., Any]] = None,
         temp_files: Optional[List[Union[str, Path]]] = None,
         source_filename: Optional[str] = None,
+        register_owner: Optional[Callable[[str], None]] = None,
+        owner: str | None = None,
+        idempotency: tuple[str, str] | None = None,
     ) -> JobResponse:
         """Create and enqueue a new inference job.
 
@@ -339,33 +367,83 @@ class JobManager:
             tracked_files = [video_path_obj]
 
         with self._lock:
-            record = JobRecord(
-                job_id=job_id,
-                status=JobStatusEnum.QUEUED,
-                created_at=now,
-                source_filename=source_filename or video_path_obj.name,
-                counting_mode=counting_mode,
-                temp_files=tracked_files,
-                source_video_path=video_path_obj,
-            )
-            self._jobs[job_id] = record
-            self._persist_job(record)
+            scope = (owner, idempotency[0]) if owner and idempotency else None
+            if scope is not None and scope in self._submissions:
+                original_id, fingerprint = self._submissions[scope]
+                record = self._jobs.get(original_id)
+                if fingerprint != idempotency[1] or record is None:
+                    raise SubmissionConflict("Idempotency key is already associated with another submission.")
+                for path in tracked_files:
+                    path.unlink(missing_ok=True)
+                return record.to_response()
+            if owner is not None:
+                outstanding = sum(
+                    record.owner == owner and record.future is not None and not record.future.done()
+                    for record in self._jobs.values()
+                )
+                if len(self._pending) >= 8 or outstanding >= 3:
+                    raise OverflowError("Offline queue capacity reached.")
+                check_storage((len(self._pending) + 1) * 600 * 1024**2)
+                if not inference_admission.acquire_offline():
+                    raise SubmissionConflict("Stop live monitoring before submitting an offline job.")
+            try:
+                if register_owner is not None:
+                    register_owner(job_id)
+                return self._enqueue(job_id, now, video_path_obj, tracked_files, source_filename, owner,
+                                     counting_mode, enable_calibration, enable_density_estimation, task_fn,
+                                     scope, idempotency)
+            except Exception:
+                if owner is not None:
+                    inference_admission.release_offline()
+                raise
 
-            # Target function to run in background worker
-            target = task_fn or self._get_default_task_fn()
+    def _enqueue(
+        self, job_id: str, now: datetime, video_path: Path, tracked_files: list[Path], source_filename: str | None,
+        owner: str | None, counting_mode: str, enable_calibration: bool, enable_density_estimation: bool,
+        task_fn: Callable[..., Any] | None, scope: tuple[str, str] | None, idempotency: tuple[str, str] | None,
+    ) -> JobResponse:
+        record = JobRecord(
+            job_id=job_id,
+            status=JobStatusEnum.QUEUED,
+            created_at=now,
+            source_filename=source_filename or video_path.name,
+            counting_mode=counting_mode,
+            temp_files=tracked_files,
+            source_video_path=video_path,
+            owner=owner,
+        )
+        self._jobs[job_id] = record
+        if not self._persist_job(record):
+            self._jobs.pop(job_id, None)
+            raise StorageLimitError("Job metadata could not be written.")
 
-            future = self._executor.submit(
-                self._worker_wrapper,
-                job_id=job_id,
-                target=target,
-                video_path=str(video_path),
-                enable_calibration=enable_calibration,
-                enable_density_estimation=enable_density_estimation,
-                counting_mode=counting_mode,
-                cancel_event=record.cancel_event,
-            )
-            record.future = future
-            return record.to_response()
+        # Target function to run in background worker
+        target = task_fn or self._get_default_task_fn()
+
+        future = self._executor.submit(
+            self._worker_wrapper,
+            job_id=job_id,
+            target=target,
+            video_path=str(video_path),
+            enable_calibration=enable_calibration,
+            enable_density_estimation=enable_density_estimation,
+            counting_mode=counting_mode,
+            cancel_event=record.cancel_event,
+        )
+        record.future = future
+        self._pending.add(future)
+        future.add_done_callback(lambda completed: self._release_pending(completed, owner is not None))
+        if scope is not None and idempotency is not None:
+            self._submissions[scope] = (job_id, idempotency[1])
+            if len(self._submissions) > 1024:
+                del self._submissions[next(iter(self._submissions))]
+        return record.to_response()
+
+    def _release_pending(self, future: concurrent.futures.Future[Any], admitted: bool) -> None:
+        with self._lock:
+            self._pending.discard(future)
+            if admitted:
+                inference_admission.release_offline()
 
     def _get_default_task_fn(self) -> Callable[..., Any]:
         """Resolve default inference service worker callable."""
@@ -399,6 +477,7 @@ class JobManager:
             record.started_at = datetime.now(timezone.utc)
             self._persist_job(record)
 
+        temporary_video: Path | None = None
         try:
             target_kwargs: Dict[str, Any] = {
                 "job_id": job_id,
@@ -425,6 +504,12 @@ class JobManager:
                 target_kwargs["counting_mode"] = counting_mode
 
             result = target(**target_kwargs)
+            if isinstance(result, InferenceResultDTO) and result.output_video_path:
+                candidate = Path(result.output_video_path)
+                generated = Path(tempfile.gettempdir()).resolve() / "crowddna_outputs"
+                if (candidate.resolve().parent == generated and not candidate.is_symlink()
+                        and candidate.name.startswith(f"output_{os.getpid()}_") and candidate.suffix == ".mp4"):
+                    temporary_video = candidate
 
             with self._lock:
                 record = self._jobs.get(job_id)
@@ -432,12 +517,20 @@ class JobManager:
                     if cancel_event.is_set():
                         record.status = JobStatusEnum.CANCELLED
                         record.completed_at = datetime.now(timezone.utc)
+                    elif record.owner is not None and not isinstance(result, InferenceResultDTO):
+                        record.status = JobStatusEnum.FAILED
+                        record.completed_at = datetime.now(timezone.utc)
+                        record.error = "Inference returned no result."
                     else:
                         record.status = JobStatusEnum.COMPLETED
                         record.completed_at = datetime.now(timezone.utc)
                         if isinstance(result, InferenceResultDTO):
                             record.result = result
-                    self._persist_job(record)
+                    if not self._persist_job(record) and record.status == JobStatusEnum.COMPLETED:
+                        record.status = JobStatusEnum.FAILED
+                        record.result = None
+                        record.error = "Could not persist the completed job."
+                        self._persist_job(record)
 
         except Exception as exc:
             with self._lock:
@@ -449,12 +542,17 @@ class JobManager:
                     else:
                         record.status = JobStatusEnum.FAILED
                         record.completed_at = datetime.now(timezone.utc)
-                        record.error = str(exc)
+                        record.error = f"Processing failed ({type(exc).__name__})." if record.owner else str(exc)
                     self._persist_job(record)
-            logger.exception("Job %s failed with exception: %s", job_id, exc)
+            logger.warning("job_failed id=%s type=%s", job_id, type(exc).__name__)
 
         finally:
             self.cleanup_temp_files(job_id)
+            if temporary_video is not None and self._storage_dir is not None:
+                try:
+                    temporary_video.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("temporary_video_cleanup_failed type=%s", type(exc).__name__)
 
     def get_job(self, job_id: str) -> Optional[JobResponse]:
         """Retrieve details of a job by ID.
@@ -586,16 +684,25 @@ class JobManager:
                     path.unlink(missing_ok=True)
                     logger.debug("Cleaned up temporary file: %s", path)
             except OSError as exc:
-                logger.warning("Failed to delete temp file %s: %s", path, exc)
+                logger.warning("temporary_file_cleanup_failed type=%s", type(exc).__name__)
                 remaining.append(path)
         record.temp_files = remaining
 
-    def list_jobs(self, summary: bool = False) -> List[JobResponse]:
+    def list_jobs(self, summary: bool = False, visible: set[str] | None = None) -> List[JobResponse]:
         """List all current jobs in memory, sorted by created_at descending."""
         with self._lock:
-            jobs = [record.to_response(summary=summary) for record in self._jobs.values()]
+            jobs = [record.to_response(summary=summary) for key, record in self._jobs.items()
+                    if visible is None or key in visible]
             jobs.sort(key=lambda j: j.created_at, reverse=True)
             return jobs
+
+    def queue_status(self) -> dict[str, int]:
+        """Report aggregate queue and terminal-state counts."""
+        with self._lock:
+            counts = {status.value: 0 for status in JobStatusEnum}
+            for record in self._jobs.values():
+                counts[record.status.value] += 1
+            return {**counts, "pending": len(self._pending), "capacity": 8}
 
     def shutdown(self, wait: bool = True) -> None:
         """Shut down the background thread pool executor."""
@@ -643,3 +750,15 @@ def reset_job_manager() -> None:
         if _job_manager is not None:
             _job_manager.shutdown(wait=False)
             _job_manager = None
+
+
+def stop_offline_jobs() -> None:
+    """Cancel outstanding offline workers and give their subprocess guards time to drain."""
+    global _job_manager
+    with _job_manager_lock:
+        manager, _job_manager = _job_manager, None
+    if manager is not None:
+        manager.shutdown(wait=False)
+        with manager._lock:
+            pending = tuple(manager._pending)
+        concurrent.futures.wait(pending, timeout=10)

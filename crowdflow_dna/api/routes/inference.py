@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import logging
 import os
 from pathlib import Path
 import shutil
+import re
 import tempfile
 from typing import Any, Dict, List
 
@@ -18,6 +20,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
@@ -25,11 +28,15 @@ from fastapi import (
 from fastapi.responses import FileResponse
 
 from crowdflow_dna import config
+from crowdflow_dna.api.access import actor
+from crowdflow_dna.api.security import security_store
 from crowdflow_dna.api.jobs.manager import (
     InvalidJobStateError,
     JobManager,
+    SubmissionConflict,
     get_job_manager,
 )
+from crowdflow_dna.api.storage import StorageLimitError
 from crowdflow_dna.api.routes.system import discover_local_samples
 from crowdflow_dna.api.routes.live import live_slot_reserved
 from crowdflow_dna.api.schemas.inference import (
@@ -47,6 +54,41 @@ ALLOWED_EXTENSIONS = frozenset({".mp4", ".avi"})
 MAX_UPLOAD_SIZE_BYTES = config.MAX_FILE_SIZE_MB * 1024 * 1024
 
 
+def _public_result(result: InferenceResultDTO) -> InferenceResultDTO:
+    return result.model_copy(update={
+        "output_video_path": "annotated.mp4" if result.output_video_path else None,
+        "source_video_path": "source" + Path(result.source_video_path).suffix if result.source_video_path else None,
+    })
+
+
+def _public_job(job: JobResponse) -> JobResponse:
+    return job.model_copy(update={
+        "result": _public_result(job.result) if job.result else None,
+        "error": "Processing failed. Review local diagnostics." if job.error else None,
+        "source_filename": Path(job.source_filename.replace(chr(92), "/")).name if job.source_filename else None,
+    })
+
+
+def _submission_key(request: Request, digest: str) -> tuple[str, str] | None:
+    key = request.headers.get("idempotency-key")
+    if key is None:
+        return None
+    if not re.fullmatch(r"[0-9A-Za-z._-]{1,128}", key):
+        raise HTTPException(400, "Invalid idempotency key.")
+    return key, digest
+
+
+def _enqueue_error(error: Exception) -> HTTPException:
+    if isinstance(error, StorageLimitError):
+        return HTTPException(507, "Storage quota or free-space reserve reached.")
+    if isinstance(error, SubmissionConflict):
+        return HTTPException(409, str(error))
+    if isinstance(error, OverflowError):
+        return HTTPException(429, "Offline queue capacity reached.")
+    logger.error("job_enqueue_failed type=%s", type(error).__name__)
+    return HTTPException(500, "Failed to enqueue inference job.")
+
+
 @router.get(
     "/jobs",
     response_model=List[JobResponse],
@@ -55,6 +97,7 @@ MAX_UPLOAD_SIZE_BYTES = config.MAX_FILE_SIZE_MB * 1024 * 1024
     description="Returns all registered jobs sorted by creation timestamp descending.",
 )
 def list_jobs(
+    request: Request,
     job_manager: JobManager = Depends(get_job_manager),
     summary: bool = Query(False, description="Omit frame-level data from history results."),
 ) -> List[JobResponse]:
@@ -66,7 +109,8 @@ def list_jobs(
     Returns:
         List of JobResponse objects sorted newest first.
     """
-    return job_manager.list_jobs(summary=summary)
+    visible = security_store().visible(actor(request), "job")
+    return [_public_job(job) for job in job_manager.list_jobs(summary=summary, visible=visible)]
 
 
 @router.post(
@@ -77,6 +121,7 @@ def list_jobs(
     description="Accepts an MP4 or AVI video file and queues an asynchronous inference job.",
 )
 async def submit_inference(
+    request: Request,
     file: UploadFile = File(..., description="Uploaded video file (.mp4 or .avi)"),
     enable_calibration: bool = Form(
         False, description="Whether to apply ground-plane metric calibration"
@@ -110,7 +155,8 @@ async def submit_inference(
     """
     if live_slot_reserved():
         raise HTTPException(status_code=409, detail="Stop live monitoring before submitting an offline job.")
-    filename = file.filename or ""
+    identity = actor(request)
+    filename = Path((file.filename or "").replace(chr(92), "/")).name
     suffix = Path(filename).suffix.lower()
 
     if suffix not in ALLOWED_EXTENSIONS:
@@ -121,6 +167,14 @@ async def submit_inference(
                 f"Allowed formats: {', '.join(sorted(ALLOWED_EXTENSIONS))}."
             ),
         )
+
+    signature = await file.read(12)
+    await file.seek(0)
+    if not ((suffix == ".mp4" and signature[4:8] == b"ftyp") or
+            (suffix == ".avi" and signature[:4] == b"RIFF" and signature[8:12] == b"AVI ")):
+        raise HTTPException(400, "The file signature does not match the selected video format.")
+    if counting_mode not in {"discrete_tracking", "hybrid", "standalone_density"}:
+        raise HTTPException(400, "Unsupported counting mode.")
 
     upload_dir = Path(tempfile.gettempdir()) / "crowddna_uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -133,6 +187,7 @@ async def submit_inference(
     temp_path = Path(temp_path_str)
 
     bytes_written = 0
+    digest = hashlib.sha256(f"{counting_mode}:{enable_calibration}:{enable_density_estimation}:{suffix}".encode())
     try:
         with open(fd, "wb") as buffer:
             while chunk := await file.read(1024 * 1024):
@@ -146,6 +201,7 @@ async def submit_inference(
                         ),
                     )
                 buffer.write(chunk)
+                digest.update(chunk)
     except HTTPException:
         try:
             temp_path.unlink(missing_ok=True)
@@ -157,12 +213,10 @@ async def submit_inference(
             temp_path.unlink(missing_ok=True)
         except OSError:
             pass
-        logger.exception(
-            "Failed to write uploaded file to temporary path %s", temp_path
-        )
+        logger.error("upload_write_failed type=%s", type(exc).__name__)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to store uploaded video: {exc}",
+            detail="Failed to store uploaded video.",
         ) from exc
 
     effective_density = enable_density_estimation or (
@@ -173,24 +227,23 @@ async def submit_inference(
         effective_mode = "hybrid"
 
     try:
+        key = _submission_key(request, digest.hexdigest())
         return job_manager.submit_job(
             video_path=temp_path,
             enable_calibration=enable_calibration,
             enable_density_estimation=effective_density,
             counting_mode=effective_mode,
             temp_files=[temp_path],
-            source_filename=Path(filename).name if filename else temp_path.name,
+            source_filename=filename or "upload" + suffix,
+            register_owner=lambda job_id: security_store().claim("job", job_id, identity.username),
+            owner=identity.username,
+            idempotency=key,
         )
     except Exception as exc:
-        try:
-            temp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        logger.exception("Failed to enqueue job with JobManager: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to enqueue inference job: {exc}",
-        ) from exc
+        temp_path.unlink(missing_ok=True)
+        if isinstance(exc, HTTPException):
+            raise
+        raise _enqueue_error(exc) from None
 
 
 @router.post(
@@ -201,6 +254,7 @@ async def submit_inference(
 )
 def submit_sample_inference(
     payload: SampleInferenceRequest,
+    request: Request,
     job_manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
     """Enqueue an asynchronous inference job using a verified local sample video."""
@@ -230,12 +284,14 @@ def submit_sample_inference(
     )
     os.close(fd)
     temp_path = Path(temp_path_str)
-    shutil.copy2(sample_path, temp_path)
+    identity = actor(request)
 
     effective_density = payload.enable_density_estimation or (
         payload.counting_mode in ("standalone_density", "hybrid")
     )
     try:
+        key = _submission_key(request, hashlib.sha256(payload.model_dump_json().encode()).hexdigest())
+        shutil.copy2(sample_path, temp_path)
         return job_manager.submit_job(
             video_path=temp_path,
             enable_calibration=payload.enable_calibration,
@@ -243,14 +299,15 @@ def submit_sample_inference(
             counting_mode=payload.counting_mode,
             temp_files=[temp_path],
             source_filename=sample_path.name,
+            register_owner=lambda job_id: security_store().claim("job", job_id, identity.username),
+            owner=identity.username,
+            idempotency=key,
         )
     except Exception as exc:
         temp_path.unlink(missing_ok=True)
-        logger.exception("Failed to enqueue sample inference job: %s", exc)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to enqueue sample inference job: {exc}",
-        ) from exc
+        if isinstance(exc, HTTPException):
+            raise
+        raise _enqueue_error(exc) from None
 
 
 @router.get(
@@ -281,7 +338,7 @@ def get_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Job '{job_id}' not found.",
         )
-    return job
+    return _public_job(job)
 
 
 @router.get(
@@ -318,7 +375,7 @@ def get_job_results(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Job '{job_id}' is in status '{job.status.value}'. Results are available only when completed.",
         )
-    return job.result
+    return _public_result(job.result)
 
 
 @router.get(
@@ -412,7 +469,7 @@ def cancel_job(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Job '{job_id}' not found.",
             )
-        return job
+        return _public_job(job)
     except InvalidJobStateError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -633,7 +690,7 @@ def export_job_json(
             detail=f"Job '{job_id}' is in status '{job.status.value}'. JSON export is available only for completed jobs.",
         )
 
-    export = job.result.model_copy(update={"job_id": job.job_id, "status": job.status.value})
+    export = _public_result(job.result).model_copy(update={"job_id": job.job_id, "status": job.status.value})
     return Response(
         content=export.model_dump_json(indent=2),
         media_type="application/json",
@@ -698,6 +755,7 @@ def export_job_mot(
 )
 def purge_job(
     job_id: str,
+    request: Request,
     job_manager: JobManager = Depends(get_job_manager),
 ) -> Dict[str, Any]:
     """Purge a completed, failed, or cancelled job from persistent history and disk.
@@ -715,10 +773,13 @@ def purge_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Job '{job_id}' not found.",
         )
-    if job.status == JobStatusEnum.RUNNING:
+    if job.status in {JobStatusEnum.QUEUED, JobStatusEnum.RUNNING}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot purge a running job. Cancel it first.",
         )
     deleted = job_manager.delete_job(job_id)
+    if not deleted:
+        raise HTTPException(409, "Cleanup is pending or the stored job could not be removed.")
+    security_store().audit("job_deleted", actor(request).username, job_id)
     return {"job_id": job_id, "purged": deleted}

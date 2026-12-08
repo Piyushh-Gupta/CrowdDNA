@@ -76,16 +76,16 @@ def test_get_health_with_origin_header(client: TestClient) -> None:
 def test_options_preflight_inference_job(client: TestClient) -> None:
     """Verify OPTIONS preflight request to /inference/{job_id} returns 200 and CORS headers."""
     headers = {
-        "Origin": "http://localhost:3000",
+        "Origin": "http://127.0.0.1:5173",
         "Access-Control-Request-Method": "GET",
-        "Access-Control-Request-Headers": "Authorization",
+        "Access-Control-Request-Headers": "X-CrowdDNA-CSRF",
     }
     response = client.options("/inference/job-12345", headers=headers)
 
     assert response.status_code == 200
     assert "access-control-allow-origin" in response.headers
     assert response.headers["access-control-allow-origin"] in [
-        "http://localhost:3000",
+        "http://127.0.0.1:5173",
         "*",
     ]
     assert "access-control-allow-methods" in response.headers
@@ -124,7 +124,7 @@ def test_cors_disallowed_origin(client: TestClient) -> None:
     headers = {"Origin": "http://malicious-site.com"}
     response = client.get("/health", headers=headers)
 
-    assert response.status_code == 200
+    assert response.status_code == 403
     assert "access-control-allow-origin" not in response.headers
 
 
@@ -148,12 +148,12 @@ def test_cors_environment_variable_override(monkeypatch: pytest.MonkeyPatch) -> 
     res2 = custom_client.get(
         "/health", headers={"Origin": "http://localhost:5173"}
     )
-    assert res2.status_code == 200
+    assert res2.status_code == 403
     assert "access-control-allow-origin" not in res2.headers
 
 
 def test_cors_wildcard_environment_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify that CROWDDNA_CORS_ORIGINS='*' allows arbitrary origins."""
+    """Reject wildcard origins on authenticated browser requests."""
     monkeypatch.setenv("CROWDDNA_CORS_ORIGINS", "*")
     wildcard_app = create_app()
     wildcard_client = TestClient(wildcard_app)
@@ -161,5 +161,5 @@ def test_cors_wildcard_environment_variable(monkeypatch: pytest.MonkeyPatch) -> 
     res = wildcard_client.get(
         "/health", headers={"Origin": "https://anywhere.example.com"}
     )
-    assert res.status_code == 200
-    assert res.headers.get("access-control-allow-origin") == "*"
+    assert res.status_code == 403
+    assert "access-control-allow-origin" not in res.headers

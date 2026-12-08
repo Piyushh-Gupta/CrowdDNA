@@ -66,7 +66,7 @@ def test_sources_hide_credentials_and_exclude_symlink_escape(
         pass
     monkeypatch.setenv("CROWDDNA_LIVE_REPLAY_ROOT", str(root))
     monkeypatch.setenv("CROWDDNA_LIVE_SOURCES", json.dumps({
-        "gate": {"kind": "rtsp", "input": "rtsp://user:secret@camera.local/primary"}
+        "gate": {"kind": "rtsp", "input": "rtsp://user:secret@192.0.2.1/primary"}
     }))
     sources = available_sources()
     assert set(sources) == {"sample.mp4", "gate"}

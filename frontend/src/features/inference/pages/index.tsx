@@ -1,3 +1,4 @@
+import { useAuth } from '../../../providers/AuthProvider';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
@@ -77,6 +78,7 @@ export function formatTimestamp(isoString?: string | null): string {
 }
 
 export default function InferencePage(): React.ReactElement {
+  const viewer = useAuth().account?.role === "viewer";
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlJobId = searchParams.get('job_id') || '';
@@ -692,7 +694,7 @@ export default function InferencePage(): React.ReactElement {
           <button
             type="submit"
             className="submit-btn"
-            disabled={!selectedFile || Boolean(validationError) || isSubmitting || isJobActive}
+            disabled={viewer || !selectedFile || Boolean(validationError) || isSubmitting || isJobActive}
             aria-busy={isSubmitting}
             data-testid="submit-inference-btn"
           >
@@ -716,7 +718,7 @@ export default function InferencePage(): React.ReactElement {
                   key={s.id}
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  disabled={isSubmitting || isJobActive}
+                  disabled={viewer || isSubmitting || isJobActive}
                   onClick={() => handleRunSample(s.id)}
                   data-testid={`run-sample-${s.id}`}
                 >
@@ -801,7 +803,7 @@ export default function InferencePage(): React.ReactElement {
                 type="button"
                 className="cancel-job-btn"
                 onClick={handleCancelJob}
-                disabled={isCancelling}
+                disabled={viewer || isCancelling}
                 aria-busy={isCancelling}
                 data-testid="cancel-job-btn"
               >

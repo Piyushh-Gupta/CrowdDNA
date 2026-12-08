@@ -9,11 +9,15 @@ from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Any, Dict, List
 
 from fastapi import APIRouter, Request, status
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
+from crowdflow_dna.api.access import actor, token_for
+from crowdflow_dna.api.security import security_store
 from crowdflow_dna.api.schemas.common import (
     CheckpointInfo,
     DeviceDiagnosticsDTO,
@@ -27,6 +31,7 @@ from crowdflow_dna.api.schemas.common import (
 )
 
 logger = logging.getLogger(__name__)
+_stream_slots = BoundedSemaphore(8)
 
 router = APIRouter(
     tags=["System"],
@@ -205,16 +210,26 @@ async def get_version() -> VersionInfo:
     include_in_schema=False,
     summary="Real-time Server-Sent Events stream",
 )
-async def realtime_stream() -> StreamingResponse:
+async def realtime_stream(request: Request) -> StreamingResponse:
     """Stream telemetry events and periodic heartbeats to connected clients."""
     import asyncio
     import json
 
+    token = token_for(request)
+
     async def event_generator():
-        yield f"data: {json.dumps({'type': 'connection', 'payload': {'status': 'connected'}})}\n\n"
-        while True:
-            await asyncio.sleep(15)
-            yield f"data: {json.dumps({'type': 'heartbeat', 'payload': {'timestamp': datetime.now(timezone.utc).isoformat()}})}\n\n"
+        if not _stream_slots.acquire(blocking=False):
+            yield 'data: {"type":"unavailable","payload":{"reason":"subscriber limit"}}\n\n'
+            return
+        try:
+            yield f"data: {json.dumps({'type': 'connection', 'payload': {'status': 'connected'}})}\n\n"
+            while True:
+                await asyncio.sleep(15)
+                if await run_in_threadpool(security_store().identity, token) is None:
+                    return
+                yield f"data: {json.dumps({'type': 'heartbeat', 'payload': {'timestamp': datetime.now(timezone.utc).isoformat()}})}\n\n"
+        finally:
+            _stream_slots.release()
 
     return StreamingResponse(
         event_generator(),
@@ -267,7 +282,7 @@ async def get_system_diagnostics(request: Request) -> SystemDiagnosticsResponse:
             "compute_capability": None,
             "requested_device": "auto",
             "selected_device": _resolve_device(request),
-            "reason": f"Device diagnostics fallback: {exc}",
+            "reason": f"Device diagnostics fallback ({type(exc).__name__}).",
         }
 
     checkpoint_specs = [
@@ -318,10 +333,10 @@ async def get_system_diagnostics(request: Request) -> SystemDiagnosticsResponse:
             )
         )
 
-    jobs_dir = Path("data/jobs")
-    persisted_count = (
-        len(list(jobs_dir.glob("*/job.json"))) if jobs_dir.is_dir() else 0
-    )
+    identity = actor(request)
+    owned = await run_in_threadpool(security_store().visible, identity, "job")
+    jobs_dir = Path(os.environ.get("CROWDDNA_JOBS_DIR", "data/jobs"))
+    persisted_count = sum((jobs_dir / job_id / "job.json").is_file() for job_id in owned)
 
     return SystemDiagnosticsResponse(
         device=DeviceDiagnosticsDTO(**raw_diag),

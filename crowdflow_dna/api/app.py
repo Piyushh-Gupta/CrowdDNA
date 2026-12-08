@@ -21,8 +21,11 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from crowdflow_dna.api.access import AccessBoundary, origins
+from crowdflow_dna.api.jobs.manager import stop_offline_jobs
 from crowdflow_dna.api.routes.inference import router as inference_router
 from crowdflow_dna.api.routes.live import router as live_router, stop_live_sessions
+from crowdflow_dna.api.routes.security import router as security_router
 from crowdflow_dna.api.routes.system import router as system_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
 from crowdflow_dna.errors import (
@@ -164,7 +167,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request, exc: Exception
     ) -> JSONResponse:
         """Catch-all handler for unhandled internal server exceptions."""
-        logger.exception("Unhandled server exception encountered: %s", exc)
+        logger.error("Unhandled server exception type=%s", type(exc).__name__)
         payload = ErrorResponse(
             detail="Internal server error",
             error="Internal Server Error",
@@ -223,28 +226,13 @@ def create_app(
         **kwargs,
     )
 
-    # Configure Cross-Origin Resource Sharing (CORS)
-    # Allows environment-based configuration via CROWDDNA_CORS_ORIGINS with sensible localhost defaults
-    cors_env = os.environ.get("CROWDDNA_CORS_ORIGINS")
-    if cors_env is not None and cors_env.strip():
-        raw_origins = [o.strip() for o in cors_env.split(",") if o.strip()]
-        allow_origins = ["*"] if "*" in raw_origins else raw_origins
-    else:
-        allow_origins = [
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:8000",
-            "http://127.0.0.1:8000",
-        ]
-
+    app.add_middleware(AccessBoundary)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=allow_origins,
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=origins(),
+        allow_credentials=True,
+        allow_methods=["GET", "HEAD", "POST", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "X-CrowdDNA-CSRF", "Idempotency-Key"],
     )
 
     # Lightweight application state initialization (no eager model loading)
@@ -255,6 +243,7 @@ def create_app(
     app.include_router(system_router)
     app.include_router(inference_router)
     app.include_router(live_router)
+    app.include_router(security_router)
     application_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -264,6 +253,7 @@ def create_app(
                 yield state
             finally:
                 await run_in_threadpool(stop_live_sessions)
+                await run_in_threadpool(stop_offline_jobs)
 
     app.router.lifespan_context = live_lifespan
 

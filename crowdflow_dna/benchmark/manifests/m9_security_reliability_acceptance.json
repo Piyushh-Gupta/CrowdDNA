@@ -1,0 +1,160 @@
+{
+  "schema": "m9.security_reliability_acceptance.v1",
+  "baseline_git": "56d3823bcac6330eec042d16781057ffe6a98b91",
+  "scope": "single-process loopback workstation",
+  "security_gate": "local controls verified; general deployment assessment open",
+  "verification": {
+    "backend_full": {
+      "passed": 912,
+      "skipped": 9
+    },
+    "maintained_backend_targeted": {
+      "passed": 145,
+      "skipped": 0
+    },
+    "frontend": {
+      "passed": 87,
+      "skipped": 0,
+      "test_files": 13
+    },
+    "ruff": "passed",
+    "frontend_build": "passed",
+    "frontend_lint": "passed",
+    "m6_reference_sequences": 5,
+    "m8_identical_frame_checks_passed": 3,
+    "m7_offline_hybrid_parity": true
+  },
+  "sustained_rtsp": {
+    "span_s": 1802.9686,
+    "epochs": [
+      1
+    ],
+    "rtsp_subscriber_connections": 1,
+    "observations": 14342,
+    "analyzed_fps": 7.9541,
+    "median_receipt_fps": 25.0,
+    "latency_ms": {
+      "p50": 46.86,
+      "p95": 75.85,
+      "p99": 99.28
+    },
+    "fresh_fraction": 1.0,
+    "planned_sampling_skips": 30049,
+    "overload_drops": 683,
+    "upstream_discard_warnings_frames": 42,
+    "expired": 0,
+    "queue_capacity": [
+      1
+    ],
+    "peak_process_rss_mib": 1576.55,
+    "steady_rss_change_mib": -660.89,
+    "peak_allocated_vram_mib": 74.92,
+    "mean_process_cpu_pct": 51.28,
+    "m8_p95_change_pct": 6.61,
+    "m8_fps_change_pct": -0.2,
+    "terminal_state": "stopped",
+    "first_steady_minute_p95_ms": 90.02,
+    "last_minute_p95_ms": 63.89
+  },
+  "browser": {
+    "authenticated_browser_role_controls": true,
+    "cross_user_export_denied": true,
+    "offline_upload_and_source_video": true,
+    "mode": "discrete_tracking",
+    "source": "native-cadence replay",
+    "calibration_fixture": true,
+    "recording_and_exports": {
+      "json": 8287584,
+      "csv": 26157,
+      "mot": 2289692,
+      "mp4": 27372447
+    },
+    "browser_paints": 300,
+    "display_latency_ms": {
+      "p50": 120.64,
+      "p95": 168.04,
+      "p99": 177.22
+    },
+    "reconnect_to_observation_ms": 283.49,
+    "stop_to_terminal_ms": 262.46,
+    "browser_paint_span_s": 37.75,
+    "partial_high_occupancy_observations": 288,
+    "experimental_notifications": 0,
+    "partial_evidence_notification_suppressed": true,
+    "console_errors": []
+  },
+  "paired_http": {
+    "job_history": {
+      "m8_p50_ms": 1.1905,
+      "m8_p95_ms": 1.6926,
+      "m9_p50_ms": 2.5377,
+      "m9_p95_ms": 3.9965,
+      "p95_added_ms": 2.3039,
+      "p95_change_pct": 136.12,
+      "samples_per_version": 60
+    },
+    "job_details": {
+      "m8_p50_ms": 1.1721,
+      "m8_p95_ms": 1.4004,
+      "m9_p50_ms": 1.9433,
+      "m9_p95_ms": 2.5302,
+      "p95_added_ms": 1.1298,
+      "p95_change_pct": 80.68,
+      "samples_per_version": 60
+    },
+    "job_json_export": {
+      "m8_p50_ms": 1.2506,
+      "m8_p95_ms": 1.92,
+      "m9_p50_ms": 1.9005,
+      "m9_p95_ms": 2.8538,
+      "p95_added_ms": 0.9338,
+      "p95_change_pct": 48.64,
+      "samples_per_version": 60
+    }
+  },
+  "pinned_http_capture": {
+    "frames_observed": 8,
+    "cleanup_ms": 5.17
+  },
+  "offline_pair": {
+    "m8_wall_s": 9.14735679992009,
+    "m9_wall_s": 7.633563500014134,
+    "change_pct": -16.55
+  },
+  "fixture_processes_exited": true,
+  "dependency_audits": {
+    "maintained_python_overlay_vulnerabilities": 0,
+    "frontend_vulnerabilities": 0,
+    "original_cuda_environment_vulnerabilities_total": 179,
+    "original_cuda_environment_vulnerabilities_by_package": {
+      "aiohttp": 17,
+      "gradio": 61,
+      "jinja2": 8,
+      "multidict": 1,
+      "pillow": 69,
+      "setuptools": 9,
+      "starlette": 14
+    },
+    "original_cuda_environment_reachability": {
+      "shadowed_by_runtime_api_overlay": [
+        "aiohttp",
+        "jinja2",
+        "multidict",
+        "pillow",
+        "starlette"
+      ],
+      "unimported_unreachable_in_m9_service": [
+        "gradio",
+        "setuptools"
+      ]
+    }
+  },
+  "remaining_limits": [
+    "Physical cameras and original sensor timestamps remain unverified.",
+    "Long-running native GPU calls cannot be interrupted safely from an application thread.",
+    "Native FFmpeg, PyTorch, OpenCV and model weight binaries remain outside OS sandbox/seccomp isolation.",
+    "Job idempotency keys are bounded to the current service process, and ungraceful SIGKILL termination may leave orphaned temporary upload files.",
+    "Retention identifies candidates and deletion requires explicit authorization.",
+    "Legacy environment and native deployment assurance remain outside the maintained overlay findings; this report does not claim production-wide security clearance."
+  ]
+}

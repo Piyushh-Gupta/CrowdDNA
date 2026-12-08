@@ -15,8 +15,6 @@ import { ErrorBanner } from '../components/ErrorBanner';
 import { SAMPLE_JOB_RESULT } from '../components/SampleJobData';
 import '../dashboard.css';
 
-const RECENT_JOBS_STORAGE_KEY = 'crowddna_recent_jobs';
-
 export default function DashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlJobId = searchParams.get('job_id') || '';
@@ -26,14 +24,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState<boolean>(false);
   const [jobFetchError, setJobFetchError] = useState<string | null>(null);
   const [activeFrameIndex, setActiveFrameIndex] = useState<number>(0);
-  const [recentJobIds, setRecentJobIds] = useState<string[]>(() => {
-    try {
-      const stored = localStorage.getItem(RECENT_JOBS_STORAGE_KEY);
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [recentJobIds, setRecentJobIds] = useState<string[]>([]);
 
   // Sync with persistent jobs from server
   useEffect(() => {
@@ -53,13 +44,7 @@ export default function DashboardPage() {
     if (!id || id.startsWith('job-demo-')) return;
     setRecentJobIds((prev) => {
       const filtered = prev.filter((item) => item !== id);
-      const updated = [id, ...filtered].slice(0, 8);
-      try {
-        localStorage.setItem(RECENT_JOBS_STORAGE_KEY, JSON.stringify(updated));
-      } catch {
-        // Ignore storage write issues
-      }
-      return updated;
+      return [id, ...filtered].slice(0, 8);
     });
   }, []);
 

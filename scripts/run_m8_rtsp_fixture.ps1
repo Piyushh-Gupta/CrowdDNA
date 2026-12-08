@@ -36,6 +36,7 @@ try {
     try {
         Start-Sleep -Seconds 2
         if ($sender.HasExited) { throw 'The RTSP publisher did not start.' }
+        $env:CROWDDNA_LIVE_NETWORKS = '127.0.0.1/32'
         & $interpreter -m scripts.benchmark_m8_live $clip --output (Join-Path $workspace 'benchmark') --seconds $Seconds --once --rtsp-port $Port
         $benchmarkCode = $LASTEXITCODE
     } finally {

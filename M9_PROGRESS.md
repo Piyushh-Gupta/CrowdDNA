@@ -1,0 +1,15 @@
+# M9 progress
+
+## Baseline and current changes
+
+- Branched from integrated M8 `56d3823bcac6`. Existing local media, recordings, benchmark artifacts and model test files remain in place.
+- Added a server-side account and session store, explicit migration of legacy ownership, authorization for protected API and WebSocket operations, CSRF, origin controls and bounded sign-in attempts.
+- Added pinned camera relay policies and bounded HTTP request and offline job admission. Settings surfaces administrator operational status, and history exposes authorized recording deletion.
+- A controlled 15-second RTSP smoke run successfully delivered frames through the pinned TCP relay. A 30-minute run on the same local fixture as M8 is collecting comparison evidence.
+- Security, legacy compatibility, signed-in UI, backup, scientific parity and downstream reliability checks are pending closure. Raw logs are under `data/m9`.
+
+## Closure
+
+- Completed 1802.97 seconds of continuous maintained-runtime RTSP worker validation. The authenticated browser role, export and offline workflow checks passed.
+- Added focused frontend Vitest security tests (`frontend/tests/m9_security.test.tsx`), enumerated legacy `.venv-gpu` dependency findings and reachability, and verified 912 backend tests (9 skipped) + 87 frontend tests cleanly.
+- Full backend, maintained API, frontend, scientific and parity evidence is recorded in the M9 acceptance manifest.

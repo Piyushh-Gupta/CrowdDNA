@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from http.cookiejar import CookieJar
 import json
 import logging
 import os
@@ -31,6 +32,11 @@ from crowdflow_dna_sdk.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class CrowdDNAClient:
@@ -75,6 +81,25 @@ class CrowdDNAClient:
 
         if headers:
             self.config.headers.update(headers)
+        self._cookies = CookieJar()
+        self._session = None
+        self._csrf: str | None = None
+
+    def login(self, username: str, password: str) -> dict[str, Any]:
+        """Start a cookie-based session with an M9 server."""
+        self._cookies.clear()
+        self._csrf = None
+        self._session = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._cookies), _NoRedirect())
+        account = self._send_request("POST", "/api/auth/login",
+                                     body=json.dumps({"username": username, "password": password}).encode())
+        self._csrf = account.pop("csrf")
+        return account
+
+    def logout(self) -> None:
+        """Revoke the current server session and clear local cookies."""
+        self._send_request("POST", "/api/auth/logout")
+        self._cookies.clear()
+        self._csrf = None
 
     def _build_multipart_payload(
         self,
@@ -239,6 +264,8 @@ class CrowdDNAClient:
         req_headers = dict(self.config.headers)
         if headers:
             req_headers.update(headers)
+        if self._csrf and method not in {"GET", "HEAD", "OPTIONS"}:
+            req_headers["X-CrowdDNA-CSRF"] = self._csrf
 
         if body is not None and "Content-Type" not in req_headers:
             req_headers["Content-Type"] = "application/json"
@@ -251,7 +278,8 @@ class CrowdDNAClient:
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=self.config.timeout) as response:
+            open_request = self._session.open if self._session else urllib.request.urlopen
+            with open_request(req, timeout=self.config.timeout) as response:
                 raw_bytes = response.read()
                 if not raw_bytes:
                     return {}
