@@ -6,8 +6,10 @@ import asyncio
 import ipaddress
 import json
 import os
+import shutil
 import subprocess
 import threading
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any, Iterator
@@ -16,7 +18,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
+from crowdflow_dna.api.access import actor, token_for
+from crowdflow_dna.api.security import security_store
+from crowdflow_dna.api.storage import StorageLimitError, check_storage
 from crowdflow_dna.live.admission import inference_admission
 from crowdflow_dna.live.recording import Recorder
 from crowdflow_dna.live.schemas import SessionConfig
@@ -67,6 +73,14 @@ def _root() -> Path:
     return Path(os.environ.get("CROWDDNA_LIVE_RECORDING_ROOT", "data/live"))
 
 
+def _recording(session_id: UUID) -> Path:
+    root = _root().resolve()
+    path = root / str(session_id)
+    if path.resolve() != path:
+        raise HTTPException(404, "Recording is unavailable.")
+    return path
+
+
 def _session(session_id: UUID) -> LiveSession:
     with _lock:
         item = _sessions.get(str(session_id))
@@ -89,10 +103,11 @@ def list_sources(request: Request) -> list[dict[str, str]]:
 def list_sessions(request: Request) -> list[dict[str, Any]]:
     """List recent live sessions and completed recordings retained on disk."""
     _require_local(request)
+    visible = security_store().visible(actor(request), "live")
     with _lock:
-        results = {key: value.snapshot(include_frame=False) for key, value in _sessions.items()}
-    for item in sorted(_root().glob("*/session.json"))[:16]:
-        if item.parent.name not in results:
+        results = {key: value.snapshot(include_frame=False) for key, value in _sessions.items() if key in visible}
+    for item in sorted(_root().glob("*/session.json")):
+        if item.parent.name in visible and item.parent.name not in results and not item.parent.is_symlink():
             try:
                 results[item.parent.name] = json.loads(item.read_text(encoding="utf-8"))
             except (ValueError, OSError):
@@ -121,7 +136,16 @@ def create_session(settings: SessionConfig, request: Request) -> dict[str, Any]:
         )
         if settings.recording and sum(1 for p in _root().glob("*") if p.is_dir()) + reserved >= 16:
             raise HTTPException(409, "Local recording limit reached.")
+        if settings.recording:
+            try:
+                check_storage((reserved + 1) * 256 * 1024**2)
+            except StorageLimitError as error:
+                raise HTTPException(507, str(error)) from None
         item = LiveSession(settings, source, _root())
+        identity = actor(request)
+        store = security_store()
+        store.claim("live", item.id, identity.username)
+        store.audit("live_session_created", identity.username, item.id)
         _sessions[item.id] = item
     return item.snapshot(include_frame=False)
 
@@ -134,7 +158,7 @@ def get_session(session_id: UUID, request: Request) -> dict[str, Any]:
         item = _sessions.get(str(session_id))
     if item is not None:
         return item.snapshot(include_frame=False)
-    path = _root() / str(session_id) / "session.json"
+    path = _recording(session_id) / "session.json"
     if not path.is_file():
         raise HTTPException(404, "Live session not found.")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -202,7 +226,15 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
     try:
         await socket.accept()
         version = -1
+        token = token_for(socket)
+        next_session_check = time.monotonic() + 1
         while True:
+            now = time.monotonic()
+            if now >= next_session_check:
+                if await run_in_threadpool(security_store().identity, token) is None:
+                    await socket.close(code=1008)
+                    return
+                next_session_check = now + 1
             summary = item.snapshot(include_frame=False)
             if summary["version"] != version:
                 packet = item.snapshot()
@@ -244,7 +276,7 @@ def _stream_record(path: Path) -> Iterator[str]:
 def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
     """Export timestamped measurements, MOT observations or the analyzed-frame video."""
     _require_local(request)
-    root = _root() / str(session_id)
+    root = _recording(session_id)
     if not (root / "session.json").is_file():
         raise HTTPException(404, "Completed recording not found.")
     payload = root / "observations.jsonl"
@@ -257,7 +289,11 @@ def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
         if not _video_export.acquire(blocking=False):
             raise HTTPException(409, "Another recording export is in progress.")
         try:
+            if not (root / "recording.mp4").is_file():
+                check_storage(128 * 1024**2)
             path = Recorder.video(root)
+        except StorageLimitError as error:
+            raise HTTPException(507, str(error)) from None
         except (OSError, ValueError, subprocess.SubprocessError):
             raise HTTPException(422, "Analyzed video could not be exported.") from None
         finally:
@@ -275,12 +311,32 @@ def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
 def recording_chart(session_id: UUID, request: Request) -> dict[str, Any]:
     """Return the most recent recorded measurements for history and charts."""
     _require_local(request)
-    root = _root() / str(session_id)
+    root = _recording(session_id)
     if not (root / "session.json").is_file():
         raise HTTPException(404, "Completed recording not found.")
     with (root / "observations.jsonl").open(encoding="utf-8") as stream:
         rows = deque((json.loads(line) for line in stream), maxlen=180)
     return {"observations": list(rows)}
+
+
+@router.delete("/sessions/{session_id}/recording", status_code=204, response_class=Response)
+def delete_recording(session_id: UUID, request: Request) -> Response:
+    """Delete an owned, stopped recording and its generated exports."""
+    _require_local(request)
+    with _lock, _video_export:
+        active = _sessions.get(str(session_id))
+        if active is not None and active.snapshot(include_frame=False)["state"] not in {"completed", "failed", "stopped"}:
+            raise HTTPException(409, "Stop the session before deleting its recording.")
+        path = _recording(session_id)
+        if not (path / "session.json").is_file():
+            raise HTTPException(404, "Recording is unavailable.")
+        try:
+            shutil.rmtree(path)
+        except OSError:
+            raise HTTPException(409, "The recording could not be removed.") from None
+        _sessions.pop(str(session_id), None)
+    security_store().audit("recording_deleted", actor(request).username, str(session_id))
+    return Response(status_code=204)
 
 
 def stop_live_sessions() -> None:

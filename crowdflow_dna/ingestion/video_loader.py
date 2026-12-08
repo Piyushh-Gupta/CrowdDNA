@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterator, Tuple, Optional
 import numpy as np
 
 from crowdflow_dna import config
+from crowdflow_dna.ingestion.process_guard import ProcessWatchdog
 from crowdflow_dna.errors import (
     InvalidVideoFormatError,
     UploadSizeExceededError,
@@ -57,7 +58,7 @@ class VideoIngestor:
         self.max_duration_seconds = float(config.MAX_DURATION_SECONDS)
         self.frame_sample_rate = config.FRAME_SAMPLE_RATE
 
-    def load(self, video_path: str, deadline: float) -> Tuple[Iterator[np.ndarray], Dict[str, Any]]:
+    def load(self, video_path: str, deadline: float, cancel_event: Event | None = None) -> Tuple[Iterator[np.ndarray], Dict[str, Any]]:
         """Load, validate, and yield sampled frames from a video file.
 
         Args:
@@ -74,7 +75,7 @@ class VideoIngestor:
             UploadSizeExceededError: If the file size or duration is too large.
             VideoCorruptionError: If the video cannot be opened or metadata is invalid.
         """
-        logger.info("[FFMPEG_INGEST] Starting ingestion for: %s", video_path)
+        logger.info("[FFMPEG_INGEST] Starting ingestion")
         path = Path(video_path)
 
         if not path.exists():
@@ -92,16 +93,15 @@ class VideoIngestor:
         self._validate_file_size(path, size_bytes)
         logger.info("[FFMPEG_INGEST] Input file size valid (%d bytes).", size_bytes)
 
-        metadata = self._extract_metadata_ffprobe(path, deadline)
+        metadata = self._extract_metadata_ffprobe(path, deadline, cancel_event) if cancel_event else self._extract_metadata_ffprobe(path, deadline)
         logger.info("[FFMPEG_INGEST] Metadata: %s", metadata)
 
         self._validate_duration(metadata["duration_seconds"], path)
 
-        frames_iterator = self._sample_frames_ffmpeg(path, metadata, deadline)
+        frames_iterator = self._sample_frames_ffmpeg(path, metadata, deadline, cancel_event)
         
         logger.info(
-            "[FFMPEG_INGEST] Video metadata complete, returning streaming iterator for %s (%.1fs @ %.1f fps)",
-            path.name,
+            "[FFMPEG_INGEST] Video metadata complete (%.1fs @ %.1f fps)",
             metadata["duration_seconds"],
             metadata["fps"],
         )
@@ -164,6 +164,9 @@ class VideoIngestor:
         cmd = [
             "ffprobe",
             "-v", "error",
+            "-protocol_whitelist", "file",
+            "-f", "avi" if path.suffix.lower() == ".avi" else "mov",
+            "-read_intervals", f"%+{self.max_duration_seconds + 1}",
             "-select_streams", "v:0",
             "-show_entries", "stream=width,height,avg_frame_rate,nb_frames,duration,time_base",
             "-show_entries", "format=duration",
@@ -216,7 +219,8 @@ class VideoIngestor:
 
         # Parse duration
         duration_str = stream.get("duration") or format_info.get("duration")
-        duration = float(duration_str) if duration_str else 0.0
+        duration = float(duration_str) if duration_str not in (None, "", "N/A") else 0.0
+        self._validate_duration(duration, path)
 
         # Parse frame count (if available, else derive from duration and fps)
         frame_count_str = stream.get("nb_frames")
@@ -229,11 +233,11 @@ class VideoIngestor:
                 frame_count = 0
 
         issues = []
-        if fps <= 0:
+        if not 0 < fps <= 120:
             issues.append(f"fps={fps}")
-        if width <= 0:
+        if not 0 < width <= 4096:
             issues.append(f"width={width}")
-        if height <= 0:
+        if not 0 < height <= 2160:
             issues.append(f"height={height}")
         if frame_count <= 0:
             issues.append(f"frame_count={frame_count}")
@@ -289,7 +293,9 @@ class VideoIngestor:
                     process.kill()
                     process.communicate()
 
-    def _sample_frames_ffmpeg(self, path: Path, metadata: Dict[str, Any], deadline: float) -> Iterator[np.ndarray]:
+    def _sample_frames_ffmpeg(
+        self, path: Path, metadata: Dict[str, Any], deadline: float, cancel_event: Event | None = None,
+    ) -> Iterator[np.ndarray]:
         """Extract and yield sampled frames using an ffmpeg subprocess.
         
         Reads exactly width*height*3 bytes per frame from stdout pipe.
@@ -308,6 +314,9 @@ class VideoIngestor:
         cmd = [
             "ffmpeg",
             "-v", "error",
+            "-nostdin",
+            "-protocol_whitelist", "file,pipe",
+            "-f", "avi" if path.suffix.lower() == ".avi" else "mov",
             "-i", str(path),
             *sample_args,
             "-f", "image2pipe",
@@ -322,6 +331,7 @@ class VideoIngestor:
         process = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=stderr_file, stdin=subprocess.DEVNULL
         )
+        watchdog = ProcessWatchdog(process, deadline, cancel_event)
         logger.info("[FFMPEG_INGEST] Process started (PID: %d)", process.pid)
         logger.info("[FFMPEG_INGEST] Waiting for first frame bytes...")
 
@@ -330,6 +340,8 @@ class VideoIngestor:
 
         try:
             while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise VideoCorruptionError("Video decoding cancelled.")
                 if time.monotonic() > deadline:
                     raise VideoCorruptionError("Global deadline exceeded during FFmpeg decode")
 
@@ -353,6 +365,8 @@ class VideoIngestor:
                     bytes_needed -= len(chunk)
                 
                 if not raw_frame:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise VideoCorruptionError("Video decoding cancelled.")
                     completed = True
                     break # EOF
                     
@@ -391,6 +405,7 @@ class VideoIngestor:
                 process.kill()
                 process.wait()
 
+            watchdog.close()
             logger.info("[FFMPEG_INGEST] Process reaped. Return code: %s", process.returncode)
 
             if completed and process.returncode != 0 and process.returncode is not None:

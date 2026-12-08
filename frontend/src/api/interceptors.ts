@@ -1,18 +1,24 @@
-import { CONSTANTS } from '../config/constants';
 import { ApiError } from './errors';
 import type { ErrorDetail, ErrorResponse } from './types';
 
+let csrf: string | null = null;
+
+export function setCsrf(value: string | null) {
+  csrf = value;
+}
+
 export const requestInterceptor = (config: RequestInit): RequestInit => {
-  const token = typeof localStorage !== 'undefined' ? localStorage.getItem(CONSTANTS.TOKEN_KEY) : null;
   const headers = new Headers(config.headers);
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-  return { ...config, headers };
+  if (csrf && config.method && !['GET', 'HEAD', 'OPTIONS'].includes(config.method)) {
+    headers.set('X-CrowdDNA-CSRF', csrf);
+  }
+  return { ...config, credentials: 'include', headers };
 };
 
 export const responseInterceptor = async <T = any>(response: Response): Promise<T> => {
   if (!response.ok) {
     if (response.status === 401) {
-      // Mock token refresh handling
+      window.dispatchEvent(new Event('crowddna:session-expired'));
     }
 
     let payload: Partial<ErrorResponse> | null = null;

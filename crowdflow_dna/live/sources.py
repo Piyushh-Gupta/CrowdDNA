@@ -10,6 +10,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
+from crowdflow_dna.live.network import validate_endpoint
 
 @dataclass(frozen=True)
 class Source:
@@ -26,17 +27,21 @@ class Source:
         """Return safe, selectable source metadata."""
         return {"id": self.id, "kind": self.kind}
 
-    def input_args(self) -> list[str]:
+    def input_args(self, relay: str | None = None) -> list[str]:
         """Build input options without shell expansion."""
         if self.kind == "replay":
-            return ["-re", "-i", self.locator]
+            return ["-re", "-protocol_whitelist", "file,pipe", "-f",
+                    "avi" if Path(self.locator).suffix.lower() == ".avi" else "mov", "-i", self.locator]
         if self.kind == "webcam":
             if sys.platform == "win32":
                 return ["-f", "dshow", "-framerate", str(self.fps), "-i", f"video={self.locator}"]
             return ["-f", "v4l2", "-framerate", str(self.fps), "-i", self.locator]
+        if relay is None:
+            raise ValueError("Network input requires a pinned relay.")
         if self.kind == "rtsp":
-            return ["-protocol_whitelist", "tcp,udp,rtp,rtsp", "-rtsp_transport", "tcp", "-i", self.locator]
-        return ["-protocol_whitelist", "http,https,tcp,tls,crypto", "-i", self.locator]
+            return ["-protocol_whitelist", "tcp,rtp,rtsp", "-rtsp_transport", "tcp", "-i", relay]
+        return ["-protocol_whitelist", "http,tcp", "-format_whitelist",
+                "mpegts,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,flv", "-i", relay]
 
 
 def available_sources() -> dict[str, Source]:
@@ -68,6 +73,7 @@ def available_sources() -> dict[str, Source]:
                     {"rtsp"} if kind == "rtsp" else {"http", "https"}
                 ):
                     raise ValueError
+                validate_endpoint(locator)
             elif kind == "webcam":
                 if sys.platform != "win32" and not re.fullmatch(r"/dev/video\d+", locator):
                     raise ValueError

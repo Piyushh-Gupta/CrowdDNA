@@ -1,3 +1,4 @@
+import { useAuth } from '../../../providers/AuthProvider';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
@@ -9,6 +10,7 @@ import { loadLiveSessions, type LiveSnapshot } from '../../live/api';
 import { LiveRecordingList } from '../../live/components/LiveRecordingList';
 
 export function JobHistoryPage() {
+  const viewer = useAuth().account?.role === "viewer";
   const navigate = useNavigate();
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [liveRecordings, setLiveRecordings] = useState<LiveSnapshot[]>([]);
@@ -344,7 +346,7 @@ export function JobHistoryPage() {
                             type="button"
                             className="btn btn-danger btn-sm"
                             onClick={() => void handlePurge(job.job_id)}
-                            disabled={purgingId === job.job_id}
+                            disabled={viewer || purgingId === job.job_id}
                             title="Permanently delete job from disk"
                           >
                             {purgingId === job.job_id ? 'Purging…' : 'Purge'}

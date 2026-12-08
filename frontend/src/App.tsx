@@ -5,20 +5,23 @@ import { NotificationProvider } from './providers/NotificationProvider';
 import { ModalProvider } from './providers/ModalProvider';
 import { RealtimeProvider } from './providers/RealtimeProvider';
 import { AppRouter } from './routing/index';
+import { SignInGate } from './features/auth/SignInGate';
 
 function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <QueryProvider>
-          <NotificationProvider>
-            <ModalProvider>
-              <RealtimeProvider>
-                <AppRouter />
-              </RealtimeProvider>
-            </ModalProvider>
-          </NotificationProvider>
-        </QueryProvider>
+        <SignInGate>
+          <QueryProvider>
+            <NotificationProvider>
+              <ModalProvider>
+                <RealtimeProvider>
+                  <AppRouter />
+                </RealtimeProvider>
+              </ModalProvider>
+            </NotificationProvider>
+          </QueryProvider>
+        </SignInGate>
       </AuthProvider>
     </ThemeProvider>
   );

@@ -1,3 +1,4 @@
+import { useAuth } from '../../../providers/AuthProvider';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiClient, buildUrl } from '../../../api/client';
@@ -115,6 +116,7 @@ function RollingChart({ rows }: { rows: Measurement[] }) {
 }
 
 export function LiveMonitorPage() {
+  const viewer = useAuth().account?.role === "viewer";
   const [params] = useSearchParams();
   const archivedId = params.get('session');
   const [sources, setSources] = useState<LiveSource[]>([]);
@@ -255,47 +257,47 @@ export function LiveMonitorPage() {
       <section className="surface-panel live-panel live-controls">
         <h2>Stream connection</h2>
         <div className="live-fields">
-          <label>Source<select value={source} onChange={(e) => setSource(e.target.value)} disabled={active}>
+          <label>Source<select value={source} onChange={(e) => setSource(e.target.value)} disabled={viewer || active}>
             {!sources.length && <option value="">No sources enrolled</option>}
             {sources.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.kind}</option>)}
           </select></label>
-          <label>Counting mode<select value={mode} onChange={(e) => setMode(e.target.value)} disabled={active}>
+          <label>Counting mode<select value={mode} onChange={(e) => setMode(e.target.value)} disabled={viewer || active}>
             <option value="discrete_tracking">Discrete tracking</option><option value="hybrid">Hybrid</option>
             <option value="standalone_density">Standalone density</option>
           </select></label>
-          <label>Sampling<select value={sampling} onChange={(e) => setSampling(e.target.value)} disabled={active}>
+          <label>Sampling<select value={sampling} onChange={(e) => setSampling(e.target.value)} disabled={viewer || active}>
             <option value="adaptive">Adaptive (experimental)</option><option value="fixed">Fixed</option>
           </select></label>
           <label>Frame interval<input type="number" min="1" max="30" value={interval}
-            onChange={(e) => setInterval(e.target.valueAsNumber || 1)} disabled={active} /></label>
+            onChange={(e) => setInterval(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>
           <label>Timeout (seconds)<input type="number" min="1" max="30" value={timeout}
-            onChange={(e) => setTimeoutSeconds(e.target.valueAsNumber || 1)} disabled={active} /></label>
+            onChange={(e) => setTimeoutSeconds(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>
         </div>
         {sampling === 'adaptive' && <p className="live-muted">
           Adaptive sampling failed the dense hybrid count and indicator parity checks. Notifications are disabled.
         </p>}
         <div className="live-actions">
-          <label><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} disabled={active} /> Loop replay</label>
-          <label><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} disabled={active} /> Record analyzed frames</label>
+          <label><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} disabled={viewer || active} /> Loop replay</label>
+          <label><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} disabled={viewer || active} /> Record analyzed frames</label>
           {record && <label>Recording limit (s) <input type="number" min="1" max="1800" value={recordSeconds}
-            onChange={(e) => setRecordSeconds(e.target.valueAsNumber || 1)} disabled={active} /></label>}
+            onChange={(e) => setRecordSeconds(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>}
           <label><input type="checkbox" checked={showBoxes} onChange={(e) => setShowBoxes(e.target.checked)} /> Show track boxes</label>
-          <button className="btn btn-primary" disabled={active || busy || !source} onClick={() => void action('start')}>Start</button>
-          <button className="btn btn-secondary" disabled={!active || busy || status === 'stopping'} onClick={() => void action('reconnect')}>Reconnect</button>
-          <button className="btn btn-secondary" disabled={!active || busy || status === 'stopping'} onClick={() => void action('stop')}>Stop</button>
+          <button className="btn btn-primary" disabled={viewer || active || busy || !source} onClick={() => void action('start')}>Start</button>
+          <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping'} onClick={() => void action('reconnect')}>Reconnect</button>
+          <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping'} onClick={() => void action('stop')}>Stop</button>
         </div>
         <details>
           <summary>Calibration and observation settings</summary>
           <label><input type="checkbox" checked={sampling === 'fixed' && notifications}
-            disabled={active || sampling !== 'fixed'} onChange={(e) => setNotifications(e.target.checked)} /> Enable experimental notifications</label>
+            disabled={viewer || active || sampling !== 'fixed'} onChange={(e) => setNotifications(e.target.checked)} /> Enable experimental notifications</label>
           <label>Surveyed ground control points<textarea value={calibration} onChange={(e) => setCalibration(e.target.value)}
             placeholder='{"image_points":[[0,0],[1920,0],[1920,1080],[0,1080]],"world_points_m":[[0,0],[10,0],[10,5],[0,5]]}'
-            disabled={active} rows={3} /></label>
+            disabled={viewer || active} rows={3} /></label>
           <p className="live-muted">Leave blank for image-space measurements. Use four ordered full-frame corners and surveyed ground-plane coordinates for metric density.</p>
           <div className="live-fields">
-            <label>Persistence (s)<input type="number" min="0" max="30" value={persistence} disabled={active} onChange={(e) => setPersistence(e.target.valueAsNumber || 0)} /></label>
-            <label>Hysteresis (s)<input type="number" min="0" max="30" value={hysteresis} disabled={active} onChange={(e) => setHysteresis(e.target.valueAsNumber || 0)} /></label>
-            <label>Cooldown (s)<input type="number" min="0" max="300" value={cooldown} disabled={active} onChange={(e) => setCooldown(e.target.valueAsNumber || 0)} /></label>
+            <label>Persistence (s)<input type="number" min="0" max="30" value={persistence} disabled={viewer || active} onChange={(e) => setPersistence(e.target.valueAsNumber || 0)} /></label>
+            <label>Hysteresis (s)<input type="number" min="0" max="30" value={hysteresis} disabled={viewer || active} onChange={(e) => setHysteresis(e.target.valueAsNumber || 0)} /></label>
+            <label>Cooldown (s)<input type="number" min="0" max="300" value={cooldown} disabled={viewer || active} onChange={(e) => setCooldown(e.target.valueAsNumber || 0)} /></label>
           </div>
         </details>
       </section>

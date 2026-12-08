@@ -1,85 +1,78 @@
-import React from 'react';
-import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
-import { ProtectedRoute } from '../src/routing/ProtectedRoute';
-import InferencePage from '../src/features/inference/pages/index';
-import { AuthProvider } from '../src/providers/AuthProvider';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { apiClient } from '../src/api/client';
+import { AuthProvider, useAuth } from '../src/providers/AuthProvider';
+import { SignInGate } from '../src/features/auth/SignInGate';
+import { useEffect } from 'react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { QueryProvider } from '../src/providers/QueryProvider';
 
-describe('Routing & Unauthenticated Route Access', () => {
-  it('allows direct access to /inference without login token', async () => {
-    // Ensure localStorage has no token
-    localStorage.clear();
+function Workspace() {
+  const { account, logout } = useAuth();
+  return <div>
+    <h1>Workspace</h1>
+    <p>{account?.role}</p>
+    <button onClick={() => void logout()}>Sign out</button>
+  </div>;
+}
 
-    render(
-      <AuthProvider>
-        <MemoryRouter initialEntries={['/inference']}>
-          <Routes>
-            <Route path="/login" element={<div>Login Page</div>} />
-            <Route path="/inference" element={<InferencePage />} />
-          </Routes>
-        </MemoryRouter>
-      </AuthProvider>
-    );
+function mount() {
+  return render(<AuthProvider><SignInGate><Workspace /></SignInGate></AuthProvider>);
+}
 
-    // Verify Inference Page is rendered directly without redirecting to Login
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /crowd inference & risk prediction/i })).toBeDefined();
-    });
-    expect(screen.queryByText('Login Page')).toBeNull();
+const viewer = { username: 'viewer-test', role: 'viewer', expires_at: Date.now() / 1000 + 300, csrf: 'fixture-csrf' };
+
+describe('Authenticated workspace routing', () => {
+  beforeEach(() => {
+    vi.spyOn(apiClient, 'get').mockRejectedValue(new Error('Authentication required.'));
+    vi.spyOn(apiClient, 'post').mockImplementation(async (path) => (path.endsWith('/login') ? viewer : undefined) as never);
   });
 
-  it('ProtectedRoute with allowAnonymous allows direct access without token', async () => {
-    localStorage.clear();
+  afterEach(() => vi.restoreAllMocks());
 
-    render(
-      <AuthProvider>
-        <MemoryRouter initialEntries={['/inference']}>
-          <Routes>
-            <Route path="/login" element={<div>Login Page</div>} />
-            <Route
-              path="/inference"
-              element={
-                <ProtectedRoute allowAnonymous>
-                  <InferencePage />
-                </ProtectedRoute>
-              }
-            />
-          </Routes>
-        </MemoryRouter>
-      </AuthProvider>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /crowd inference & risk prediction/i })).toBeDefined();
-    });
-    expect(screen.queryByText('Login Page')).toBeNull();
+  it('shows a sign-in form before mounting the workspace', async () => {
+    mount();
+    expect(await screen.findByRole('heading', { name: 'Sign in to CrowdDNA' })).toBeVisible();
+    expect(screen.queryByRole('heading', { name: 'Workspace' })).not.toBeInTheDocument();
   });
 
-  it('ProtectedRoute without allowAnonymous redirects unauthenticated users to /login', async () => {
-    localStorage.clear();
+  it('renders the server role after login and clears the workspace on logout', async () => {
+    mount();
+    fireEvent.change(await screen.findByLabelText('Account'), { target: { value: 'viewer-test' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'local-fixture-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('heading', { name: 'Workspace' })).toBeVisible();
+    expect(screen.getByText('viewer')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByRole('heading', { name: 'Sign in to CrowdDNA' })).toBeVisible();
+    expect(apiClient.post).toHaveBeenLastCalledWith('/api/auth/logout');
+  });
 
-    render(
-      <AuthProvider>
-        <MemoryRouter initialEntries={['/workflows']}>
-          <Routes>
-            <Route path="/login" element={<div>Login Page</div>} />
-            <Route
-              path="/workflows"
-              element={
-                <ProtectedRoute>
-                  <div>Workflows Content</div>
-                </ProtectedRoute>
-              }
-            />
-          </Routes>
-        </MemoryRouter>
-      </AuthProvider>
-    );
+  it('returns to sign-in when the API revokes the current session', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue(viewer);
+    mount();
+    await screen.findByRole('heading', { name: 'Workspace' });
+    act(() => window.dispatchEvent(new Event('crowddna:session-expired')));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Sign in to CrowdDNA' })).toBeVisible());
+  });
 
-    await waitFor(() => {
-      expect(screen.getByText('Login Page')).toBeDefined();
-    });
-    expect(screen.queryByText('Workflows Content')).toBeNull();
+  it('isolates cached artifact data across sign-ins on the same browser', async () => {
+    const clients: QueryClient[] = [];
+    function CaptureCache() {
+      const client = useQueryClient();
+      useEffect(() => { clients.push(client); }, [client]);
+      return <Workspace />;
+    }
+
+    vi.mocked(apiClient.get).mockResolvedValue(viewer);
+    render(<AuthProvider><SignInGate><QueryProvider><CaptureCache /></QueryProvider></SignInGate></AuthProvider>);
+    await screen.findByRole('heading', { name: 'Workspace' });
+    clients[0].setQueryData(['owned-job'], 'first-session-data');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    fireEvent.change(await screen.findByLabelText('Account'), { target: { value: 'viewer-test' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'local-fixture-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(clients).toHaveLength(2));
+    expect(clients[1].getQueryData(['owned-job'])).toBeUndefined();
   });
 });

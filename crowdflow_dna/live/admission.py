@@ -33,18 +33,28 @@ class InferenceAdmission:
         with self._lock:
             return self._live
 
+    def acquire_offline(self) -> bool:
+        """Reserve an offline slot before accepting work into its queue."""
+        with self._lock:
+            if self._live:
+                return False
+            self._offline += 1
+            return True
+
+    def release_offline(self) -> None:
+        """Release an offline reservation after worker cleanup."""
+        with self._lock:
+            self._offline -= 1
+
     @contextmanager
     def offline(self) -> Iterator[None]:
         """Admit an offline worker while excluding live inference."""
-        with self._lock:
-            if self._live:
-                raise RuntimeError("Inference is busy. Stop the live session and retry the offline job.")
-            self._offline += 1
+        if not self.acquire_offline():
+            raise RuntimeError("Inference is busy. Stop the live session and retry the offline job.")
         try:
             yield
         finally:
-            with self._lock:
-                self._offline -= 1
+            self.release_offline()
 
 
 inference_admission = InferenceAdmission()

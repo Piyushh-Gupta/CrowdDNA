@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from crowdflow_dna.live.sources import Source
+from crowdflow_dna.live.network import NetworkInlet
 
 
 @dataclass(frozen=True)
@@ -41,12 +42,16 @@ class Capture:
         self._queue: Queue[CapturedFrame] = Queue(maxsize=1)
         self._process: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
+        self._inlet: NetworkInlet | None = None
 
     def start(self) -> None:
         """Open the enrolled input and start the blocked-read owner."""
         width, height = self.metadata["width"], self.metadata["height"]
         resize = [] if self.source.kind == "replay" else ["-vf", f"scale={width}:{height}"]
-        input_args = self.source.input_args()
+        if self.source.kind in {"http", "rtsp"}:
+            self._inlet = NetworkInlet(self.source.locator)
+            self._inlet.start()
+        input_args = self.source.input_args(self._inlet.locator if self._inlet else None)
         if self.source.kind == "replay" and self.metadata.get("sample_in_decoder"):
             # Pace decoded frames on the CFR grid, including frames drained at EOF.
             input_args = input_args[1:]
@@ -119,13 +124,16 @@ class Capture:
         """Terminate the child first to unblock the reader, then close its pipe."""
         self._stop.set()
         process = self._process
-        if process is None:
-            return
-        if process.poll() is None:
-            process.kill()
-        process.wait(timeout=3)
-        if self._reader is not None:
-            self._reader.join(timeout=3)
-        if process.stdout is not None:
-            process.stdout.close()
-        self.done.set()
+        try:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=3)
+                if self._reader is not None:
+                    self._reader.join(timeout=3)
+                if process.stdout is not None:
+                    process.stdout.close()
+        finally:
+            if self._inlet is not None:
+                self._inlet.close()
+            self.done.set()

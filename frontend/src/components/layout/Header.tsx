@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { apiClient } from '../../api/client';
+import { useAuth } from '../../providers/AuthProvider';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Overview', end: true },
@@ -15,6 +16,8 @@ const NAV_ITEMS = [
 
 export const Header: React.FC = () => {
   const navigate = useNavigate();
+  const { account, logout } = useAuth();
+  const [signOutError, setSignOutError] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [deviceBadge, setDeviceBadge] = useState<{
     text: string;
@@ -80,13 +83,18 @@ export const Header: React.FC = () => {
         </nav>
 
         <div className="header-actions">
-          <button
+          {account?.role !== 'viewer' && <button
             type="button"
             className="btn btn-primary btn-sm header-cta-desktop"
             onClick={() => navigate('/video-analysis')}
           >
             Analyze Video
-          </button>
+          </button>}
+          {account && <button className="btn btn-secondary btn-sm" type="button" onClick={() => {
+            setSignOutError(false);
+            void logout().catch(() => setSignOutError(true));
+          }}>Sign out · {account.role}</button>}
+          {signOutError && <span role="alert">Sign out failed. Try again.</span>}
           <button
             type="button"
             className="btn btn-secondary btn-sm mobile-nav-toggle"
