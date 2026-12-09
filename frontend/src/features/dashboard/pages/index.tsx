@@ -4,15 +4,12 @@ import { apiClient } from '../../../api/client';
 import type { JobResponse } from '../../../api/types';
 import { SystemStatusCard } from '../components/SystemStatusCard';
 import { JobInspectorCard } from '../components/JobInspectorCard';
-import { VideoMetadataCard } from '../components/VideoMetadataCard';
 import { CalibrationBanner } from '../components/CalibrationBanner';
-import { RiskTimeline } from '../components/RiskTimeline';
-import { RegionRiskBreakdown } from '../components/RegionRiskBreakdown';
-import { CrowdIntelligenceCard } from '../components/CrowdIntelligenceCard';
-import { OutputVideoCard } from '../components/OutputVideoCard';
+import { VideoMetadataCard } from '../components/VideoMetadataCard';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { SAMPLE_JOB_RESULT } from '../components/SampleJobData';
+import { IntelligentResultsWorkspace } from '../../results/components/IntelligentResultsWorkspace';
 import '../dashboard.css';
 
 export default function DashboardPage() {
@@ -159,8 +156,6 @@ export default function DashboardPage() {
 
   const timeline = currentJob?.result?.timeline || [];
   const metadata = currentJob?.result?.metadata;
-  const fps = metadata?.fps || 30;
-  const activeFrameEntry = timeline[activeFrameIndex] || null;
 
   return (
     <div className="dashboard-container" data-testid="dashboard-page">
@@ -215,52 +210,18 @@ export default function DashboardPage() {
       {/* Main Content Area: Either Loaded Job Output or Empty State */}
       {currentJob ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-6)' }}>
-          {/* Video Metadata Card */}
-          <CalibrationBanner calibration={currentJob.result?.calibration} modelInfo={currentJob.result?.model_info} />
-          <VideoMetadataCard metadata={metadata} />
-
-          {/* Risk Timeline Visualization & Scrubber */}
-          {currentJob.status === 'completed' && timeline.length > 0 && (
+          {/* Completed M9.5 Crowd Intelligence Results Workspace */}
+          {currentJob.status === 'completed' && timeline.length > 0 ? (
+            <IntelligentResultsWorkspace
+              job={currentJob}
+              activeFrameIndex={activeFrameIndex}
+              onSelectFrame={setActiveFrameIndex}
+              isDemoJob={currentJob.job_id === SAMPLE_JOB_RESULT.job_id}
+            />
+          ) : (
             <>
-              <RiskTimeline
-                timeline={timeline}
-                fps={fps}
-                activeFrameIndex={activeFrameIndex}
-                onSelectFrame={setActiveFrameIndex}
-              />
-
-              <RegionRiskBreakdown
-                activeFrameEntry={activeFrameEntry}
-                frameIndex={activeFrameIndex}
-                fps={fps}
-                isCalibrated={Boolean(currentJob.result?.calibration?.is_calibrated)}
-                modelName={currentJob.result?.model_info?.name}
-              />
-
-              <CrowdIntelligenceCard
-                activeFrameEntry={activeFrameEntry}
-                frameIndex={activeFrameIndex}
-                fps={fps}
-                metadata={metadata}
-              />
-
-              <OutputVideoCard
-                outputVideoPath={currentJob.result?.output_video_path}
-                jobId={currentJob.job_id}
-                timeline={timeline}
-                fps={fps}
-                metadata={metadata}
-                motPredictions={currentJob.result?.mot_predictions}
-                onFrameScrub={setActiveFrameIndex}
-                activeFrameIndex={activeFrameIndex}
-                hasSourceVideo={Boolean(
-                  currentJob.result?.has_source_video || currentJob.result?.source_video_path
-                )}
-                hasMotTracks={Boolean(
-                  currentJob.result?.has_mot_predictions ||
-                    (currentJob.result?.mot_predictions && currentJob.result.mot_predictions.length > 0)
-                )}
-              />
+              <CalibrationBanner calibration={currentJob.result?.calibration} modelInfo={currentJob.result?.model_info} />
+              <VideoMetadataCard metadata={metadata} />
             </>
           )}
 

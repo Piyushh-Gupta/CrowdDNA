@@ -190,6 +190,8 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
   const viewportRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pendingSeekIndexRef = useRef<number | null>(null);
+  const suppressTimeUpdateUntilRef = useRef<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [currentFrame, setCurrentFrame] = useState<number>(0);
@@ -303,27 +305,40 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
 
   const computeTargetTime = useCallback(
     (idx: number, vidDuration: number): number => {
-      if (timeline.length <= 1 || vidDuration <= 0) return idx / (fps > 0 ? fps : 30);
       const ts = timeline[idx]?.timestamp_s;
-      if (typeof ts === 'number' && Number.isFinite(ts) && ts >= 0 && ts <= vidDuration) {
-        return ts;
+      if (typeof ts === 'number' && Number.isFinite(ts) && ts >= 0) {
+        return vidDuration > 0 ? Math.min(vidDuration, ts) : ts;
       }
-      return (idx / Math.max(1, timeline.length - 1)) * vidDuration;
+      if (timeline.length > 1 && vidDuration > 0) {
+        return (idx / Math.max(1, timeline.length - 1)) * vidDuration;
+      }
+      const step = Math.max(1, metadata?.sample_rate ?? 1);
+      return (idx * step) / (fps > 0 ? fps : 30);
     },
-    [timeline, fps]
+    [timeline, fps, metadata]
   );
 
   useEffect(() => {
-    if (activeFrameIndex !== undefined && activeFrameIndex !== currentFrame && videoRef.current) {
-      const vidDuration = videoRef.current.duration || duration;
-      const targetTime = computeTargetTime(activeFrameIndex, vidDuration);
-      if (Number.isFinite(targetTime) && Math.abs(videoRef.current.currentTime - targetTime) > 0.05) {
-        try {
-          videoRef.current.currentTime = targetTime;
-        } catch {
-          // Ignore seek errors before metadata loads
+    if (activeFrameIndex !== undefined && activeFrameIndex !== currentFrame) {
+      setCurrentFrame(activeFrameIndex);
+      suppressTimeUpdateUntilRef.current =
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 450;
+      const vid = videoRef.current;
+      if (vid) {
+        if (vid.readyState >= 1) {
+          const vidDuration = vid.duration || duration;
+          const targetTime = computeTargetTime(activeFrameIndex, vidDuration);
+          pendingSeekIndexRef.current = null;
+          if (Number.isFinite(targetTime) && Math.abs(vid.currentTime - targetTime) > 0.05) {
+            try {
+              vid.currentTime = targetTime;
+            } catch {
+              // Ignore seek errors before media allows seeking
+            }
+          }
+        } else {
+          pendingSeekIndexRef.current = activeFrameIndex;
         }
-        setCurrentFrame(activeFrameIndex);
       }
     }
   }, [activeFrameIndex, computeTargetTime, currentFrame, duration]);
@@ -629,9 +644,14 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
   }, [currentFrame, drawOverlay]);
 
   const handleTimeUpdate = () => {
-    if (!videoRef.current) return;
-    const vidDuration = videoRef.current.duration || duration;
-    const idx = computeTimelineIndex(videoRef.current.currentTime, vidDuration);
+    const vid = videoRef.current;
+    if (!vid) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs < suppressTimeUpdateUntilRef.current || pendingSeekIndexRef.current !== null || vid.seeking) {
+      return;
+    }
+    const vidDuration = vid.duration || duration;
+    const idx = computeTimelineIndex(vid.currentTime, vidDuration);
     if (idx !== currentFrame) {
       setCurrentFrame(idx);
       if (onFrameScrub) {
@@ -641,15 +661,30 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
   };
 
   const handleLoadedMetadata = () => {
-    if (videoRef.current) {
-      setDuration(videoRef.current.duration);
-      if (videoRef.current.videoWidth > 0 && videoRef.current.videoHeight > 0) {
+    const vid = videoRef.current;
+    if (vid) {
+      setDuration(vid.duration);
+      if (vid.videoWidth > 0 && vid.videoHeight > 0) {
         setVideoNaturalSize({
-          w: videoRef.current.videoWidth,
-          h: videoRef.current.videoHeight,
+          w: vid.videoWidth,
+          h: vid.videoHeight,
         });
       }
-      drawOverlay(currentFrame);
+      const targetIdx = pendingSeekIndexRef.current ?? (activeFrameIndex ?? currentFrame);
+      pendingSeekIndexRef.current = null;
+      if (targetIdx > 0) {
+        const targetTime = computeTargetTime(targetIdx, vid.duration);
+        suppressTimeUpdateUntilRef.current =
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 450;
+        if (Number.isFinite(targetTime) && Math.abs(vid.currentTime - targetTime) > 0.05) {
+          try {
+            vid.currentTime = targetTime;
+          } catch {
+            // Ignore seek failure if stream does not support seek
+          }
+        }
+      }
+      drawOverlay(targetIdx);
     }
   };
 

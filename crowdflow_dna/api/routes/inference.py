@@ -45,6 +45,9 @@ from crowdflow_dna.api.schemas.inference import (
     JobStatusEnum,
     SampleInferenceRequest,
 )
+from crowdflow_dna.intelligence.engine import analyze_job, explain_job_frame
+from crowdflow_dna.intelligence.pdf_report import render_diagnostic_pdf
+from crowdflow_dna.intelligence.schemas import CombinedDiagnosticReport, FrameExplanation
 
 logger = logging.getLogger(__name__)
 
@@ -745,6 +748,130 @@ def export_job_mot(
         content=mot_text,
         media_type="text/plain",
         headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_mot.txt"'},
+    )
+
+
+def _completed_job(job_id: str, job_manager: JobManager) -> JobResponse:
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Job '{job_id}' not found.",
+        )
+    if job.status != JobStatusEnum.COMPLETED or not job.result:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job '{job_id}' is in status '{job.status.value}'. Report is available only for completed jobs.",
+        )
+    return job
+
+
+def _resolved_mot_rows(job: JobResponse, job_manager: JobManager) -> list[dict[str, Any]]:
+    if job.result and getattr(job.result, "mot_predictions", None):
+        return list(job.result.mot_predictions)
+    storage_dir = getattr(job_manager, "_storage_dir", None)
+    base_dir = Path(storage_dir).resolve() if storage_dir else None
+    mot_file = base_dir / job.job_id / "predictions_mot.txt" if base_dir else None
+    if not mot_file or not mot_file.is_file() or mot_file.resolve().parent != (base_dir / job.job_id):
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in mot_file.read_text(encoding="utf-8").splitlines():
+        parts = line.split(",")
+        if len(parts) < 7:
+            continue
+        try:
+            rows.append({
+                "frame": int(float(parts[0])),
+                "track_id": int(float(parts[1])),
+                "x": float(parts[2]),
+                "y": float(parts[3]),
+                "w": float(parts[4]),
+                "h": float(parts[5]),
+                "conf": float(parts[6]),
+            })
+        except ValueError:
+            continue
+    return rows
+
+
+@router.get(
+    "/jobs/{job_id}/report",
+    response_model=CombinedDiagnosticReport,
+    status_code=status.HTTP_200_OK,
+    summary="Generate structured diagnostic crowd intelligence report",
+)
+def get_job_report(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> CombinedDiagnosticReport:
+    """Compute a grounded, video-level CrowdDNA intelligence report for a completed job."""
+    job = _completed_job(job_id, job_manager)
+    if job.result and not job.result.mot_predictions:
+        mot_rows = _resolved_mot_rows(job, job_manager)
+        if mot_rows:
+            job = job.model_copy(update={"result": job.result.model_copy(update={"mot_predictions": mot_rows})})
+    return analyze_job(job)
+
+
+@router.get(
+    "/jobs/{job_id}/explain/{frame_index}",
+    response_model=FrameExplanation,
+    status_code=status.HTTP_200_OK,
+    summary="Generate on-demand explanation for one analyzed frame",
+)
+def get_job_frame_explanation(
+    job_id: str,
+    frame_index: int,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> FrameExplanation:
+    """Explain measured conditions, frame-to-frame changes, and limitations for one sampled index."""
+    job = _completed_job(job_id, job_manager)
+    timeline = job.result.timeline if job.result else []
+    if not timeline or not (0 <= frame_index < len(timeline)):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Sampled frame index {frame_index} is out of range for job '{job_id}'.",
+        )
+    return explain_job_frame(job, frame_index)
+
+
+@router.get(
+    "/jobs/{job_id}/export/pdf",
+    status_code=status.HTTP_200_OK,
+    summary="Download formatted multi-page PDF intelligence report",
+)
+def export_job_pdf(
+    job_id: str,
+    job_manager: JobManager = Depends(get_job_manager),
+) -> Response:
+    """Render and download a formatted multi-page PDF intelligence report for a completed job."""
+    job = _completed_job(job_id, job_manager)
+    mot_rows = _resolved_mot_rows(job, job_manager)
+    if job.result and mot_rows and not job.result.mot_predictions:
+        job = job.model_copy(update={"result": job.result.model_copy(update={"mot_predictions": mot_rows})})
+    report = analyze_job(job)
+
+    video_path: Path | None = None
+    storage_dir = getattr(job_manager, "_storage_dir", None)
+    if storage_dir:
+        job_dir = Path(storage_dir).resolve() / job_id
+        for candidate_name in ("source.mp4", "source.avi", "annotated.mp4", "output_annotated.mp4"):
+            candidate = job_dir / candidate_name
+            if candidate.is_file() and candidate.resolve() == candidate:
+                video_path = candidate
+                break
+
+    timeline_dicts = [entry.model_dump() for entry in (job.result.timeline if job.result else [])]
+    pdf_bytes = render_diagnostic_pdf(
+        report,
+        timeline_dicts,
+        video_path=video_path,
+        mot_rows=mot_rows,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_report.pdf"'},
     )
 
 

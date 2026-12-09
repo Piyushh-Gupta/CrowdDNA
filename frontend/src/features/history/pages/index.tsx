@@ -316,6 +316,14 @@ export function JobHistoryPage() {
                               Spatial
                             </button>
                             <a
+                              href={apiClient.getExportPdfUrl(job.job_id)}
+                              download={`crowddna_job_${job.job_id}_report.pdf`}
+                              className="btn btn-primary btn-sm"
+                              title="Download multi-page PDF intelligence report"
+                            >
+                              PDF
+                            </a>
+                            <a
                               href={apiClient.getExportCsvUrl(job.job_id)}
                               download={`crowddna_${job.job_id}.csv`}
                               className="btn btn-outline btn-sm"

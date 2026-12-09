@@ -2,6 +2,7 @@ import { useAuth } from '../../../providers/AuthProvider';
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiClient, buildUrl } from '../../../api/client';
+import type { CombinedDiagnosticReport } from '../../../api/types';
 import { SubBar } from '../../../components/layout/SubBar';
 import { MetricCard } from '../../../components/ui/MetricCard';
 import { endpoint, loadLiveSessions, sessionPath, type LiveSnapshot, type LiveSource, type Measurement } from '../api';
@@ -9,7 +10,7 @@ import { LiveRecordingList } from '../components/LiveRecordingList';
 import './live.css';
 
 const activeStates = new Set(['connecting', 'streaming', 'reconnecting', 'stopping']);
-const exports = ['json', 'csv', 'mot', 'mp4'];
+const exports = ['json', 'csv', 'mot', 'mp4', 'pdf'];
 
 function useLiveSnapshots(id: string, onFrame: (value: LiveSnapshot) => void) {
   const [connected, setConnected] = useState(false);
@@ -137,6 +138,7 @@ export function LiveMonitorPage() {
   const [history, setHistory] = useState<LiveSnapshot[]>([]);
   const [observations, setObservations] = useState<Measurement[]>([]);
   const [frame, setFrame] = useState<Measurement | null>(null);
+  const [archivedReport, setArchivedReport] = useState<CombinedDiagnosticReport | null>(null);
   const [showBoxes, setShowBoxes] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -162,13 +164,18 @@ export function LiveMonitorPage() {
   }, [archivedId]);
 
   useEffect(() => {
-    if (!archivedId) return;
+    if (!archivedId) {
+      setArchivedReport(null);
+      return;
+    }
     const controller = new AbortController();
     apiClient.get<LiveSnapshot>(sessionPath(archivedId), controller.signal).then(setCurrent).catch((cause: Error) => {
       if (!controller.signal.aborted) setError(cause.message);
     });
     apiClient.get<{ observations: Measurement[] }>(sessionPath(archivedId) + '/chart', controller.signal)
       .then((data) => setObservations(data.observations)).catch(() => {});
+    apiClient.get<CombinedDiagnosticReport>(sessionPath(archivedId) + '/report', controller.signal)
+      .then(setArchivedReport).catch(() => {});
     return () => controller.abort();
   }, [archivedId]);
 
@@ -311,6 +318,13 @@ export function LiveMonitorPage() {
             <MetricCard label="Flow Alignment Order" value={data?.window?.mean_flow_order_param?.toFixed(2) ?? '—'} />
             <MetricCard label="BBox union coverage" value={data?.regions[0]?.bbox_union_coverage_proxy != null ? (100 * data.regions[0].bbox_union_coverage_proxy).toFixed(1) + '%' : '—'} />
           </div>
+          {data?.insight && (
+            <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', borderLeft: '3px solid var(--color-amber, #FEAE0F)', background: 'rgba(15,23,42,0.04)' }} data-testid="live-observation-insight">
+              <div style={{ fontSize: '13.5px', fontWeight: 600 }}>{data.insight.headline}</div>
+              <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.what_changed} · {data.insight.temporal_status}</div>
+              <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.caveat}</div>
+            </div>
+          )}
           <p>{data?.density_mode === 'PHYSICAL' ? `${data.physical_density_m2 ?? '—'} pedestrians/m²` : 'Image-space measurements · physical calibration required'}</p>
           <p className="live-muted">Analyzed {current?.metrics.analyzed_fps ?? '—'} FPS · capture {current?.metrics.receipt_fps ?? '—'} FPS · interval {current?.metrics.effective_interval ?? '—'} · planned skips {current?.metrics.sampling_skips ?? '—'} · overload drops {overwritten} · expired {expired ?? '—'}</p>
           <p className="live-muted">Capture to result {frame?.latency_ms ?? '—'} ms · freshness {fresh ? `${age?.toFixed(0)} ms` : 'Unavailable'} · RAM {current?.metrics.rss_mib?.toFixed(0) ?? '—'} MiB · VRAM {current?.metrics.vram_mib?.toFixed(0) ?? '—'} MiB</p>
@@ -343,6 +357,10 @@ export function LiveMonitorPage() {
         {current.recording.exports_ready && <div className="live-actions">{exports.map((ext) => (
           <a className="btn btn-secondary" key={ext} href={buildUrl(sessionPath(current.id) + '/export/' + ext)} download>{ext.toUpperCase()}</a>
         ))}</div>}
+      </section>}
+      {archivedReport && <section className="surface-panel live-panel" data-testid="live-recording-report"><h2>Recording Intelligence Summary</h2>
+        <p>{archivedReport.executive_summary}</p>
+        <p className="live-muted">{archivedReport.significant_intervals.length} episode(s) · Mean {archivedReport.quantitative_findings.mean_selected_headcount.toFixed(1)} · Peak {archivedReport.quantitative_findings.peak_selected_headcount} · {archivedReport.epistemic_notice}</p>
       </section>}
       <LiveRecordingList sessions={history} />
     </div>
