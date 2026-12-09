@@ -9,13 +9,7 @@ import type {
   SystemDiagnosticsResponse,
 } from '../../../api/types';
 import { loadPreferences } from '../../../stores/preferencesStore';
-import { AnalysisSummaryHero } from '../../dashboard/components/AnalysisSummaryHero';
-import { CalibrationBanner } from '../../dashboard/components/CalibrationBanner';
-import { VideoMetadataCard } from '../../dashboard/components/VideoMetadataCard';
-import { RiskTimeline } from '../../dashboard/components/RiskTimeline';
-import { RegionRiskBreakdown } from '../../dashboard/components/RegionRiskBreakdown';
-import { CrowdIntelligenceCard } from '../../dashboard/components/CrowdIntelligenceCard';
-import { OutputVideoCard } from '../../dashboard/components/OutputVideoCard';
+import { IntelligentResultsWorkspace } from '../../results/components/IntelligentResultsWorkspace';
 import '../../dashboard/dashboard.css';
 import './InferencePage.css';
 
@@ -387,8 +381,6 @@ export default function InferencePage(): React.ReactElement {
   const isJobActive = currentJob?.status === 'queued' || currentJob?.status === 'running';
   const timeline = currentJob?.result?.timeline || [];
   const metadata = currentJob?.result?.metadata;
-  const fps = metadata?.fps || 30;
-  const activeFrameEntry = timeline[activeFrameIndex] || null;
   const activeDetectorLabel =
     metadata?.detector_model ||
     systemDiagnostics?.detector_model ||
@@ -824,88 +816,14 @@ export default function InferencePage(): React.ReactElement {
         </section>
       )}
 
-      {/* Integrated Completed Results Workspace */}
+      {/* Integrated 5-Section Crowd Intelligence Workspace */}
       {currentJob?.status === 'completed' && timeline.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="completed-results-workspace">
-          {/* A. Prominent Analysis Summary Hero — immediate clarity on findings, mode & scope */}
-          <AnalysisSummaryHero
+        <div ref={videoEvidenceRef} data-testid="completed-results-workspace">
+          <IntelligentResultsWorkspace
             job={currentJob}
-            onJumpToFrame={setActiveFrameIndex}
-            onJumpToVideo={() => {
-              videoEvidenceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }}
+            activeFrameIndex={activeFrameIndex}
+            onSelectFrame={setActiveFrameIndex}
           />
-
-          <CalibrationBanner
-            calibration={currentJob.result?.calibration}
-            modelInfo={currentJob.result?.model_info}
-          />
-
-          {/* B. Primary Video Evidence & Synchronized Timeline */}
-          <div ref={videoEvidenceRef} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <OutputVideoCard
-              outputVideoPath={currentJob.result?.output_video_path}
-              jobId={currentJob.job_id}
-              timeline={timeline}
-              fps={fps}
-              metadata={metadata}
-              motPredictions={currentJob.result?.mot_predictions}
-              activeFrameIndex={activeFrameIndex}
-              onFrameScrub={setActiveFrameIndex}
-              hasSourceVideo={Boolean(
-                currentJob.result?.has_source_video || currentJob.result?.source_video_path
-              )}
-              hasMotTracks={Boolean(
-                currentJob.result?.has_mot_predictions ||
-                  (currentJob.result?.mot_predictions && currentJob.result.mot_predictions.length > 0)
-              )}
-            />
-
-            <RiskTimeline
-              timeline={timeline}
-              fps={fps}
-              activeFrameIndex={activeFrameIndex}
-              onSelectFrame={setActiveFrameIndex}
-            />
-          </div>
-
-          {/* C. Macroscopic Scene Flow Assessment & Confidence Provenance */}
-          <RegionRiskBreakdown
-            activeFrameEntry={activeFrameEntry}
-            frameIndex={activeFrameIndex}
-            fps={fps}
-            isCalibrated={Boolean(currentJob.result?.calibration?.is_calibrated)}
-            modelName={currentJob.result?.model_info?.name}
-          />
-
-          {/* D. Categorized Telemetry & 6-Part Scientific Indicator Explanations */}
-          <CrowdIntelligenceCard
-            activeFrameEntry={activeFrameEntry}
-            frameIndex={activeFrameIndex}
-            fps={fps}
-            metadata={metadata}
-          />
-
-          {/* E. Collapsible Technical Stream Metadata (progressive disclosure) */}
-          <details
-            className="card"
-            style={{ padding: '14px 18px' }}
-          >
-            <summary
-              style={{
-                cursor: 'pointer',
-                fontFamily: 'var(--font-mono)',
-                fontSize: '12px',
-                fontWeight: 700,
-                color: 'var(--color-ink)',
-              }}
-            >
-              Technical Stream Metadata ({metadata ? `${metadata.width}×${metadata.height} • ${metadata.fps.toFixed(1)} FPS • ${metadata.frame_count} frames` : 'Expand'})
-            </summary>
-            <div style={{ marginTop: '14px' }}>
-              <VideoMetadataCard metadata={metadata} />
-            </div>
-          </details>
         </div>
       )}
     </div>

@@ -23,6 +23,9 @@ from starlette.concurrency import run_in_threadpool
 from crowdflow_dna.api.access import actor, token_for
 from crowdflow_dna.api.security import security_store
 from crowdflow_dna.api.storage import StorageLimitError, check_storage
+from crowdflow_dna.intelligence.engine import analyze_live_recording
+from crowdflow_dna.intelligence.pdf_report import render_diagnostic_pdf
+from crowdflow_dna.intelligence.schemas import CombinedDiagnosticReport
 from crowdflow_dna.live.admission import inference_admission
 from crowdflow_dna.live.recording import Recorder
 from crowdflow_dna.live.schemas import SessionConfig
@@ -299,12 +302,36 @@ def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
         finally:
             _video_export.release()
         return FileResponse(path, filename=f"{session_id}.mp4", media_type="video/mp4")
+    if extension == "pdf" and payload.is_file():
+        session_meta = json.loads((root / "session.json").read_text(encoding="utf-8"))
+        rows = [json.loads(line) for line in payload.read_text(encoding="utf-8").splitlines() if line.strip()]
+        report = analyze_live_recording(session_meta, rows)
+        pdf_bytes = render_diagnostic_pdf(report, rows, live_jpg_dir=root)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{session_id}-report.pdf"'},
+        )
     paths = {"csv": ("measurements.csv", "text/csv"), "mot": ("tracks.txt", "text/plain")}
     if extension in paths:
         name, mime = paths[extension]
         if (root / name).is_file():
             return FileResponse(root / name, filename=f"{session_id}-{name}", media_type=mime)
     raise HTTPException(404, "Recording export not available.")
+
+
+@router.get("/sessions/{session_id}/report", response_model=CombinedDiagnosticReport)
+def recording_report(session_id: UUID, request: Request) -> CombinedDiagnosticReport:
+    """Return a structured M9.5 intelligence report for a persisted live recording."""
+    _require_local(request)
+    root = _recording(session_id)
+    session_file = root / "session.json"
+    obs_file = root / "observations.jsonl"
+    if not session_file.is_file() or not obs_file.is_file():
+        raise HTTPException(404, "Completed recording not found.")
+    session_meta = json.loads(session_file.read_text(encoding="utf-8"))
+    rows = [json.loads(line) for line in obs_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return analyze_live_recording(session_meta, rows)
 
 
 @router.get("/sessions/{session_id}/chart")

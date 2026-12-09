@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
+from crowdflow_dna.intelligence.engine import explain_live_observation
 from crowdflow_dna.live.admission import inference_admission
 from crowdflow_dna.live.capture import Capture
 from crowdflow_dna.live.events import ObservationEvents
@@ -223,6 +224,7 @@ class LiveSession:
         average = 0.0
         prior_overwrites = 0
         last_published_timestamp = -1.0
+        previous_row: dict[str, Any] | None = None
         observations = ObservationEvents(settings.persistence_s, settings.hysteresis_s, settings.cooldown_s)
         while not self._stop.is_set():
             self._reconnect.clear()
@@ -306,6 +308,14 @@ class LiveSession:
                         "regions": [asdict(item) for item in regions.values()],
                         "window": asdict(window) if window else None, "indicators": items,
                         "tracks": tracks, "latency_ms": round(latency, 2), "events": events,
+                    }
+                    row["insight"] = explain_live_observation(
+                        row, previous_row, settings.counting_mode, calibration.enabled
+                    ).model_dump()
+                    previous_row = {
+                        "estimated_count": row["estimated_count"],
+                        "active_tracks": row["active_tracks"],
+                        "pedestrian_count": row["pedestrian_count"],
                     }
                     jpeg_bytes = jpeg.tobytes()
                     service_time = time.perf_counter() - infer_start

@@ -1,5 +1,5 @@
 import { apiClient } from '../../api/client';
-import type { IndicatorDTO, MotPredictionDTO } from '../../api/types';
+import type { IndicatorDTO, LiveObservationInsight, MotPredictionDTO } from '../../api/types';
 
 export interface LiveSource {
   id: string;
@@ -25,6 +25,7 @@ export interface Measurement {
   regions: { bbox_union_coverage_proxy?: number; mean_speed_px_s?: number }[];
   indicators: IndicatorDTO[];
   tracks: MotPredictionDTO[];
+  insight?: LiveObservationInsight;
   jpeg?: string;
 }
 

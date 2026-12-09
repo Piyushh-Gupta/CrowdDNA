@@ -9,6 +9,8 @@ import { ApiError } from './errors';
 import { requestInterceptor, responseInterceptor } from './interceptors';
 import { withRetry } from './retry';
 import type {
+  CombinedDiagnosticReport,
+  FrameExplanation,
   HealthStatus,
   JobResponse,
   LiveStatus,
@@ -248,6 +250,40 @@ export function getExportMotUrl(jobId: string): string {
 }
 
 /**
+ * Retrieve combined M9.5 intelligence report for a completed offline job.
+ */
+export async function getJobReport(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<CombinedDiagnosticReport> {
+  return apiClient.get<CombinedDiagnosticReport>(
+    `/jobs/${encodeURIComponent(jobId)}/report`,
+    signal
+  );
+}
+
+/**
+ * Retrieve on-demand frame explanation for a sampled frame index of a completed job.
+ */
+export async function explainJobFrame(
+  jobId: string,
+  frameIndex: number,
+  signal?: AbortSignal
+): Promise<FrameExplanation> {
+  return apiClient.get<FrameExplanation>(
+    `/jobs/${encodeURIComponent(jobId)}/explain/${frameIndex}`,
+    signal
+  );
+}
+
+/**
+ * Construct URL for downloading the formatted multi-page PDF intelligence report.
+ */
+export function getExportPdfUrl(jobId: string): string {
+  return buildUrl(`/jobs/${encodeURIComponent(jobId)}/export/pdf`);
+}
+
+/**
  * Poll an inference job until it reaches a terminal status ('completed', 'failed', 'cancelled')
  * or exceeds the specified max wait duration.
  *
@@ -331,6 +367,9 @@ export const apiClient = {
   getExportCsvUrl,
   getExportJsonUrl,
   getExportMotUrl,
+  getExportPdfUrl,
+  getJobReport,
+  explainJobFrame,
   cancelJob,
   purgeJob,
   pollJob,

@@ -316,3 +316,178 @@ export interface ErrorResponse {
   error: string;
   status_code: number;
 }
+
+export interface MeasurementCitation {
+  metric: string;
+  value: string;
+  unit: string;
+  scope: string;
+}
+
+export interface EpistemicStatement {
+  category: 'measured_fact' | 'supported_interpretation' | 'possible_cause' | 'unknown';
+  statement: string;
+}
+
+export interface FrameExplanation {
+  frame_index: number;
+  source_frame_index: number;
+  timestamp_s: number;
+  what_happening: string;
+  what_changed: string;
+  supporting_measurements: MeasurementCitation[];
+  why_it_matters: string;
+  limitations: string[];
+  sampling_note: string;
+  temporal_sufficiency: 'SUFFICIENT' | 'WARMUP_OR_GAP' | 'UNAVAILABLE' | 'EMPTY_SCENE';
+  regime_note: string;
+  epistemic_statements: EpistemicStatement[];
+}
+
+export interface TemporalEpisode {
+  episode_id: string;
+  indicator_id: string;
+  indicator_name: string;
+  category: string;
+  peak_state: string;
+  onset_frame: number;
+  onset_sample_index: number;
+  onset_s: number;
+  peak_frame: number;
+  peak_sample_index: number;
+  peak_s: number;
+  end_frame: number;
+  end_sample_index: number;
+  end_s: number;
+  duration_s: number;
+  recovered: boolean;
+  recovery_s?: number | null;
+  peak_value: number;
+  unit: string;
+  affected_regions: string[];
+  supporting_observations: number;
+  validation_status: string;
+  evidence_level: string;
+  summary: string;
+  caveat: string;
+}
+
+export interface SpatialCellSummary {
+  row: number;
+  col: number;
+  label: string;
+  mean_occupancy: number;
+  peak_occupancy: number;
+  mean_dx_px_s?: number | null;
+  mean_dy_px_s?: number | null;
+  mean_speed_px_s?: number | null;
+  sample_vectors: number;
+}
+
+export interface SpatialAnalysisSummary {
+  available: boolean;
+  grid_rows: number;
+  grid_cols: number;
+  coordinate_regime: string;
+  cells: SpatialCellSummary[];
+  hotspots: string[];
+  dominant_flow_description: string;
+  region_summaries: Array<{
+    region_id: string;
+    region_name: string;
+    mean_count: number;
+    peak_count: number;
+    peak_union_coverage_pct: number;
+    mean_stagnant_pct?: number | null;
+    mean_speed_px_s?: number | null;
+  }>;
+  virtual_lines: Record<string, unknown>[];
+  findings: string[];
+  limitations: string[];
+}
+
+export interface ChartSeriesInsight {
+  chart_id: string;
+  title: string;
+  unit: string;
+  supported: boolean;
+  unavailable_reason?: string | null;
+  valid_points: number;
+  missing_points: number;
+  min_value?: number | null;
+  mean_value?: number | null;
+  peak_value?: number | null;
+  peak_s?: number | null;
+  peak_frame?: number | null;
+  interpretation: string;
+  limitation: string;
+}
+
+export interface SelectedEvidenceFrame {
+  role: string;
+  sample_index: number;
+  source_frame_index: number;
+  timestamp_s: number;
+  explanation: FrameExplanation;
+}
+
+export interface QuantitativeFindings {
+  analyzed_frames: number;
+  expected_duration_s: number;
+  observed_span_s: number;
+  sampling_gaps: number;
+  insufficient_frames: number;
+  empty_frames: number;
+  counting_mode: string;
+  calibration_mode: string;
+  mean_selected_headcount: number;
+  peak_selected_headcount: number;
+  peak_selected_frame?: number | null;
+  peak_selected_s?: number | null;
+  mean_raw_detections?: number | null;
+  peak_raw_detections?: number | null;
+  mean_active_tracks?: number | null;
+  peak_active_tracks?: number | null;
+  cumulative_unique_identities?: number | null;
+  mean_density_map_count?: number | null;
+  peak_density_map_count?: number | null;
+  mean_union_coverage_pct?: number | null;
+  peak_union_coverage_pct?: number | null;
+  mean_stagnant_pct?: number | null;
+  peak_stagnant_pct?: number | null;
+  mean_counterflow_pct?: number | null;
+  peak_counterflow_pct?: number | null;
+  mean_flow_order?: number | null;
+  min_flow_order?: number | null;
+  mean_speed_px_s?: number | null;
+  mean_speed_mps?: number | null;
+  peak_density_ped_m2?: number | null;
+  note_occupancy_vs_unique: string;
+}
+
+export interface CombinedDiagnosticReport {
+  artifact_id: string;
+  source_type: 'offline_job' | 'live_recording';
+  generated_at: string;
+  source_metadata: Record<string, unknown>;
+  analysis_configuration: Record<string, unknown>;
+  executive_summary: string;
+  quantitative_findings: QuantitativeFindings;
+  chronological_narrative: string[];
+  significant_intervals: TemporalEpisode[];
+  spatial_findings: SpatialAnalysisSummary;
+  chart_insights: ChartSeriesInsight[];
+  selected_evidence_frames: SelectedEvidenceFrame[];
+  possible_explanations: string[];
+  investigation_recommendations: string[];
+  reliability_and_limitations: string[];
+  epistemic_notice: string;
+}
+
+export interface LiveObservationInsight {
+  headline: string;
+  what_changed: string;
+  supporting_metrics: string[];
+  temporal_status: string;
+  caveat: string;
+}
