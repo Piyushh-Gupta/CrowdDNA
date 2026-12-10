@@ -49,7 +49,7 @@ describe('DashboardPage Component Integration Tests', () => {
     renderDashboard();
 
     expect(screen.getByTestId('dashboard-page')).toBeInTheDocument();
-    expect(screen.getByText(/Inference Results Dashboard/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Inference Results', level: 1 })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /system status/i })).toBeInTheDocument();
 
     // Verify system diagnostics are populated from API

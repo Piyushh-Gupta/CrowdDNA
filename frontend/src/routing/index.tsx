@@ -1,6 +1,6 @@
 import React, { Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom';
-import { Header } from '../components/layout/Header';
+import { Monitoring, ProductEvents, ProductHelp, ProductOverview, ProductReports, ProductShell } from '../features/product/Product';
 import * as Lazy from './lazy';
 
 export class GlobalErrorBoundary extends React.Component<
@@ -57,10 +57,7 @@ const NotFound = () => (
 export const AppRouter = () => (
   <BrowserRouter>
     <GlobalErrorBoundary>
-      <div className="app-container">
-        <Header />
-        <main className="main-layout" role="main">
-          <div className="content-workspace">
+      <ProductShell>
             <Suspense
               fallback={
                 <div
@@ -78,8 +75,13 @@ export const AppRouter = () => (
               }
             >
               <Routes>
-                <Route path="/" element={<Lazy.Overview />} />
+                <Route path="/" element={<ProductOverview />} />
                 <Route path="/overview" element={<Navigate to="/" replace />} />
+                <Route path="/monitoring" element={<Monitoring />} />
+                <Route path="/events" element={<ProductEvents />} />
+                <Route path="/reports" element={<ProductReports />} />
+                <Route path="/about" element={<ProductHelp about />} />
+                <Route path="/help" element={<ProductHelp />} />
                 <Route path="/video-analysis" element={<Lazy.Inference />} />
                 <Route path="/inference" element={<Lazy.Inference />} />
                 <Route path="/dashboard" element={<Lazy.Dashboard />} />
@@ -94,9 +96,7 @@ export const AppRouter = () => (
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>
-          </div>
-        </main>
-      </div>
+      </ProductShell>
     </GlobalErrorBoundary>
   </BrowserRouter>
 );

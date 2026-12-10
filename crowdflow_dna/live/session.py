@@ -10,7 +10,7 @@ import time
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
 
 from crowdflow_dna.intelligence.engine import explain_live_observation
@@ -21,7 +21,10 @@ from crowdflow_dna.live.recording import Recorder
 from crowdflow_dna.live.schemas import SessionConfig
 from crowdflow_dna.live.sources import Source
 
-_ACTIVE = {"connecting", "streaming", "reconnecting", "stopping"}
+if TYPE_CHECKING:
+    from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis
+
+_ACTIVE = {"connecting", "streaming", "reconnecting", "paused", "stopping"}
 
 
 class LiveSession:
@@ -39,6 +42,9 @@ class LiveSession:
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._reconnect = threading.Event()
+        self._resumed = threading.Event()
+        self._resumed.set()
+        self._pause_reset = False
         self._worker: threading.Thread | None = None
         self._state = "ready"
         self._version = 0
@@ -49,10 +55,13 @@ class LiveSession:
         self._counters: dict[str, Any] = {}
         self._observation_at: float | None = None
         self._observation_sink = observation_sink
+        self.operational_analysis: LiveOperationalAnalysis | None = None
 
     def _state_change(self, state: str, detail: str | None = None) -> None:
         with self._lock:
             if self._stop.is_set() and state in {"connecting", "streaming", "reconnecting"}:
+                return
+            if not self._resumed.is_set() and state in {"connecting", "streaming", "reconnecting"}:
                 return
             self._state = state
             if state != "streaming":
@@ -92,6 +101,7 @@ class LiveSession:
             if self._state not in _ACTIVE:
                 return
             self._stop.set()
+            self._resumed.set()
             if self._state != "stopping":
                 self._state_change("stopping")
             worker = self._worker
@@ -105,6 +115,24 @@ class LiveSession:
                 raise ValueError("The session must be running to reconnect.")
             self._reconnect.set()
             self._state_change("reconnecting", "Reconnect requested.")
+
+    def pause(self) -> None:
+        """Suspend camera inference and close capture at the next worker boundary."""
+        with self._lock:
+            if self.source.kind == "replay" or self._state not in {"connecting", "streaming", "reconnecting"}:
+                raise ValueError("Only a running camera can pause inference.")
+            self._resumed.clear()
+            self._pause_reset = True
+            self._reconnect.set()
+            self._state_change("paused", "Inference paused; tracking continuity ended.")
+
+    def resume(self) -> None:
+        """Reconnect after a pause and start a fresh tracking epoch."""
+        with self._lock:
+            if self._state != "paused":
+                raise ValueError("Only paused camera inference can resume.")
+            self._resumed.set()
+            self._state_change("reconnecting", "Inference resumed with a fresh tracking epoch.")
 
     def snapshot(self, *, include_frame: bool = True) -> dict[str, Any]:
         """Return the latest state, with age computed independently of publisher progress."""
@@ -147,6 +175,8 @@ class LiveSession:
             try:
                 if self._recorder is not None:
                     self._recorder.stop()
+                if self.operational_analysis is not None:
+                    self.operational_analysis.finish()
                 if self._stop.is_set():
                     final_state, detail = "stopped", None
                 with self._lock:
@@ -227,7 +257,16 @@ class LiveSession:
         previous_row: dict[str, Any] | None = None
         observations = ObservationEvents(settings.persistence_s, settings.hysteresis_s, settings.cooldown_s)
         while not self._stop.is_set():
-            self._reconnect.clear()
+            if not self._resumed.wait(0.05):
+                continue
+            with self._lock:
+                if self._stop.is_set() or not self._resumed.is_set():
+                    continue
+                self._reconnect.clear()
+                if self._pause_reset:
+                    previous_row = None
+                    analyzed_at.clear()
+                    self._pause_reset = False
             capture = Capture(source, metadata, interval)
             self._state_change("connecting" if epoch == 0 else "reconnecting")
             epoch += 1
@@ -271,7 +310,15 @@ class LiveSession:
                         observation_interval_s=gap, annotate=False,
                     )
                     inference_done = time.perf_counter()
+                    if self._pause_reset and self._reconnect.is_set():
+                        continue
                     counter += 1
+                    if self.operational_analysis is not None:
+                        self.operational_analysis.observe(
+                            frame=counter, ordinal=frame.index, epoch=epoch, time=timestamp,
+                            step=frame.sampling_interval or interval, fps=metadata["fps"], tracks=tracks,
+                            width=metadata["width"], height=metadata["height"], valid=count is not None,
+                        )
                     analyzed_at.append(inference_done)
                     while analyzed_at and inference_done - analyzed_at[0] > 5.0:
                         analyzed_at.popleft()
@@ -329,6 +376,8 @@ class LiveSession:
                         interval = max(interval - 1, min(interval + 1, target))
                         capture.interval = interval
                     with self._lock:
+                        if self._pause_reset and self._reconnect.is_set():
+                            continue
                         if self._state != "streaming":
                             self._state_change("streaming")
                         if not self._stop.is_set() and not self._reconnect.is_set():

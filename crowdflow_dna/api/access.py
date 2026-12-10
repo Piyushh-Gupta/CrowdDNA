@@ -26,6 +26,7 @@ _PUBLIC = {"/health", "/health/live", "/health/ready", "/api/auth/login"}
 _ROOTS = {"api", "inference", "jobs", "health", "version", "docs", "redoc", "openapi.json", "realtime", "system"}
 _SAFE = {"GET", "HEAD", "OPTIONS"}
 _ARTIFACT = re.compile(r"^/(jobs|api/live/sessions)/([^/]+)(?:/|$)")
+_OPERATIONS_ARTIFACT = re.compile(r"^/api/operations/(job|live)/([^/]+)(?:/|$)")
 _LOCAL = {"127.0.0.1", "localhost", "::1"}
 _log = logging.getLogger(__name__)
 
@@ -175,11 +176,11 @@ class AccessBoundary:
             if path not in _PUBLIC or websocket:
                 token = token_for(connection)
                 store = security_store()
-                match = _ARTIFACT.match(path)
+                match = _ARTIFACT.match(path) or _OPERATIONS_ARTIFACT.match(path)
                 permitted = False
                 if match:
                     namespace, supplied = match.groups()
-                    kind = "job" if namespace == "jobs" else "live"
+                    kind = "job" if namespace in {"jobs", "job"} else "live"
                     try:
                         artifact = artifact_id(kind, supplied)
                     except ValueError:

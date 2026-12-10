@@ -17,9 +17,10 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from PIL import Image
 
 from crowdflow_dna.api.app import create_app
-from crowdflow_dna.api.jobs.manager import JobManager, set_job_manager
+from crowdflow_dna.api.jobs.manager import JobManager, get_job_manager, set_job_manager
 from crowdflow_dna.api.routes import live
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO
 from crowdflow_dna.api.security import COOKIE, SecurityStore, security_store
@@ -108,6 +109,96 @@ def test_open_websocket_closes_on_logout(secured: TestClient) -> None:
             for _ in range(30):
                 socket.receive_json()
         assert revoked.value.code == 1008
+
+
+def test_provisional_output_is_latest_owner_only_and_cleared(secured: TestClient, tmp_path: Path) -> None:
+    """Bound provisional evidence and never disclose it to another operator."""
+    started, finish = Event(), Event()
+    manager = get_job_manager()
+
+    def work(job_id: str, **_: object) -> InferenceResultDTO:
+        manager.publish_preview(job_id, {"sequence": 10})
+        manager.publish_preview(job_id, {"sequence": 11})
+        started.set()
+        assert finish.wait(12)
+        return InferenceResultDTO()
+
+    clip = tmp_path / "sample.mp4"
+    clip.touch()
+    _login(secured, "operator-a")
+    job = manager.submit_job(str(clip), owner="operator-a", task_fn=work)
+    security_store().claim("job", job.job_id, "operator-a")
+    path = f"/jobs/{job.job_id}/progress"
+    try:
+        assert started.wait(5)
+        response = secured.get(path + "?after=10")
+        assert response.json() == {"sequence": 11}
+        assert response.headers["cache-control"] == "no-store"
+        assert secured.get(path + "?after=11").json() is None
+        _login(secured, "operator-b")
+        assert secured.get(path).status_code == 404
+        secured.cookies.clear()
+        assert secured.get(path).status_code == 401
+    finally:
+        finish.set()
+    _login(secured, "operator-a")
+    for _ in range(100):
+        if secured.get(path).json() is None:
+            break
+        time.sleep(0.01)
+    assert secured.get(path).json() is None
+
+
+def test_operational_revisions_notes_evidence_and_isolation(secured: TestClient) -> None:
+    """Retain history through relogin, enforce ownership, and make retries idempotent."""
+    headers = _login(secured, "operator-a")
+    artifact = str(uuid4())
+    security_store().claim("live", artifact, "operator-a")
+    path = f"/api/operations/live/{artifact}"
+    shape, incident = map(str, (uuid4(), uuid4()))
+    polygon = {"id": shape, "kind": "zone", "name": "Gate A", "points": [[0.1, 0.1], [0.9, 0.1], [0.8, 0.8]],
+               "capacity": 2, "restricted": True}
+    payload = {"expected_revision": None, "shapes": [polygon]}
+    assert secured.put(path + "/geometry", json=payload).status_code == 403
+    response = secured.put(path + "/geometry", json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["revision"] == 1
+    assert secured.put(path + "/geometry", json=payload, headers=headers).json()["revision"] == 1
+    payload["shapes"][0]["capacity"] = 3
+    assert secured.put(path + "/geometry", json=payload, headers=headers).status_code == 409
+    payload["expected_revision"] = 1
+    assert secured.put(path + "/geometry", json=payload, headers=headers).json()["revision"] == 2
+    forged = {"revision": 2, "metrics": [{"shape_id": shape, "person_seconds": 1.2}]}
+    assert secured.post(path + "/checkpoint", json=forged, headers=headers).status_code == 404
+    bookmark = {"id": incident, "expected_revision": 2, "time": 1, "frame": 25}
+    for _ in range(2):
+        response = secured.put(path + "/bookmarks", json=bookmark, headers=headers)
+        assert response.status_code == 204, response.text
+    assert secured.put(path + "/bookmarks", json=bookmark | forged, headers=headers).status_code == 422
+    incident_url = path + "/incidents/" + incident
+    assert secured.put(incident_url, json={"note": "Reviewed"}, headers=headers).status_code == 204
+    image = BytesIO()
+    Image.new("RGB", (32, 24)).save(image, "JPEG")
+    assert secured.put(incident_url + "/evidence", content=image.getvalue(),
+                       headers={**headers, "Content-Type": "image/jpeg"}).status_code == 204
+    assert secured.post("/api/auth/logout", headers=headers).status_code == 204
+    assert secured.get(path).status_code == 401
+    _login(secured, "operator-b")
+    assert secured.get(path).status_code == 404
+    assert secured.get(incident_url + "/evidence").status_code == 404
+    assert not secured.get("/api/operations/incidents").json()
+    headers = _login(secured, "operator-a")
+    copy = SecurityStore(security_store().path).operations.snapshot("live", artifact)
+    assert copy["active"]["shapes"][0]["capacity"] == 3
+    assert copy["revisions"][0]["shapes"][0]["capacity"] == 2
+    assert len(copy["incidents"]) == 1 and copy["incidents"][0]["note"] == "Reviewed"
+    assert copy["runs"][0]["metrics"] == [] and copy["runs"][0]["origin"] == "operator"
+    assert secured.delete(incident_url, headers=headers).status_code == 204
+    assert secured.get(incident_url + "/evidence").status_code == 404
+    assert secured.get("/api/operations/incidents").json() == []
+    security_store().remove_artifact("live", artifact, "operator-a", "recording_deleted")
+    assert secured.get(path).status_code == 404
+    assert security_store().operations.snapshot("live", artifact) == {}
 
 
 def test_artifact_migration_and_backup_revoke_copied_sessions(secured: TestClient, tmp_path: Path) -> None:

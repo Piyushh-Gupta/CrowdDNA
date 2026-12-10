@@ -24,6 +24,7 @@ class CapturedFrame:
     receipt_monotonic: float
     receipt_unix: float
     source_timestamp_s: float | None
+    sampling_interval: int = 0
 
 
 class Capture:
@@ -90,13 +91,15 @@ class Capture:
                 self.last_receipt = received
                 index = self.frames_seen
                 self.frames_seen += 1
-                if index % self.interval:
+                interval = self.interval
+                if index % interval:
                     self.sampling_skips += 1
                     continue
                 frame = CapturedFrame(
                     np.frombuffer(buffer, dtype=np.uint8).reshape(height, width, 3),
                     index + 1, received, time.time(),
                     index / self.metadata["fps"] if certified_replay else None,
+                    interval,
                 )
                 try:
                     self._queue.put_nowait(frame)

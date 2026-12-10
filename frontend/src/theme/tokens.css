@@ -1,46 +1,59 @@
 /* ==========================================================================
-   CrowdDNA Industrial Design Tokens
-   Warm neutral surfaces, high-contrast ink, #FEAE0F golden accent,
-   sharp 0px structural geometry, and deep dark video/chart viewports.
-   Includes compatibility aliases for M3/M4 dashboard components.
+   CrowdDNA Unified Operational Design System Tokens
+   Polished Light default (warm alabaster + crisp white cards + #F5B82E accent)
+   and consistent Dark theme (#0F110F charcoal + #181B17 cards + golden accent).
    ========================================================================== */
 
-:root {
-  /* Brand Accent */
-  --color-primary: #feae0f;
-  --color-primary-hover: #e59c07;
-  --color-primary-active: #cc8900;
-  --color-on-primary: #1c1917;
+:root,
+[data-theme='light'] {
+  color-scheme: light;
 
-  /* Light Surfaces & Canvas */
+  /* Product Surface & Shell Tokens */
+  --m96-bg: #f5f3ec;
+  --m96-panel: #ffffff;
+  --m96-rail: #efece2;
+  --m96-edge: #e2ddd0;
+  --m96-ink: #1d1c18;
+  --m96-muted: #5f5b51;
+  --m96-gold: #f5b82e;
+  --m96-focus: #855600;
+
+  /* Brand Accent */
+  --color-primary: #f5b82e;
+  --color-primary-hover: #e5a71a;
+  --color-primary-active: #c98d0b;
+  --color-on-primary: #1d1604;
+  --color-chart-count: #1e293b;
+
+  /* Surfaces & Canvas */
   --color-canvas: #ffffff;
-  --color-surface: #f5f4f1;
-  --color-surface-raised: #ecebe8;
-  --color-surface-container: #faecdc;
-  --color-surface-container-high: #f4e6d6;
-  --color-surface-container-low: #fff1e3;
-  --color-surface-bright: #fff8f4;
+  --color-surface: #f7f5ef;
+  --color-surface-raised: #edeae0;
+  --color-surface-container: #fbf1d8;
+  --color-surface-container-high: #f5e6c0;
+  --color-surface-container-low: #fdf8eb;
+  --color-surface-bright: #faf8f2;
 
   /* Typography / Inks */
-  --color-ink: #1c1917;
-  --color-on-surface: #211a11;
-  --color-text-muted: #6b6a68;
-  --color-text-secondary: #5c5852;
+  --color-ink: #1d1c18;
+  --color-on-surface: #25221b;
+  --color-text-muted: #6e695e;
+  --color-text-secondary: #5a564c;
 
   /* Borders */
-  --color-border: #e0ddd5;
-  --color-border-subtle: #e5e7eb;
-  --color-border-dark: #3a3731;
+  --color-border: #e2ddd0;
+  --color-border-subtle: #ebe7dc;
+  --color-border-dark: #454137;
 
-  /* Dark Viewport (Video Player, Charts, Telemetry Canvas) */
-  --color-viewport-bg: #0b0f19;
-  --color-viewport-surface: #151b28;
-  --color-viewport-border: #222738;
-  --color-viewport-ink: #f3f4f6;
-  --color-viewport-muted: #9ca3af;
+  /* Media Viewport (Video Player & Canvas Stage) */
+  --color-viewport-bg: #0c0e12;
+  --color-viewport-surface: #151820;
+  --color-viewport-border: #262b36;
+  --color-viewport-ink: #f4f3ef;
+  --color-viewport-muted: #a1a6b0;
 
   /* Semantic Status Indicators */
-  --color-status-safe: #10b981;
+  --color-status-safe: #0f9d6e;
   --color-status-safe-bg: #ecfdf5;
   --color-status-safe-border: #a7f3d0;
   --color-status-safe-text: #065f46;
@@ -50,7 +63,7 @@
   --color-status-warning-border: #fde68a;
   --color-status-warning-text: #92400e;
 
-  --color-status-critical: #ef4444;
+  --color-status-critical: #dc2626;
   --color-status-critical-bg: #fef2f2;
   --color-status-critical-border: #fecaca;
   --color-status-critical-text: #991b1b;
@@ -58,20 +71,22 @@
   --color-status-info: #0284c7;
   --color-status-info-bg: #f0f9ff;
   --color-status-info-border: #bae6fd;
-  --color-status-info-text: #0369a1;
+  --color-status-info-text: #075985;
 
-  /* Geometry */
-  --radius-none: 0px;
-  --radius-xs: 4px;
-  --radius-button: 4px;
-  --radius-sm: 2px;
-  --radius-md: 0px;
-  --radius-lg: 0px;
+  /* Cohesive Rounded Geometry */
+  --radius-none: 12px;
+  --radius-xs: 6px;
+  --radius-control: 9px;
+  --radius-button: 9px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
 
   /* Shadows */
-  --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05);
-  --shadow-md: 0 4px 12px rgba(28, 25, 23, 0.08);
-  --shadow-nav: 0 1px 4px rgba(28, 25, 23, 0.06);
+  --shadow-sm: 0 1px 2px rgba(25, 22, 16, 0.04), 0 1px 3px rgba(25, 22, 16, 0.03);
+  --shadow-md: 0 6px 18px rgba(25, 22, 16, 0.07);
+  --shadow-nav: 0 1px 3px rgba(25, 22, 16, 0.04);
 
   /* Spacing */
   --space-1: 4px;
@@ -88,24 +103,99 @@
   --font-mono: 'Space Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
   --mono: var(--font-mono);
 
-  /* Legacy M3/M4 Compatibility Aliases mapped cleanly onto Light Industrial System */
-  --bg-glass: #ffffff;
-  --bg-glass-subtle: #f5f4f1;
-  --bg-surface: #f5f4f1;
-  --border-glass: #e0ddd5;
-  --border-light: #e0ddd5;
-  --text-primary: #1c1917;
-  --text-secondary: #5c5852;
-  --text-muted: #6b6a68;
-  --accent: #feae0f;
+  /* Unified Component Aliases */
+  --bg-glass: var(--color-canvas);
+  --bg-glass-subtle: var(--color-surface);
+  --bg-surface: var(--color-surface);
+  --border-glass: var(--color-border);
+  --border-light: var(--color-border);
+  --text-primary: var(--color-ink);
+  --text-secondary: var(--color-text-secondary);
+  --text-muted: var(--color-text-muted);
+  --accent: var(--color-primary);
 
-  --risk-safe: #059669;
-  --risk-safe-bg: #ecfdf5;
-  --risk-safe-border: #a7f3d0;
-  --risk-congesting: #d97706;
-  --risk-congesting-bg: #fffbeb;
-  --risk-congesting-border: #fde68a;
-  --risk-critical: #dc2626;
-  --risk-critical-bg: #fef2f2;
-  --risk-critical-border: #fecaca;
+  --risk-safe: var(--color-status-safe-text);
+  --risk-safe-bg: var(--color-status-safe-bg);
+  --risk-safe-border: var(--color-status-safe-border);
+  --risk-congesting: var(--color-status-warning-text);
+  --risk-congesting-bg: var(--color-status-warning-bg);
+  --risk-congesting-border: var(--color-status-warning-border);
+  --risk-critical: var(--color-status-critical-text);
+  --risk-critical-bg: var(--color-status-critical-bg);
+  --risk-critical-border: var(--color-status-critical-border);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Product Surface & Shell Tokens */
+  --m96-bg: #101210;
+  --m96-panel: #191c18;
+  --m96-rail: #141612;
+  --m96-edge: #2f332a;
+  --m96-ink: #f7f2e4;
+  --m96-muted: #b0aa99;
+  --m96-gold: #f5b82e;
+  --m96-focus: #ffd266;
+
+  /* Brand Accent */
+  --color-primary: #f5b82e;
+  --color-primary-hover: #ffc84a;
+  --color-primary-active: #e0a319;
+  --color-on-primary: #1a1404;
+  --color-chart-count: #f7e6b5;
+
+  /* Surfaces & Canvas */
+  --color-canvas: #191c18;
+  --color-surface: #141713;
+  --color-surface-raised: #232720;
+  --color-surface-container: #312a19;
+  --color-surface-container-high: #3c341f;
+  --color-surface-container-low: #222018;
+  --color-surface-bright: #242821;
+
+  /* Typography / Inks */
+  --color-ink: #f7f2e4;
+  --color-on-surface: #f0ead8;
+  --color-text-secondary: #b8b2a1;
+  --color-text-muted: #989382;
+
+  /* Borders */
+  --color-border: #2f332a;
+  --color-border-subtle: #272b23;
+  --color-border-dark: #5e6252;
+
+  /* Semantic Status Indicators */
+  --color-status-safe: #34d399;
+  --color-status-safe-bg: #112a21;
+  --color-status-safe-border: #285d49;
+  --color-status-safe-text: #8ee5b6;
+
+  --color-status-warning: #fbbf24;
+  --color-status-warning-bg: #322614;
+  --color-status-warning-border: #694f26;
+  --color-status-warning-text: #ffd993;
+
+  --color-status-critical: #f87171;
+  --color-status-critical-bg: #351d1e;
+  --color-status-critical-border: #70393b;
+  --color-status-critical-text: #ffb4b0;
+
+  --color-status-info: #38bdf8;
+  --color-status-info-bg: #142834;
+  --color-status-info-border: #2e5369;
+  --color-status-info-text: #9fd9fa;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --shadow-nav: 0 1px 3px rgba(0, 0, 0, 0.28);
+
+  --bg-glass: var(--color-canvas);
+  --bg-glass-subtle: var(--color-surface);
+  --bg-surface: var(--color-surface);
+  --border-glass: var(--color-border);
+  --border-light: var(--color-border);
+  --text-primary: var(--color-ink);
+  --text-secondary: var(--color-text-secondary);
+  --text-muted: var(--color-text-muted);
 }

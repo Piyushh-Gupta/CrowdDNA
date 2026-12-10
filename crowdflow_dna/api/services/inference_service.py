@@ -13,6 +13,7 @@ from pathlib import Path
 import threading
 from typing import Any, Callable, Dict, Optional
 
+from crowdflow_dna.api.jobs.progress import progress_observer
 from crowdflow_dna.api.schemas.inference import (
     CalibrationStatusDTO,
     IndicatorDTO,
@@ -132,6 +133,10 @@ class InferenceService:
                 pipeline_kwargs["counting_mode"] = counting_mode
             if "cancel_event" in sig.parameters:
                 pipeline_kwargs["cancel_event"] = cancel_event
+            if "frame_observer" in sig.parameters:
+                pipeline_kwargs["frame_observer"] = progress_observer(
+                    lambda preview: self.job_manager.publish_preview(job_id, preview)
+                )
         except (ValueError, TypeError):
             pass
 

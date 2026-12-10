@@ -8,7 +8,7 @@ export function SignInGate({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  if (loading) return <main className="main-layout" aria-busy="true">Checking session…</main>;
+  if (loading) return <main className="m96-start" aria-busy="true"><span className="m96-mark" aria-hidden="true">◈</span><h1>CrowdDNA</h1><p>Checking session…</p></main>;
   if (account) return children;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -26,8 +26,9 @@ export function SignInGate({ children }: { children: ReactNode }) {
   }
 
   return (
-    <main className="main-layout" style={{ padding: '48px 20px' }}>
-      <form className="card" style={{ maxWidth: 420, padding: 28, margin: '0 auto', display: 'grid', gap: 12 }} onSubmit={submit}>
+    <main className="m96-start">
+      <form className="m96-panel m96-signin" onSubmit={submit}>
+        <span className="m96-mark" aria-hidden="true">◈</span>
         <h1>Sign in to CrowdDNA</h1>
         <label htmlFor="account-name">Account</label>
         <input id="account-name" autoComplete="username" value={username} required maxLength={64} onChange={(event) => setUsername(event.target.value)} />

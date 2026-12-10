@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import logging
 import os
 from pathlib import Path
@@ -29,10 +30,12 @@ from fastapi.responses import FileResponse
 
 from crowdflow_dna import config
 from crowdflow_dna.api.access import actor
+from crowdflow_dna.api.operational_exports import evidence_images, operational_csv, operational_snapshot, with_operations
 from crowdflow_dna.api.security import security_store
 from crowdflow_dna.api.jobs.manager import (
     InvalidJobStateError,
     JobManager,
+    JobNotFoundError,
     SubmissionConflict,
     get_job_manager,
 )
@@ -342,6 +345,19 @@ def get_job(
             detail=f"Job '{job_id}' not found.",
         )
     return _public_job(job)
+
+
+@router.get("/jobs/{job_id}/progress")
+def get_job_progress(
+    job_id: str,
+    after: int = Query(default=0, ge=0),
+    job_manager: JobManager = Depends(get_job_manager),
+) -> dict[str, Any] | None:
+    """Return the latest synchronized provisional preview for the owning account."""
+    try:
+        return job_manager.get_preview(job_id, after)
+    except JobNotFoundError:
+        raise HTTPException(404, "Job not found.") from None
 
 
 @router.get(
@@ -656,6 +672,10 @@ def export_job_csv(
         ])
 
     csv_data = output.getvalue()
+    operations = operational_snapshot("job", job_id)
+    if operations:
+        output.seek(0)
+        csv_data = "".join(operational_csv(output, operations, "source_frame_index"))
     return Response(
         content=csv_data,
         media_type="text/csv",
@@ -694,8 +714,10 @@ def export_job_json(
         )
 
     export = _public_result(job.result).model_copy(update={"job_id": job.job_id, "status": job.status.value})
+    operations = operational_snapshot("job", job_id)
     return Response(
-        content=export.model_dump_json(indent=2),
+        content=json.dumps({**export.model_dump(mode="json"), "operational_review": operations}, indent=2)
+        if operations else export.model_dump_json(indent=2),
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="crowddna_job_{job_id}_results.json"'},
     )
@@ -810,7 +832,7 @@ def get_job_report(
         mot_rows = _resolved_mot_rows(job, job_manager)
         if mot_rows:
             job = job.model_copy(update={"result": job.result.model_copy(update={"mot_predictions": mot_rows})})
-    return analyze_job(job)
+    return with_operations(analyze_job(job), "job", job_id)
 
 
 @router.get(
@@ -849,7 +871,7 @@ def export_job_pdf(
     mot_rows = _resolved_mot_rows(job, job_manager)
     if job.result and mot_rows and not job.result.mot_predictions:
         job = job.model_copy(update={"result": job.result.model_copy(update={"mot_predictions": mot_rows})})
-    report = analyze_job(job)
+    report = with_operations(analyze_job(job), "job", job_id)
 
     video_path: Path | None = None
     storage_dir = getattr(job_manager, "_storage_dir", None)
@@ -867,6 +889,7 @@ def export_job_pdf(
         timeline_dicts,
         video_path=video_path,
         mot_rows=mot_rows,
+        operational_images=evidence_images(report, "job"),
     )
     return Response(
         content=pdf_bytes,
@@ -908,5 +931,5 @@ def purge_job(
     deleted = job_manager.delete_job(job_id)
     if not deleted:
         raise HTTPException(409, "Cleanup is pending or the stored job could not be removed.")
-    security_store().audit("job_deleted", actor(request).username, job_id)
+    security_store().remove_artifact("job", job_id, actor(request).username, "job_deleted")
     return {"job_id": job_id, "purged": deleted}

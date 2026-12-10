@@ -9,6 +9,8 @@ export interface LiveSource {
 export interface Measurement {
   observation: number;
   timestamp_s: number;
+  source_timestamp_s?: number | null;
+  epoch?: number;
   captured_at: number;
   estimated_count: number | null;
   active_tracks: number | null;

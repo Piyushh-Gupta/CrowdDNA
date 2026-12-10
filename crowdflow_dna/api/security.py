@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from crowdflow_dna.api.operational_store import OperationalStore, SCHEMA as OPERATIONAL_SCHEMA
+
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -92,9 +94,20 @@ class SecurityStore:
                     id INTEGER PRIMARY KEY, recorded_at INTEGER NOT NULL,
                     actor TEXT, event TEXT NOT NULL, target TEXT
                 );
-                """
+                """ + OPERATIONAL_SCHEMA
             )
             self._initialized = True
+
+    @property
+    def operations(self) -> OperationalStore:
+        """Access the operational archive in the same ownership database."""
+        return OperationalStore(self._connect)
+
+    def remove_artifact(self, kind: str, artifact: str, author: str, event: str) -> None:
+        """Remove authorization and dependent operational evidence after artifact purge."""
+        with self._connect() as connection:
+            connection.execute("DELETE FROM ownership WHERE kind=? AND artifact=?", (kind, artifact))
+            self._audit(connection, event, author, artifact)
 
     @staticmethod
     def _audit(connection: sqlite3.Connection, event: str, actor: str | None, target: str | None = None) -> None:

@@ -169,7 +169,7 @@ describe('InferencePage Component Integration Tests', () => {
     fireEvent.click(submitBtn);
 
     await waitFor(() => {
-      expect(submitSpy).toHaveBeenCalledWith(validFile, true);
+      expect(submitSpy).toHaveBeenCalledWith(validFile, true, expect.any(AbortSignal));
     });
 
     expect(await screen.findByTestId('job-tracking-card')).toBeInTheDocument();

@@ -178,26 +178,26 @@ export function JobHistoryPage() {
 
       {/* Archive Table or Empty State */}
       {loading && jobs.length === 0 ? (
-        <div className="card" style={{ textAlign: 'center', padding: '48px 24px' }}>
+        <div className="card" style={{ textAlign: 'center', padding: '40px 24px' }}>
           <div style={{ fontSize: '15px', fontWeight: 700, marginBottom: '6px' }}>
-            Loading persistent job history...
+            Loading analysis history...
           </div>
-          <p className="caption">Querying GET /jobs from FastAPI persistence manager.</p>
+          <p className="caption">Fetching persisted video jobs and saved live recordings.</p>
         </div>
       ) : filteredJobs.length === 0 ? (
         <div
           className="card"
-          style={{ textAlign: 'center', padding: '48px 24px' }}
+          style={{ textAlign: 'center', padding: '40px 24px' }}
           data-testid="history-empty-state"
         >
           <h3 style={{ margin: '0 0 8px' }}>No Analysis Jobs Found</h3>
           <p className="body-secondary" style={{ marginBottom: '18px' }}>
             {jobs.length === 0
-              ? 'No inference runs have been executed yet. Upload a clip or run one of the verified sample videos in Video Analysis.'
+              ? 'No inference runs have been executed yet. Upload a clip or run a sample clip under Monitoring.'
               : 'No jobs match your current search query or status filter.'}
           </p>
-          <Link to="/video-analysis" className="btn btn-primary">
-            Open Video Analysis
+          <Link to="/monitoring" className="btn btn-primary">
+            Open Monitoring
           </Link>
         </div>
       ) : (
@@ -206,12 +206,12 @@ export function JobHistoryPage() {
             <thead>
               <tr>
                 <th>Job ID</th>
-                <th>Video / Mode</th>
+                <th>Video &amp; Mode</th>
                 <th>Status</th>
                 <th>Created</th>
-                <th>Duration / Frames</th>
+                <th>Duration &amp; Frames</th>
                 <th>Peak Count</th>
-                <th style={{ textAlign: 'right' }}>Inspect & Exports</th>
+                <th style={{ textAlign: 'right' }}>Actions &amp; Exports</th>
               </tr>
             </thead>
             <tbody>
@@ -250,7 +250,7 @@ export function JobHistoryPage() {
                       </div>
                       <div className="caption">
                         {(job.counting_mode || 'discrete_tracking').replace(/_/g, ' ')}
-                        {job.result?.calibration?.is_calibrated ? ' • PHYSICAL' : ' • IMAGE_PROXY'}
+                        {job.result?.calibration?.is_calibrated ? ' · Calibrated (Mode B)' : ' · Image space (Mode A)'}
                       </div>
                     </td>
                     <td>
@@ -283,7 +283,7 @@ export function JobHistoryPage() {
                       <div
                         style={{
                           display: 'inline-flex',
-                          gap: '6px',
+                          gap: '5px',
                           alignItems: 'center',
                           flexWrap: 'wrap',
                           justifyContent: 'flex-end',
@@ -295,7 +295,7 @@ export function JobHistoryPage() {
                               type="button"
                               className="btn btn-primary btn-sm"
                               onClick={() => navigate(`/video-analysis?job_id=${job.job_id}`)}
-                              title="Inspect full results & annotated playback"
+                              title="Inspect full results & interactive playback"
                             >
                               Inspect
                             </button>
@@ -310,15 +310,15 @@ export function JobHistoryPage() {
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
-                              onClick={() => navigate(`/spatial?job_id=${job.job_id}`)}
-                              title="Open Spatial & Calibration details for this job"
+                              onClick={() => navigate(`/reports?job_id=${job.job_id}`)}
+                              title="Open analytical report studio"
                             >
-                              Spatial
+                              Report
                             </button>
                             <a
                               href={apiClient.getExportPdfUrl(job.job_id)}
                               download={`crowddna_job_${job.job_id}_report.pdf`}
-                              className="btn btn-primary btn-sm"
+                              className="btn btn-outline btn-sm"
                               title="Download multi-page PDF intelligence report"
                             >
                               PDF

@@ -33,9 +33,17 @@ export function LiveRecordingList({ sessions }: { sessions: LiveSnapshot[] }) {
       <ul className="live-list">
         {recorded.map((session) => (
           <li key={session.id}>
-            <Link to={`/live?session=${session.id}`}>{session.source.id}</Link>
-            <span>{session.config.counting_mode.replaceAll('_', ' ')} · {session.metrics.analyzed_frames ?? 0} observations</span>
-            {account && account.role !== 'viewer' && <button className="btn btn-secondary btn-sm" type="button" disabled={busy} onClick={() => void remove(session)}>Delete recording</button>}
+            <div>
+              <Link to={`/monitoring?source=camera&session=${session.id}`} style={{ fontWeight: 600 }}>{session.source.id}</Link>
+              <div className="live-muted" style={{ marginTop: '2px' }}>
+                {session.config.counting_mode.replaceAll('_', ' ')} · {session.metrics.analyzed_frames ?? 0} observations
+              </div>
+            </div>
+            <div className="live-actions">
+              <Link className="btn btn-secondary btn-sm" to={`/analytics?session=${session.id}`}>Analytics</Link>
+              <Link className="btn btn-secondary btn-sm" to={`/reports?session=${session.id}`}>Report</Link>
+              {account && account.role !== 'viewer' && <button className="btn btn-outline btn-sm" type="button" disabled={busy} onClick={() => void remove(session)}>Delete recording</button>}
+            </div>
           </li>
         ))}
       </ul>

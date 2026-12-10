@@ -65,6 +65,7 @@ class JobRecord:
     temp_files: List[Path] = field(default_factory=list)
     source_video_path: Optional[Path] = None
     owner: str | None = None
+    preview: dict[str, Any] | None = None
 
     def to_response(self, summary: bool = False) -> JobResponse:
         """Build a full job response or omit frame data for history listings."""
@@ -547,12 +548,34 @@ class JobManager:
             logger.warning("job_failed id=%s type=%s", job_id, type(exc).__name__)
 
         finally:
+            with self._lock:
+                record = self._jobs.get(job_id)
+                if record is not None:
+                    record.preview = None
             self.cleanup_temp_files(job_id)
             if temporary_video is not None and self._storage_dir is not None:
                 try:
                     temporary_video.unlink(missing_ok=True)
                 except OSError as exc:
                     logger.warning("temporary_video_cleanup_failed type=%s", type(exc).__name__)
+
+    def publish_preview(self, job_id: str, preview: dict[str, Any]) -> None:
+        """Replace the latest in-memory preview for a running job."""
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record and record.status == JobStatusEnum.RUNNING and not record.cancel_event.is_set():
+                record.preview = preview
+
+    def get_preview(self, job_id: str, after: int) -> dict[str, Any] | None:
+        """Read a newer preview if the job is still running."""
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None:
+                raise JobNotFoundError(job_id)
+            preview = record.preview
+            if record.status == JobStatusEnum.RUNNING and preview and preview["sequence"] > after:
+                return preview
+            return None
 
     def get_job(self, job_id: str) -> Optional[JobResponse]:
         """Retrieve details of a job by ID.

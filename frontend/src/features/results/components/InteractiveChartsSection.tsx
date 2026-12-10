@@ -139,7 +139,7 @@ export const InteractiveChartsSection: FC<InteractiveChartsSectionProps> = ({
       {
         key: 'selected',
         label: 'Selected Headcount',
-        color: '#0F172A',
+        color: 'var(--color-chart-count)',
         values: slice.map((e) =>
           countingMode === 'standalone_density'
             ? (e.density_assisted_count ?? e.density_map_count ?? e.active_tracks ?? e.pedestrian_count ?? null)
@@ -394,7 +394,7 @@ export const InteractiveChartsSection: FC<InteractiveChartsSectionProps> = ({
 
               <svg
                 viewBox={`0 0 ${width} ${height}`}
-                style={{ width: '100%', height: 'auto', cursor: 'crosshair', display: 'block', background: 'rgba(15,23,42,0.03)', borderRadius: '6px' }}
+                style={{ width: '100%', height: 'auto', cursor: 'crosshair', display: 'block', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)', borderRadius: '8px' }}
                 role="img"
                 aria-label={`${chart.title} interactive chart`}
                 onClick={handleSvgClick}

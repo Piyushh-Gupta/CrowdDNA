@@ -17,11 +17,7 @@ export const SubBar: React.FC<SubBarProps> = ({
   syncInfo,
   actions,
 }) => {
-  const telemetryItems = [
-    stationName ? { label: 'STATION', val: stationName } : null,
-    runtimeInfo ? { label: 'RUNTIME', val: runtimeInfo } : null,
-    syncInfo ? { label: 'STATUS', val: syncInfo } : null,
-  ].filter(Boolean) as Array<{ label: string; val: string }>;
+  const summaryBits = [stationName, runtimeInfo, syncInfo].filter(Boolean) as string[];
 
   return (
     <div className="sub-bar">
@@ -34,15 +30,13 @@ export const SubBar: React.FC<SubBarProps> = ({
             </React.Fragment>
           ))}
         </div>
-        <h1 className="sub-bar-heading">{title}</h1>
-        {telemetryItems.length > 0 && (
+        <h2 className="sub-bar-heading">{title}</h2>
+        {summaryBits.length > 0 && (
           <div className="sub-bar-telemetry">
-            {telemetryItems.map((item, idx) => (
-              <React.Fragment key={item.label}>
-                <span>
-                  {item.label}: <strong>{item.val}</strong>
-                </span>
-                {idx < telemetryItems.length - 1 && <span aria-hidden="true">•</span>}
+            {summaryBits.map((bit, idx) => (
+              <React.Fragment key={`${bit}-${idx}`}>
+                <span>{bit}</span>
+                {idx < summaryBits.length - 1 && <span aria-hidden="true">·</span>}
               </React.Fragment>
             ))}
           </div>

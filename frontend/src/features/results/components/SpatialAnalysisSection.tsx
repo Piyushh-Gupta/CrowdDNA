@@ -90,7 +90,7 @@ export const SpatialAnalysisSection: FC<SpatialAnalysisSectionProps> = ({
           )}
 
           {selectedCell && (
-            <div style={{ marginTop: '10px', padding: '8px 10px', borderRadius: '6px', background: 'var(--color-bg-subtle, rgba(15,23,42,0.04))', fontSize: '12.5px' }}>
+            <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)', fontSize: '12.5px' }}>
               <strong>{selectedCell.label}:</strong> mean {selectedCell.mean_occupancy.toFixed(2)} tracks/frame, peak {selectedCell.peak_occupancy} tracks
               {selectedCell.mean_speed_px_s != null ? `, net vector speed ${selectedCell.mean_speed_px_s.toFixed(1)} px/s (${selectedCell.sample_vectors} steps)` : ''}.
             </div>
@@ -112,7 +112,7 @@ export const SpatialAnalysisSection: FC<SpatialAnalysisSectionProps> = ({
           </div>
           {spatial.virtual_lines.length > 0 && (
             <div>
-              <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>Virtual Line Crossings</div>
+              <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '4px' }}>Virtual Line Crossings (Experimental)</div>
               <ul style={{ margin: 0, paddingLeft: '16px', fontSize: '12.5px' }}>
                 {spatial.virtual_lines.map((vl, i) => (
                   <li key={i}>

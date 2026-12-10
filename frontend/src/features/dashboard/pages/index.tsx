@@ -164,10 +164,10 @@ export default function DashboardPage() {
         <div className="dashboard-header-row">
           <div>
             <h1 className="dashboard-title">
-              <span aria-hidden="true">🛰️</span> Inference Results Dashboard
+              Inference Results
             </h1>
             <p className="dashboard-subtitle">
-              Live pedestrian telemetry, regional risk classification, and interactive frame-by-frame scrubber
+              Pedestrian telemetry, regional risk classification, and frame-by-frame scrubber
             </p>
           </div>
         </div>
