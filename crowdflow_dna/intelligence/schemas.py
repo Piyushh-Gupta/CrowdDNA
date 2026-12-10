@@ -204,6 +204,7 @@ class CombinedDiagnosticReport(BaseModel):
     investigation_recommendations: list[str] = Field(default_factory=list)
     reliability_and_limitations: list[str] = Field(default_factory=list)
     epistemic_notice: str
+    operational_review: dict[str, Any] = Field(default_factory=dict)
 
 
 class LiveObservationInsight(BaseModel):

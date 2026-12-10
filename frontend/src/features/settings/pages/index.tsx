@@ -12,6 +12,7 @@ import type {
 import { SubBar } from '../../../components/layout/SubBar';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { useAuth } from '../../../providers/AuthProvider';
+import { useTheme } from '../../../providers/ThemeProvider';
 import {
   type CrowdDNAPreferences,
   DEFAULT_PREFERENCES,
@@ -28,6 +29,7 @@ export function SettingsPage() {
     retention_candidates: { id: string }[];
   } | null>(null);
   const [operationsError, setOperationsError] = useState('');
+  const { dark, toggle } = useTheme();
   const [prefs, setPrefs] = useState<CrowdDNAPreferences>(() => loadPreferences());
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
@@ -273,10 +275,20 @@ export function SettingsPage() {
                   }))
                 }
               >
-                <option value="discrete_tracking">Discrete Tracking (YOLOv8n + ByteTrack)</option>
-                <option value="hybrid">Hybrid Density + Tracking (YOLOv8n + ByteTrack + CSRNet)</option>
+                <option value="discrete_tracking">Discrete Tracking (YOLOv8s + BoT-SORT)</option>
+                <option value="hybrid">Hybrid Density + Tracking (YOLOv8s + BoT-SORT + CSRNet)</option>
                 <option value="standalone_density">Standalone Density (CSRNet Continuous Map)</option>
               </select>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '10px 12px', borderRadius: '10px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '13.5px' }}>Interface theme</div>
+                <div className="caption">Current: {dark ? 'Dark' : 'Light (default)'}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={toggle}>
+                Switch to {dark ? 'Light' : 'Dark'} theme
+              </button>
             </div>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
@@ -322,27 +334,27 @@ export function SettingsPage() {
         </div>
 
         <div className="grid-4">
-          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
-            <div className="caption">PERSISTENCE DIRECTORY</div>
-            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>data/jobs/&lt;uuid&gt;/</div>
+          <div style={{ padding: '12px', borderRadius: '10px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
+            <div className="caption">Persistence directory</div>
+            <div className="mono-value" style={{ fontWeight: 600, marginTop: '4px' }}>data/jobs/&lt;uuid&gt;/</div>
           </div>
-          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
-            <div className="caption">INDEXED JOBS ON DISK</div>
-            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>
+          <div style={{ padding: '12px', borderRadius: '10px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
+            <div className="caption">Indexed jobs on disk</div>
+            <div className="mono-value" style={{ fontWeight: 600, marginTop: '4px' }}>
               {diagnostics ? `${diagnostics.persisted_job_count} persisted jobs` : 'Awaiting backend probe'}
             </div>
           </div>
-          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
-            <div className="caption">VERIFIED CHECKPOINTS</div>
-            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>
+          <div style={{ padding: '12px', borderRadius: '10px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
+            <div className="caption">Verified checkpoints</div>
+            <div className="mono-value" style={{ fontWeight: 600, marginTop: '4px' }}>
               {diagnostics
                 ? `${diagnostics.checkpoints.filter((c) => c.exists).length} / ${diagnostics.checkpoints.length} found`
                 : 'Awaiting backend probe'}
             </div>
           </div>
-          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--color-surface-raised)' }}>
-            <div className="caption">SAMPLE VIDEOS DISCOVERED</div>
-            <div className="mono-value" style={{ fontWeight: 700, marginTop: '4px' }}>
+          <div style={{ padding: '12px', borderRadius: '10px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
+            <div className="caption">Sample clips discovered</div>
+            <div className="mono-value" style={{ fontWeight: 600, marginTop: '4px' }}>
               {diagnostics ? `${diagnostics.samples.length} local MP4 clips` : 'Awaiting backend probe'}
             </div>
           </div>

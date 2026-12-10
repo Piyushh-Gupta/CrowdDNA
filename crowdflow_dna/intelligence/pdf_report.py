@@ -17,6 +17,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 import numpy as np
+from PIL import Image
 
 from crowdflow_dna.intelligence.schemas import CombinedDiagnosticReport
 
@@ -358,6 +359,43 @@ def _page_evidence_and_methodology(
     pdf.savefig(fig)
 
 
+def _page_operations(
+    pdf: PdfPages, archive: Mapping[str, Any], images: Sequence[tuple[Mapping[str, Any], bytes]],
+) -> None:
+    fig = Figure(figsize=(8.27, 11.69))
+    _draw_header(fig, "Operational review", "Observed geometry, configured thresholds and incident evidence", 4)
+    active = archive["active"]
+    runs = [run for run in archive["runs"] if run["origin"] == "server"]
+    incidents = archive["incidents"]
+    text = [f"Active geometry revision {active['revision']} by {active['author']}. "
+            f"{len(archive['revisions'])} revision(s), {len(runs)} server measurement run(s), {len(incidents)} incident(s).",
+            "Latest review measurements are shown per run. Counts and dwell across reviews are not combined."]
+    shapes = {rev["revision"]: {row["id"]: row for row in rev["shapes"]} for rev in archive["revisions"]}
+    for run in runs[-2:]:
+        text.append(f"Revision {run['revision']}, {run['first_time']:.2f}–{run['last_time']:.2f} s {run['clock']} clock")
+        for row in run["metrics"][:4]:
+            shape = shapes[run["revision"]][row["shape_id"]]
+            if shape["kind"] == "line":
+                text.append(f"{shape['name']} · crossings A to B / B to A {row['forward']}/{row['reverse']}")
+            else:
+                threshold = f"capacity {shape['capacity']}" if shape["capacity"] else "capacity alerts off"
+                text.append(f"{shape['name']} · peak {row['peak_occupancy']}, {threshold}, "
+                            f"entries/exits {row['entries']}/{row['exits']}, dwell {row['person_seconds']:.2f} person-s"
+                            + (", restricted" if shape["restricted"] else ""))
+    for row in incidents[-4:]:
+        text.append(f"{row['time']:.2f} s, frame {row['frame']}, revision {row['revision']}, {row['shape']} — "
+                    f"{row['type']} ({row['origin']}). {row['note'][:120]}")
+    fig.text(0.065, 0.875, _wrap("\n".join(text), 93), va="top", fontsize=8.1, parse_math=False)
+    for i, (row, blob) in enumerate(images):
+        axis = fig.add_axes([0.065 + 0.46 * i, 0.065, 0.40, 0.285])
+        with Image.open(io.BytesIO(blob)) as image:
+            axis.imshow(np.asarray(image))
+        axis.set_axis_off()
+        axis.set_title(_wrap(f"{row['shape']} · frame {row['frame']} · rev {row['revision']}", 35),
+                       fontsize=8, parse_math=False)
+    pdf.savefig(fig)
+
+
 def render_diagnostic_pdf(
     report: CombinedDiagnosticReport,
     timeline_rows: Sequence[Mapping[str, Any]],
@@ -365,6 +403,7 @@ def render_diagnostic_pdf(
     video_path: Path | None = None,
     mot_rows: Sequence[Mapping[str, Any]] = (),
     live_jpg_dir: Path | None = None,
+    operational_images: Sequence[tuple[Mapping[str, Any], bytes]] = (),
 ) -> bytes:
     """Render a thread-safe, bounded multi-page diagnostic PDF report in memory."""
     mot_by_frame = _index_mot_by_frame(mot_rows)
@@ -374,6 +413,8 @@ def render_diagnostic_pdf(
             _page_executive(pdf, report)
             _page_charts_and_spatial(pdf, report, timeline_rows)
             _page_evidence_and_methodology(pdf, report, video_path, mot_by_frame, live_jpg_dir)
+            if report.operational_review:
+                _page_operations(pdf, report.operational_review, operational_images)
             info = pdf.infodict()
             info["Title"] = f"CrowdDNA Diagnostic Report - {report.artifact_id}"
             info["Author"] = "CrowdDNA M9.5 Analytical Engine"

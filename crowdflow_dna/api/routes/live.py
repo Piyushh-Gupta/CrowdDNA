@@ -21,6 +21,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from crowdflow_dna.api.access import actor, token_for
+from crowdflow_dna.api.operational_exports import evidence_images, operational_csv, operational_snapshot, with_operations
+from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis
 from crowdflow_dna.api.security import security_store
 from crowdflow_dna.api.storage import StorageLimitError, check_storage
 from crowdflow_dna.intelligence.engine import analyze_live_recording
@@ -148,6 +150,7 @@ def create_session(settings: SessionConfig, request: Request) -> dict[str, Any]:
         identity = actor(request)
         store = security_store()
         store.claim("live", item.id, identity.username)
+        item.operational_analysis = LiveOperationalAnalysis(store.operations, item.id)
         store.audit("live_session_created", identity.username, item.id)
         _sessions[item.id] = item
     return item.snapshot(include_frame=False)
@@ -204,7 +207,8 @@ def control(session_id: UUID, action: str, request: Request) -> dict[str, Any]:
     """Start, stop or reconnect a session."""
     _require_local(request)
     item = _session(session_id)
-    operation = {"start": item.start, "stop": item.stop, "reconnect": item.reconnect}.get(action)
+    operation = {"start": item.start, "stop": item.stop, "reconnect": item.reconnect,
+                 "pause": item.pause, "resume": item.resume}.get(action)
     if operation is None:
         raise HTTPException(404, "Unknown live session action.")
     try:
@@ -265,14 +269,23 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
         _subscribers.release()
 
 
-def _stream_record(path: Path) -> Iterator[str]:
+def _stream_record(path: Path, operations: dict[str, Any]) -> Iterator[str]:
     yield '{"session":'
     yield (path.parent / "session.json").read_text(encoding="utf-8")
     yield ',"observations":['
     with path.open(encoding="utf-8") as stream:
         for index, line in enumerate(stream):
             yield ("," if index else "") + line.rstrip()
-    yield "]}"
+    yield "]"
+    if operations:
+        yield ',"operational_review":'
+        yield json.dumps(operations)
+    yield "}"
+
+
+def _stream_operational_csv(path: Path, operations: dict[str, Any]) -> Iterator[str]:
+    with path.open(encoding="utf-8", newline="") as stream:
+        yield from operational_csv(stream, operations, "observation")
 
 
 @router.get("/sessions/{session_id}/export/{extension}")
@@ -285,7 +298,7 @@ def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
     payload = root / "observations.jsonl"
     if extension == "json" and payload.is_file():
         return StreamingResponse(
-            _stream_record(payload), media_type="application/json",
+            _stream_record(payload, operational_snapshot("live", str(session_id))), media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="{session_id}.json"'},
         )
     if extension == "mp4":
@@ -305,8 +318,8 @@ def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
     if extension == "pdf" and payload.is_file():
         session_meta = json.loads((root / "session.json").read_text(encoding="utf-8"))
         rows = [json.loads(line) for line in payload.read_text(encoding="utf-8").splitlines() if line.strip()]
-        report = analyze_live_recording(session_meta, rows)
-        pdf_bytes = render_diagnostic_pdf(report, rows, live_jpg_dir=root)
+        report = with_operations(analyze_live_recording(session_meta, rows), "live", str(session_id))
+        pdf_bytes = render_diagnostic_pdf(report, rows, live_jpg_dir=root, operational_images=evidence_images(report, "live"))
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
@@ -316,6 +329,10 @@ def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
     if extension in paths:
         name, mime = paths[extension]
         if (root / name).is_file():
+            operations = operational_snapshot("live", str(session_id)) if extension == "csv" else {}
+            if operations:
+                return StreamingResponse(_stream_operational_csv(root / name, operations), media_type=mime,
+                                         headers={"Content-Disposition": f'attachment; filename="{session_id}-{name}"'})
             return FileResponse(root / name, filename=f"{session_id}-{name}", media_type=mime)
     raise HTTPException(404, "Recording export not available.")
 
@@ -331,7 +348,7 @@ def recording_report(session_id: UUID, request: Request) -> CombinedDiagnosticRe
         raise HTTPException(404, "Completed recording not found.")
     session_meta = json.loads(session_file.read_text(encoding="utf-8"))
     rows = [json.loads(line) for line in obs_file.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return analyze_live_recording(session_meta, rows)
+    return with_operations(analyze_live_recording(session_meta, rows), "live", str(session_id))
 
 
 @router.get("/sessions/{session_id}/chart")
@@ -362,7 +379,7 @@ def delete_recording(session_id: UUID, request: Request) -> Response:
         except OSError:
             raise HTTPException(409, "The recording could not be removed.") from None
         _sessions.pop(str(session_id), None)
-    security_store().audit("recording_deleted", actor(request).username, str(session_id))
+    security_store().remove_artifact("live", str(session_id), actor(request).username, "recording_deleted")
     return Response(status_code=204)
 
 

@@ -7,9 +7,10 @@ import { SubBar } from '../../../components/layout/SubBar';
 import { MetricCard } from '../../../components/ui/MetricCard';
 import { endpoint, loadLiveSessions, sessionPath, type LiveSnapshot, type LiveSource, type Measurement } from '../api';
 import { LiveRecordingList } from '../components/LiveRecordingList';
+import { ObservationStage } from '../../product/ObservationStage';
 import './live.css';
 
-const activeStates = new Set(['connecting', 'streaming', 'reconnecting', 'stopping']);
+const activeStates = new Set(['connecting', 'streaming', 'reconnecting', 'paused', 'stopping']);
 const exports = ['json', 'csv', 'mot', 'mp4', 'pdf'];
 
 function useLiveSnapshots(id: string, onFrame: (value: LiveSnapshot) => void) {
@@ -52,50 +53,6 @@ function useLiveSnapshots(id: string, onFrame: (value: LiveSnapshot) => void) {
   return { connected: Boolean(id) && connected, serverFresh };
 }
 
-function Preview({ frame, showBoxes, fresh }: { frame: Measurement | null; showBoxes: boolean; fresh: boolean }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [displayMs, setDisplayMs] = useState<number | null>(null);
-  useEffect(() => {
-    if (!frame?.jpeg) return;
-    let active = true;
-    let paint = 0;
-    const bitmap = new Image();
-    bitmap.onload = () => {
-      paint = window.requestAnimationFrame(() => {
-        if (!active || !canvas.current) return;
-        const context = canvas.current.getContext('2d');
-        if (!context) return;
-        canvas.current.width = bitmap.width;
-        canvas.current.height = bitmap.height;
-        context.drawImage(bitmap, 0, 0);
-        if (showBoxes && fresh) {
-          context.lineWidth = Math.max(2, bitmap.width / 700);
-          context.strokeStyle = '#febc43';
-          context.fillStyle = '#febc43';
-          context.font = `${Math.max(12, bitmap.width / 86)}px sans-serif`;
-          for (const box of frame.tracks) {
-            context.strokeRect(box.x, box.y, box.w, box.h);
-            context.fillText(String(box.track_id), box.x, Math.max(14, box.y - 3));
-          }
-        }
-        const latency = Math.max(0, Date.now() - frame.captured_at * 1000);
-        canvas.current.dataset.displayMs = String(latency);
-        canvas.current.dataset.observation = String(frame.observation);
-        setDisplayMs(latency);
-      });
-    };
-    bitmap.src = 'data:image/jpeg;base64,' + frame.jpeg;
-    return () => { active = false; window.cancelAnimationFrame(paint); };
-  }, [frame, showBoxes, fresh]);
-  return (
-    <div className="live-preview">
-      <canvas ref={canvas} data-testid="live-preview" aria-label="Live frame with synchronized track overlays" />
-      {!frame?.jpeg && <span className="live-preview-empty">Awaiting a live frame</span>}
-      {frame?.jpeg && <span className="live-preview-caption">{fresh ? 'Fresh observation' : 'Observation stale'} · {displayMs?.toFixed(0) ?? '—'} ms to display</span>}
-    </div>
-  );
-}
-
 function RollingChart({ rows }: { rows: Measurement[] }) {
   const end = rows.at(-1)?.timestamp_s ?? 0;
   const start = Math.max(0, end - 30);
@@ -117,9 +74,11 @@ function RollingChart({ rows }: { rows: Measurement[] }) {
 }
 
 export function LiveMonitorPage() {
-  const viewer = useAuth().account?.role === "viewer";
+  const { account } = useAuth();
+  const viewer = account?.role === "viewer";
   const [params] = useSearchParams();
   const archivedId = params.get('session');
+  const replaySource = params.get('source') === 'replay';
   const [sources, setSources] = useState<LiveSource[]>([]);
   const [source, setSource] = useState('');
   const [mode, setMode] = useState('discrete_tracking');
@@ -151,8 +110,9 @@ export function LiveMonitorPage() {
   useEffect(() => {
     const controller = new AbortController();
     apiClient.get<LiveSource[]>(endpoint + '/sources', controller.signal).then((available) => {
-      setSources(available);
-      setSource((prior) => prior || available[0]?.id || '');
+      const matching = available.filter(item => replaySource ? item.kind === 'replay' : params.get('source') !== 'camera' || item.kind !== 'replay');
+      setSources(matching);
+      setSource(prior => matching.some(item => item.id === prior) ? prior : matching[0]?.id ?? '');
     }).catch((cause: Error) => { if (!controller.signal.aborted) setError(cause.message); });
     loadLiveSessions(controller.signal).then((sessions) => {
       setHistory(sessions);
@@ -161,7 +121,7 @@ export function LiveMonitorPage() {
       }
     }).catch(() => {});
     return () => controller.abort();
-  }, [archivedId]);
+  }, [archivedId, params, replaySource]);
 
   useEffect(() => {
     if (!archivedId) {
@@ -212,8 +172,12 @@ export function LiveMonitorPage() {
   const fresh = Boolean(frame?.fresh && connected && serverFresh && active && age !== null
     && age <= (current?.config.stale_after_s ?? 1) * 1000);
   const data = fresh ? frame : null;
+  const preview = frame ? {
+    ...frame, sequence: frame.observation, width: current?.metadata.width || 1, height: current?.metadata.height || 1,
+    observed_interval_s: (current?.metrics.effective_interval ?? interval) / (current?.metadata.source_fps || 25),
+  } : null;
 
-  async function action(type: 'start' | 'stop' | 'reconnect') {
+  async function action(type: 'start' | 'stop' | 'reconnect' | 'pause' | 'resume') {
     if (operation.current) return;
     operation.current = true;
     setBusy(true);
@@ -262,54 +226,69 @@ export function LiveMonitorPage() {
         syncInfo={status} />
       {error && <div className="callout callout-warning" role="alert">{error}</div>}
       <section className="surface-panel live-panel live-controls">
-        <h2>Stream connection</h2>
         <div className="live-fields">
           <label>Source<select value={source} onChange={(e) => setSource(e.target.value)} disabled={viewer || active}>
             {!sources.length && <option value="">No sources enrolled</option>}
             {sources.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.kind}</option>)}
           </select></label>
           <label>Counting mode<select value={mode} onChange={(e) => setMode(e.target.value)} disabled={viewer || active}>
-            <option value="discrete_tracking">Discrete tracking</option><option value="hybrid">Hybrid</option>
-            <option value="standalone_density">Standalone density</option>
+            <option value="discrete_tracking">Discrete tracking (YOLOv8s + BoT-SORT)</option><option value="hybrid">Hybrid (YOLOv8s + CSRNet)</option>
+            <option value="standalone_density">Standalone density (CSRNet)</option>
           </select></label>
           <label>Sampling<select value={sampling} onChange={(e) => setSampling(e.target.value)} disabled={viewer || active}>
-            <option value="adaptive">Adaptive (experimental)</option><option value="fixed">Fixed</option>
+            <option value="fixed">Fixed (operational)</option><option value="adaptive">Adaptive (experimental, parity failed)</option>
           </select></label>
-          <label>Frame interval<input type="number" min="1" max="30" value={interval}
-            onChange={(e) => setInterval(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>
-          <label>Timeout (seconds)<input type="number" min="1" max="30" value={timeout}
-            onChange={(e) => setTimeoutSeconds(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>
+          <div className="live-actions" style={{ justifyContent: 'flex-end' }}>
+            <button className="btn btn-primary" disabled={viewer || active || busy || !source} onClick={() => void action('start')}>Start</button>
+            <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping' || status === 'paused'} onClick={() => void action('reconnect')}>Reconnect</button>
+            {current?.source.kind !== 'replay' && active && <button className="btn btn-secondary"
+              disabled={viewer || busy || status === 'stopping'} onClick={() => void action(status === 'paused' ? 'resume' : 'pause')}>
+              {status === 'paused' ? 'Resume inference' : 'Pause inference'}
+            </button>}
+            <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping'} onClick={() => void action('stop')}>Stop</button>
+          </div>
         </div>
-        {sampling === 'adaptive' && <p className="live-muted">
+        {sampling === 'adaptive' && <p className="callout callout-warning">
           Adaptive sampling failed the dense hybrid count and indicator parity checks. Notifications are disabled.
         </p>}
-        <div className="live-actions">
-          <label><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} disabled={viewer || active} /> Loop replay</label>
-          <label><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} disabled={viewer || active} /> Record analyzed frames</label>
-          {record && <label>Recording limit (s) <input type="number" min="1" max="1800" value={recordSeconds}
-            onChange={(e) => setRecordSeconds(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>}
-          <label><input type="checkbox" checked={showBoxes} onChange={(e) => setShowBoxes(e.target.checked)} /> Show track boxes</label>
-          <button className="btn btn-primary" disabled={viewer || active || busy || !source} onClick={() => void action('start')}>Start</button>
-          <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping'} onClick={() => void action('reconnect')}>Reconnect</button>
-          <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping'} onClick={() => void action('stop')}>Stop</button>
+        <div className="live-actions" style={{ justifyContent: 'space-between', paddingTop: '2px' }}>
+          <div className="live-actions">
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} disabled={viewer || active} /> Loop replay</label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}><input type="checkbox" checked={record} onChange={(e) => setRecord(e.target.checked)} disabled={viewer || active} /> Record analyzed frames</label>
+            {record && <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>Limit (s) <input type="number" min="1" max="1800" value={recordSeconds} style={{ width: '74px' }}
+              onChange={(e) => setRecordSeconds(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>}
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}><input type="checkbox" checked={showBoxes} onChange={(e) => setShowBoxes(e.target.checked)} /> Show track boxes</label>
+          </div>
         </div>
-        <details>
+        <details className="m96-disclosure">
           <summary>Calibration and observation settings</summary>
-          <label><input type="checkbox" checked={sampling === 'fixed' && notifications}
-            disabled={viewer || active || sampling !== 'fixed'} onChange={(e) => setNotifications(e.target.checked)} /> Enable experimental notifications</label>
-          <label>Surveyed ground control points<textarea value={calibration} onChange={(e) => setCalibration(e.target.value)}
-            placeholder='{"image_points":[[0,0],[1920,0],[1920,1080],[0,1080]],"world_points_m":[[0,0],[10,0],[10,5],[0,5]]}'
-            disabled={viewer || active} rows={3} /></label>
-          <p className="live-muted">Leave blank for image-space measurements. Use four ordered full-frame corners and surveyed ground-plane coordinates for metric density.</p>
-          <div className="live-fields">
+          <div className="live-actions" aria-label="Fixed sampling presets" style={{ marginBottom: '8px' }}>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={viewer || active}
+              onClick={() => { setMode('discrete_tracking'); setSampling('fixed'); setInterval(3); }}>Fixed tracking</button>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={viewer || active}
+              onClick={() => { setMode('hybrid'); setSampling('fixed'); setInterval(3); }}>Fixed density-assisted</button>
+          </div>
+          <p className="live-muted">Both presets analyze every third frame, matching verified fixed cadence. Use Upload video when complete frame-accurate offline processing is required.</p>
+          <div className="live-options">
+            <label>Frame interval<input type="number" min="1" max="30" value={interval}
+              onChange={(e) => setInterval(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>
+            <label>Timeout (seconds)<input type="number" min="1" max="30" value={timeout}
+              onChange={(e) => setTimeoutSeconds(e.target.valueAsNumber || 1)} disabled={viewer || active} /></label>
             <label>Persistence (s)<input type="number" min="0" max="30" value={persistence} disabled={viewer || active} onChange={(e) => setPersistence(e.target.valueAsNumber || 0)} /></label>
             <label>Hysteresis (s)<input type="number" min="0" max="30" value={hysteresis} disabled={viewer || active} onChange={(e) => setHysteresis(e.target.valueAsNumber || 0)} /></label>
             <label>Cooldown (s)<input type="number" min="0" max="300" value={cooldown} disabled={viewer || active} onChange={(e) => setCooldown(e.target.valueAsNumber || 0)} /></label>
+            <label style={{ flexDirection: 'row', alignItems: 'center', gap: '8px', gridColumn: '1 / -1' }}><input type="checkbox" checked={sampling === 'fixed' && notifications}
+              disabled={viewer || active || sampling !== 'fixed'} onChange={(e) => setNotifications(e.target.checked)} /> Enable experimental notifications</label>
+            <label style={{ gridColumn: '1 / -1' }}>Surveyed ground control points<textarea value={calibration} onChange={(e) => setCalibration(e.target.value)}
+              placeholder='{"image_points":[[0,0],[1920,0],[1920,1080],[0,1080]],"world_points_m":[[0,0],[10,0],[10,5],[0,5]]}'
+              disabled={viewer || active} rows={3} /></label>
           </div>
+          <p className="live-muted">Leave blank for image-space measurements. Supply verified ground-plane control points for metric density (ped/m²).</p>
         </details>
       </section>
       <div className="live-pair">
-        <Preview frame={frame} showBoxes={showBoxes} fresh={fresh} />
+        <ObservationStage key={current?.id ?? 'idle'} live fresh={fresh} showBoxes={showBoxes} recordOperations={!viewer}
+          artifact={current ? { kind: 'live', id: current.id } : undefined} observation={preview} />
         <section className="surface-panel live-panel" aria-label="Current measurements">
           <h2>Current measurements</h2>
           <div className="live-kpis">
@@ -319,7 +298,7 @@ export function LiveMonitorPage() {
             <MetricCard label="BBox union coverage" value={data?.regions[0]?.bbox_union_coverage_proxy != null ? (100 * data.regions[0].bbox_union_coverage_proxy).toFixed(1) + '%' : '—'} />
           </div>
           {data?.insight && (
-            <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', borderLeft: '3px solid var(--color-amber, #FEAE0F)', background: 'rgba(15,23,42,0.04)' }} data-testid="live-observation-insight">
+            <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', borderLeft: '3px solid var(--color-primary)', background: 'var(--color-surface)' }} data-testid="live-observation-insight">
               <div style={{ fontSize: '13.5px', fontWeight: 600 }}>{data.insight.headline}</div>
               <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.what_changed} · {data.insight.temporal_status}</div>
               <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.caveat}</div>

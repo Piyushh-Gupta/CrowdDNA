@@ -440,10 +440,11 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
           [];
 
         if (frameTracks.length > 0) {
-          const dense = frameTracks.length > 20;
-          const lineW = dense ? 1.25 : 2.0;
+          const dense = frameTracks.length > 25;
+          const veryDense = frameTracks.length > 60;
+          const lineW = dense ? 1.15 : 1.9;
           const labelFontPx = dense
-            ? Math.max(9, Math.min(10.5, Math.round(drawW / 90)))
+            ? Math.max(8.5, Math.min(9.5, Math.round(drawW / 100)))
             : Math.max(10.5, Math.min(12.5, Math.round(drawW / 72)));
           const pillH = labelFontPx + 4;
 
@@ -467,11 +468,7 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
             if (vizMode === 'confidence') {
               const confInfo = getConfidenceColor(trk.conf);
               strokeColor = confInfo.color;
-              if (showTrackIds) {
-                pillText = `${trk.track_id}·${confInfo.label}`;
-              } else {
-                pillText = confInfo.label;
-              }
+              pillText = showTrackIds ? `${trk.track_id}·${confInfo.label}` : '';
             } else if (vizMode === 'indicators') {
               // Scene indicator mode keeps individual boxes neutral (never applies scene risk labels)
               strokeColor = '#D4CFC7';
@@ -479,25 +476,28 @@ export const VideoPlayerWithCanvas: React.FC<VideoPlayerWithCanvasProps> = ({
             }
 
             if (showBoxes) {
+              ctx.save();
+              ctx.globalAlpha = dense ? 0.84 : 0.96;
               ctx.strokeStyle = strokeColor;
               ctx.lineWidth = lineW;
               ctx.strokeRect(bx, by, bw, bh);
+              ctx.restore();
             }
 
-            if ((showTrackIds || (vizMode === 'confidence' && showBoxes)) && pillText) {
-              const labelStr = dense && vizMode !== 'confidence' ? `#${pillText}` : `ID:${pillText}`;
+            if (showTrackIds && pillText && (!veryDense || (trk.track_id % 3 === 0))) {
+              const labelStr = dense ? `${pillText}` : `ID:${pillText}`;
               const tw = ctx.measureText(labelStr).width;
-              const pillW = tw + 9;
+              const pillW = tw + 7;
               const px = Math.max(0, Math.min(drawW - pillW, bx));
               const py = Math.max(0, by - pillH);
 
               // Translucent dark pill + coloured left stripe keeps neighbours visible in dense scenes
-              ctx.fillStyle = 'rgba(11, 15, 22, 0.78)';
+              ctx.fillStyle = dense ? 'rgba(11, 15, 22, 0.62)' : 'rgba(11, 15, 22, 0.8)';
               ctx.fillRect(px, py, pillW, pillH);
               ctx.fillStyle = strokeColor;
-              ctx.fillRect(px, py, 2.5, pillH);
+              ctx.fillRect(px, py, 2, pillH);
               ctx.fillStyle = '#F8FAFC';
-              ctx.fillText(labelStr, px + 5, py + pillH - 3);
+              ctx.fillText(labelStr, px + 4, py + pillH - 3);
             }
           }
           ctx.restore();

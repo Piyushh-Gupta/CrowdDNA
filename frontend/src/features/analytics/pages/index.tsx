@@ -1,22 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
-import type { JobResponse, TimelineEntryDTO } from '../../../api/types';
+import type { CombinedDiagnosticReport, JobResponse, TimelineEntryDTO } from '../../../api/types';
 import { SubBar } from '../../../components/layout/SubBar';
 import { MetricCard } from '../../../components/ui/MetricCard';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { RiskTimeline } from '../../dashboard/components/RiskTimeline';
 import { CrowdIntelligenceCard } from '../../dashboard/components/CrowdIntelligenceCard';
-import { loadLiveSessions, type LiveSnapshot } from '../../live/api';
+import { loadLiveSessions, sessionPath, type LiveSnapshot, type Measurement } from '../../live/api';
 import { LiveRecordingList } from '../../live/components/LiveRecordingList';
+
+type WindowPreset = 'all' | 'first_half' | 'second_half' | 'peak';
 
 export function AnalyticsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlJobId = searchParams.get('job_id') || '';
+  const urlSessionId = searchParams.get('session') || '';
 
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobResponse | null>(null);
   const [liveRecordings, setLiveRecordings] = useState<LiveSnapshot[]>([]);
+  const [selectedLive, setSelectedLive] = useState<LiveSnapshot | null>(null);
+  const [liveTimeline, setLiveTimeline] = useState<TimelineEntryDTO[]>([]);
+  const [liveReport, setLiveReport] = useState<CombinedDiagnosticReport | null>(null);
+  const [windowPreset, setWindowPreset] = useState<WindowPreset>('all');
   const [activeFrameIndex, setActiveFrameIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +33,11 @@ export function AnalyticsPage() {
     loadLiveSessions(controller.signal).then(setLiveRecordings).catch(() => {});
     return () => controller.abort();
   }, []);
+
+  const readyLiveRecordings = useMemo(
+    () => liveRecordings.filter((s) => s.recording.exports_ready),
+    [liveRecordings],
+  );
 
   useEffect(() => {
     let active = true;
@@ -37,6 +49,11 @@ export function AnalyticsPage() {
         if (!active) return;
         const completed = list.filter((j) => j.status === 'completed');
         setJobs(completed);
+
+        if (urlSessionId) {
+          setSelectedJob(null);
+          return;
+        }
 
         const initialJob =
           (urlJobId && completed.find((j) => j.job_id === urlJobId)) ||
@@ -67,15 +84,74 @@ export function AnalyticsPage() {
     return () => {
       active = false;
     };
-  }, [urlJobId]);
+  }, [urlJobId, urlSessionId]);
 
-  const timeline: TimelineEntryDTO[] = useMemo(
-    () => selectedJob?.result?.timeline ?? [],
-    [selectedJob],
+  useEffect(() => {
+    const targetSessionId =
+      urlSessionId || (!urlJobId && !selectedJob && readyLiveRecordings.length > 0 ? readyLiveRecordings[0].id : '');
+    if (!targetSessionId) {
+      setSelectedLive(null);
+      setLiveTimeline([]);
+      setLiveReport(null);
+      return;
+    }
+    const match = readyLiveRecordings.find((s) => s.id === targetSessionId) ?? null;
+    setSelectedLive(match);
+    const controller = new AbortController();
+    apiClient
+      .get<{ observations: Measurement[] }>(sessionPath(targetSessionId) + '/chart', controller.signal)
+      .then((data) => {
+        const rows: TimelineEntryDTO[] = (data.observations || []).map((obs, idx) => ({
+          frame_index: obs.observation ?? idx,
+          source_frame_index: obs.observation ?? idx,
+          timestamp_s: obs.source_timestamp_s ?? obs.timestamp_s ?? idx,
+          pedestrian_count: obs.active_tracks ?? obs.estimated_count ?? 0,
+          active_tracks: obs.active_tracks ?? undefined,
+          density_assisted_count: obs.estimated_count ?? undefined,
+          density_map_count: obs.density_map_count ?? undefined,
+          flow_order_param: obs.window?.mean_flow_order_param ?? undefined,
+          indicators: obs.indicators ?? [],
+          predictions: [],
+          status: obs.fresh ? 'AVAILABLE' : 'INSUFFICIENT_DATA',
+        }));
+        setLiveTimeline(rows);
+        setActiveFrameIndex(0);
+      })
+      .catch(() => {});
+    apiClient
+      .get<CombinedDiagnosticReport>(sessionPath(targetSessionId) + '/report', controller.signal)
+      .then(setLiveReport)
+      .catch(() => {});
+    return () => controller.abort();
+  }, [urlSessionId, urlJobId, selectedJob, readyLiveRecordings]);
+
+  const rawTimeline: TimelineEntryDTO[] = useMemo(
+    () => (selectedLive && urlSessionId ? liveTimeline : selectedJob ? selectedJob.result?.timeline ?? [] : liveTimeline),
+    [selectedJob, selectedLive, urlSessionId, liveTimeline],
   );
+
+  const timeline: TimelineEntryDTO[] = useMemo(() => {
+    if (rawTimeline.length <= 2 || windowPreset === 'all') return rawTimeline;
+    const mid = Math.floor(rawTimeline.length / 2);
+    if (windowPreset === 'first_half') return rawTimeline.slice(0, mid);
+    if (windowPreset === 'second_half') return rawTimeline.slice(mid);
+    let peakIdx = 0;
+    let peakVal = -1;
+    rawTimeline.forEach((e, idx) => {
+      const val = e.density_assisted_count ?? e.active_tracks ?? e.pedestrian_count ?? 0;
+      if (val > peakVal) {
+        peakVal = val;
+        peakIdx = idx;
+      }
+    });
+    const halfSpan = Math.max(4, Math.floor(rawTimeline.length * 0.2));
+    return rawTimeline.slice(Math.max(0, peakIdx - halfSpan), Math.min(rawTimeline.length, peakIdx + halfSpan + 1));
+  }, [rawTimeline, windowPreset]);
+
   const meta = selectedJob?.result?.metadata;
-  const safeFps = meta?.fps && meta.fps > 0 ? meta.fps : 25;
+  const safeFps = meta?.fps && meta.fps > 0 ? meta.fps : selectedLive?.metadata.source_fps || 25;
   const activeFrameEntry = timeline[Math.min(activeFrameIndex, Math.max(0, timeline.length - 1))] ?? null;
+  const showingLive = Boolean((urlSessionId || !selectedJob) && selectedLive);
 
   const summaryStats = useMemo(() => {
     if (timeline.length === 0) {
@@ -219,34 +295,65 @@ export function AnalyticsPage() {
   }, [timeline, summaryStats.hasDensityMap, summaryStats.hasActiveTracks]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="analytics-page">
-      <LiveRecordingList sessions={liveRecordings} />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }} data-testid="analytics-page">
       <SubBar
-        breadcrumbs={['CrowdDNA', 'Analytics']}
-        title="Cross-Frame Behavioral Analytics"
-        stationName={selectedJob ? selectedJob.source_filename || selectedJob.job_id.slice(0, 8) : 'No Job Selected'}
-        runtimeInfo={selectedJob ? (selectedJob.counting_mode || 'discrete_tracking') : 'Real Persisted Jobs'}
-        syncInfo={`${jobs.length} completed runs`}
+        breadcrumbs={['Workspace', 'Analytics']}
+        title="Crowd Analytics & Trends"
+        stationName={
+          showingLive && selectedLive
+            ? `${selectedLive.source.id} (Live recording)`
+            : selectedJob
+              ? selectedJob.source_filename || selectedJob.job_id.slice(0, 8)
+              : 'No session selected'
+        }
+        runtimeInfo={
+          showingLive && selectedLive
+            ? selectedLive.config.counting_mode.replace(/_/g, ' ')
+            : selectedJob
+              ? (selectedJob.counting_mode || 'discrete_tracking').replace(/_/g, ' ')
+              : 'Waiting for completed runs'
+        }
+        syncInfo={`${jobs.length} video jobs · ${readyLiveRecordings.length} live recordings`}
         actions={
           <>
-            {jobs.length > 0 && (
+            {(jobs.length > 0 || readyLiveRecordings.length > 0) && (
               <select
                 className="select"
-                aria-label="Select completed job for analytics"
-                value={selectedJob?.job_id || ''}
-                onChange={(e) => setSearchParams({ job_id: e.target.value })}
-                style={{ minWidth: '220px' }}
+                aria-label="Select completed session for analytics"
+                value={showingLive && selectedLive ? `live:${selectedLive.id}` : selectedJob?.job_id || ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setWindowPreset('all');
+                  if (val.startsWith('live:')) {
+                    setSearchParams({ session: val.slice(5) });
+                  } else {
+                    setSearchParams({ job_id: val });
+                  }
+                }}
+                style={{ minWidth: '240px' }}
               >
-                {jobs.map((j) => (
-                  <option key={j.job_id} value={j.job_id}>
-                    {j.source_filename || j.job_id.slice(0, 8)} • {j.job_id.slice(0, 8)} (
-                    {new Date(j.created_at).toLocaleDateString()})
-                  </option>
-                ))}
+                {jobs.length > 0 && (
+                  <optgroup label="Video analysis jobs">
+                    {jobs.map((j) => (
+                      <option key={j.job_id} value={j.job_id}>
+                        {j.source_filename || j.job_id.slice(0, 8)} · {new Date(j.created_at).toLocaleDateString()}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {readyLiveRecordings.length > 0 && (
+                  <optgroup label="Live recordings">
+                    {readyLiveRecordings.map((s) => (
+                      <option key={s.id} value={`live:${s.id}`}>
+                        {s.source.id} · {s.id.slice(0, 8)}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             )}
-            <Link to="/video-analysis" className="btn btn-primary btn-sm">
-              Run New Analysis
+            <Link to="/monitoring" className="btn btn-primary btn-sm">
+              New analysis
             </Link>
           </>
         }
@@ -254,28 +361,22 @@ export function AnalyticsPage() {
 
       {error && (
         <div className="callout callout-critical">
-          <strong>Analytics Load Error:</strong> {error}
+          <strong>Unable to load analytics:</strong> {error}
         </div>
       )}
 
-      <div className="callout callout-warning">
-        <strong>Scientific Honesty Notice (UNVALIDATED_EXPERIMENTAL_HEURISTIC):</strong>{' '}
-        Every curve and aggregate below comes directly from persisted CrowdDNA backend outputs (GET /jobs/{'{id}'}).
-        Derived risk classifications (Safe, Congesting, Critical) and macro crowd indicators remain empirical heuristics gated behind calibration verification.
-      </div>
-
-      {loading && !selectedJob ? (
-        <div className="card" style={{ textAlign: 'center', padding: '48px 24px' }}>
-          <p className="body-secondary">Loading completed job analytics from backend...</p>
+      {loading && !selectedJob && !selectedLive ? (
+        <div className="card" style={{ textAlign: 'center', padding: '40px 24px' }}>
+          <p className="body-secondary">Loading completed session analytics…</p>
         </div>
-      ) : !selectedJob ? (
-        <div className="card" style={{ textAlign: 'center', padding: '48px 24px' }} data-testid="analytics-empty-state">
-          <h3 style={{ margin: '0 0 8px' }}>No Completed Inference Jobs Available</h3>
+      ) : !selectedJob && !selectedLive ? (
+        <div className="card" style={{ textAlign: 'center', padding: '40px 24px' }} data-testid="analytics-empty-state">
+          <h3 style={{ margin: '0 0 8px' }}>No Completed Sessions Available</h3>
           <p className="body-secondary" style={{ marginBottom: '18px' }}>
-            Analytics inspects real time-series results stored in `data/jobs/`. Run a video analysis first to populate real curves.
+            Analyze an uploaded clip or save a live recording under Monitoring to populate headcount curves and trend insights.
           </p>
-          <Link to="/video-analysis" className="btn btn-primary">
-            Open Video Analysis
+          <Link to="/monitoring" className="btn btn-primary">
+            Open Monitoring
           </Link>
         </div>
       ) : (
@@ -283,56 +384,98 @@ export function AnalyticsPage() {
           {/* KPI Strip */}
           <div className="grid-4">
             <MetricCard
-              label="Peak Mode Estimate"
+              label="Peak Estimated Count"
               value={summaryStats.peakCount}
               unit="peds"
-              subtext={`Mean: ${summaryStats.meanCount.toFixed(1)} • Active tracks peak: ${summaryStats.peakActiveTracks} • Raw det peak: ${summaryStats.peakRawDet}`}
+              subtext={`Mean: ${summaryStats.meanCount.toFixed(1)} · Active tracks: ${summaryStats.peakActiveTracks} · Detections: ${summaryStats.peakRawDet}`}
             />
             <MetricCard
-              label="Sampled Timeline Frames"
+              label="Sampled Observations"
               value={timeline.length}
               unit="frames"
               subtext={
                 meta
                   ? `${meta.duration_seconds.toFixed(1)}s @ ${meta.fps.toFixed(1)} FPS (step ${meta.sample_rate})`
-                  : 'Real timeline length'
+                  : `${rawTimeline.length} total recorded points`
               }
             />
             <MetricCard
-              label="Flow Alignment Order"
+              label="Directional Alignment"
               value={summaryStats.meanOrderParam.toFixed(2)}
-              trendText={summaryStats.meanOrderParam >= 0.7 ? 'ALIGNED' : 'TURBULENT'}
+              trendText={summaryStats.meanOrderParam >= 0.7 ? 'Coherent flow' : 'Mixed directions'}
               trendType={summaryStats.meanOrderParam >= 0.7 ? 'positive' : 'warning'}
-              subtext="Mean normalized velocity vector coherence"
+              subtext="Mean normalized velocity vector coherence (0–1)"
             />
             <MetricCard
-              label="Peak Stagnation"
+              label="Peak Low-Movement Share"
               value={summaryStats.peakStagnationPct.toFixed(1)}
               unit="%"
-              trendText={summaryStats.peakStagnationPct > 30 ? 'CONGESTION' : 'MOVING'}
+              trendText={summaryStats.peakStagnationPct > 30 ? 'Slowdown noted' : 'Steady movement'}
               trendType={summaryStats.peakStagnationPct > 30 ? 'warning' : 'positive'}
-              subtext="Peak low-displacement pedestrian ratio"
+              subtext="Share of tracked pedestrians moving slowly"
             />
           </div>
 
-          {/* Primary SVG Headcount Comparison Chart */}
+          {liveReport && showingLive && (
+            <div className="callout callout-info">
+              <strong>Live recording summary:</strong> {liveReport.executive_summary}
+            </div>
+          )}
+
+          {/* Primary SVG Headcount Comparison Chart + Window Filter */}
           <div className="card">
             <div className="card-header">
               <div>
-                <h2 className="card-title">Headcount &amp; CSRNet Density Curve (Real Frame Series)</h2>
+                <h2 className="card-title">Headcount &amp; CSRNet Density Curve</h2>
                 <div className="card-subtitle">
-                  Comparing raw YOLOv8 detections (pedestrian_count), persistent BoT-SORT active tracks (active_tracks) across {timeline.length} sampled frames
-                  {summaryStats.hasDensityMap ? ', and CSRNet density estimation' : ''}.
+                  Comparing raw detections, persistent active tracks across {timeline.length} displayed samples
+                  {summaryStats.hasDensityMap ? ', and CSRNet density estimates' : ''}.
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                <StatusBadge status={selectedJob.result?.calibration?.is_calibrated ? 'PHYSICAL' : 'IMAGE_PROXY'} />
-                <Link
-                  to={`/video-analysis?job_id=${selectedJob.job_id}`}
-                  className="btn btn-secondary btn-sm"
-                >
-                  Open in Video Workspace
-                </Link>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <div className="segmented-group" role="group" aria-label="Time window preset">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['first_half', 'First half'],
+                      ['second_half', 'Second half'],
+                      ['peak', 'Peak window'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`segmented-btn ${windowPreset === key ? 'active' : ''}`}
+                      onClick={() => {
+                        setWindowPreset(key);
+                        setActiveFrameIndex(0);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <StatusBadge
+                  status={
+                    showingLive
+                      ? selectedLive?.metadata.calibration === 'MODE_B'
+                        ? 'Physical'
+                        : 'Image space'
+                      : selectedJob?.result?.calibration?.is_calibrated
+                        ? 'Physical'
+                        : 'Image space'
+                  }
+                />
+                {selectedJob && (
+                  <Link to={`/monitoring?job_id=${selectedJob.job_id}`} className="btn btn-secondary btn-sm">
+                    Open Video Workspace
+                  </Link>
+                )}
+                {showingLive && selectedLive && (
+                  <Link to={`/reports?session=${selectedLive.id}`} className="btn btn-secondary btn-sm">
+                    Open Report
+                  </Link>
+                )}
               </div>
             </div>
 
@@ -422,95 +565,6 @@ export function AnalyticsPage() {
             )}
           </div>
 
-          {/* Method & Risk Distributions + Frame Indicator Table */}
-          <div className="grid-2">
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">Estimation &amp; State Breakdown</h2>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <div>
-                  <div className="caption" style={{ fontWeight: 700, marginBottom: '6px' }}>
-                    ESTIMATION METHOD PER FRAME
-                  </div>
-                  {Object.entries(summaryStats.methodCounts).map(([method, count]) => (
-                    <div
-                      key={method}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        padding: '6px 0',
-                        borderBottom: '1px solid var(--color-border-subtle)',
-                      }}
-                    >
-                      <span className="mono-value">{method}</span>
-                      <strong>{count} frames</strong>
-                    </div>
-                  ))}
-                </div>
-
-                <div>
-                  <div className="caption" style={{ fontWeight: 700, marginBottom: '6px' }}>
-                    INDICATOR OBSERVATION COVERAGE &amp; ABSTENTIONS
-                  </div>
-                  {Object.keys(summaryStats.indicatorSummary || {}).length === 0 ? (
-                    <div className="caption">No per-indicator records in this historical run.</div>
-                  ) : (
-                    Object.entries(summaryStats.indicatorSummary).map(([iid, st]) => (
-                      <div
-                        key={iid}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '4px 0',
-                          borderBottom: '1px solid var(--color-border-subtle)',
-                          fontSize: '12px',
-                        }}
-                      >
-                        <span className="mono-value">{iid}</span>
-                        <span className="mono-value">
-                          {st.valid} valid ({st.alert} alert) • {st.insufficient} INSUFFICIENT_DATA
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <div>
-                  <div className="caption" style={{ fontWeight: 700, marginBottom: '6px' }}>
-                    RISK LABEL DISTRIBUTION (HEURISTIC)
-                  </div>
-                  {Object.entries(summaryStats.riskCounts).map(([label, count]) => (
-                    <div
-                      key={label}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '6px 0',
-                        borderBottom: '1px solid var(--color-border-subtle)',
-                      }}
-                    >
-                      <StatusBadge status={label} />
-                      <span className="mono-value">
-                        {count} frames ({timeline.length ? ((count / timeline.length) * 100).toFixed(0) : 0}%)
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <CrowdIntelligenceCard
-                activeFrameEntry={activeFrameEntry}
-                frameIndex={activeFrameEntry?.frame_index ?? 0}
-                fps={safeFps}
-              />
-            </div>
-          </div>
-
           {/* Reusing existing interactive RiskTimeline for frame scrub inspection */}
           <RiskTimeline
             timeline={timeline}
@@ -519,15 +573,115 @@ export function AnalyticsPage() {
             onSelectFrame={setActiveFrameIndex}
           />
 
+          <details className="m96-disclosure">
+            <summary>
+              <span>Scientific &amp; experimental indicator breakdown</span>
+              <span className="badge badge-neutral">Advanced diagnostics</span>
+            </summary>
+            <p style={{ fontSize: '13px', marginBottom: '12px' }}>
+              All curves reflect persisted CrowdDNA pipeline outputs. Derived crowd indicators and macro state classifications remain unvalidated experimental heuristics (PENDING_INDEPENDENT_HUMAN_ANNOTATIONS) and stay in image space unless surveyed ground-plane calibration is active.
+            </p>
+            <div className="grid-2">
+              <div className="card">
+                <div className="card-header">
+                  <h2 className="card-title">Estimation &amp; State Breakdown</h2>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div>
+                    <div className="caption" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                      Estimation method per frame
+                    </div>
+                    {Object.entries(summaryStats.methodCounts).map(([method, count]) => (
+                      <div
+                        key={method}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          padding: '6px 0',
+                          borderBottom: '1px solid var(--color-border-subtle)',
+                        }}
+                      >
+                        <span className="mono-value">{method}</span>
+                        <strong>{count} frames</strong>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div>
+                    <div className="caption" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                      Indicator observation coverage &amp; abstentions
+                    </div>
+                    {Object.keys(summaryStats.indicatorSummary || {}).length === 0 ? (
+                      <div className="caption">No per-indicator records in this historical run.</div>
+                    ) : (
+                      Object.entries(summaryStats.indicatorSummary).map(([iid, st]) => (
+                        <div
+                          key={iid}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            padding: '4px 0',
+                            borderBottom: '1px solid var(--color-border-subtle)',
+                            fontSize: '12px',
+                          }}
+                        >
+                          <span className="mono-value">{iid}</span>
+                          <span className="mono-value">
+                            {st.valid} valid ({st.alert} alert) · {st.insufficient} INSUFFICIENT_DATA
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="caption" style={{ fontWeight: 700, marginBottom: '6px' }}>
+                      Heuristic state distribution
+                    </div>
+                    {Object.entries(summaryStats.riskCounts).map(([label, count]) => (
+                      <div
+                        key={label}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 0',
+                          borderBottom: '1px solid var(--color-border-subtle)',
+                        }}
+                      >
+                        <StatusBadge status={label} />
+                        <span className="mono-value">
+                          {count} frames ({timeline.length ? ((count / timeline.length) * 100).toFixed(0) : 0}%)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <CrowdIntelligenceCard
+                  activeFrameEntry={activeFrameEntry}
+                  frameIndex={activeFrameEntry?.frame_index ?? 0}
+                  fps={safeFps}
+                />
+              </div>
+            </div>
+          </details>
+
+          <LiveRecordingList sessions={liveRecordings} />
+
           {/* Persisted Job Cross-Run Comparison Table */}
+          {jobs.length > 0 && (
           <div className="card">
             <div className="card-header">
               <div>
                 <h2 className="card-title">Completed Runs Comparison ({jobs.length})</h2>
-                <div className="card-subtitle">Click Inspect to open any historical run in Video Analysis or Analytics.</div>
+                <div className="card-subtitle">Compare completed video analyses or jump directly to interactive playback and full reports.</div>
               </div>
               <Link to="/history" className="btn btn-outline btn-sm">
-                Full Archive &amp; CSV/JSON
+                Full Archive &amp; Exports
               </Link>
             </div>
             <div className="table-container">
@@ -571,7 +725,7 @@ export function AnalyticsPage() {
                               Select Chart
                             </button>
                             <Link
-                              to={`/video-analysis?job_id=${job.job_id}`}
+                              to={`/monitoring?job_id=${job.job_id}`}
                               className="btn btn-outline btn-sm"
                             >
                               Inspect Video
@@ -585,6 +739,7 @@ export function AnalyticsPage() {
               </table>
             </div>
           </div>
+          )}
         </>
       )}
     </div>

@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -229,6 +229,7 @@ class CrowdFlowPipeline:
         show_boxes: bool = True,
         show_track_ids: bool = True,
         cancel_event: Optional[Event] = None,
+        frame_observer: Callable[..., None] | None = None,
     ) -> None:
         """Initialise all pipeline components.
 
@@ -248,6 +249,7 @@ class CrowdFlowPipeline:
             density_weights_path: Optional path to CSRNet weights.
             counting_mode: Counting strategy ('discrete_tracking', 'standalone_density', or 'hybrid').
             cancel_event: Optional job cancellation signal checked between frames.
+            frame_observer: Optional observer for synchronized provisional evidence.
 
         Raises:
             ModelNotFoundError: If ``model_path`` is provided but the file
@@ -259,6 +261,7 @@ class CrowdFlowPipeline:
         """
         self._ingestor = VideoIngestor()
         self._cancel_event = cancel_event
+        self._frame_observer = frame_observer
         
         # Heavy components are deferred until run()
         self._detector: Optional[Yolov8Detector] = None
@@ -414,6 +417,7 @@ class CrowdFlowPipeline:
         # Stage 4: Per-frame Incremental Loop
         # ----------------------------------------------------------------
         completed = False
+        frame_observer = getattr(self, "_frame_observer", None)
         try:
             for frame_index, frame in enumerate(frames_iterator):
                 if cancel_event is not None and cancel_event.is_set():
@@ -502,6 +506,9 @@ class CrowdFlowPipeline:
                     timestamp_s=src_timestamp_s,
                 )
                 frames_processed += 1
+                if frame_observer is not None:
+                    frame_observer(frame, src_one_idx, src_timestamp_s, sample_rate, input_fps,
+                                   ped_count, active_trk, frame_mot, ind_list)
 
                 # Clean up memory explicitly before next iteration
                 del frame

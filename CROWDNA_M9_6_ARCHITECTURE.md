@@ -1,0 +1,23 @@
+# M9.6 architecture
+
+The React operations shell provides nine sections, an account menu, responsive navigation, and persistent theme preferences. Monitoring routes uploaded videos and verified samples through the existing offline pipeline. The camera and replay tabs share the existing live admission, authenticated WebSocket, source allowlist, and recording exports. Previously published links to Live, Video Analysis, Dashboard, and historical jobs remain available.
+
+## Provisional upload evidence
+
+The offline pipeline calls an optional observer after it records an analyzed frame. The API attaches this observer only to jobs that use the production pipeline constructor. A preview pairs the raw JPEG with source ordinal and time, measurements, MOT tracks, and the experimental indicator explanations from the same frame. The observer encodes at most five times per wall-clock second, limits images to 800 × 450 and 384,000 JPEG bytes, and retains at most 512 boxes and 12 findings.
+
+`GET /jobs/{id}/progress?after={source_ordinal}` reads the latest qualifying observation. It inherits job ownership and `Cache-Control: no-store` from the access boundary. It returns an empty value for queued, completed, cancelled and failed jobs. The worker clears its preview on teardown. The UI polls serially at 500 ms intervals and aborts the request and timer when the view unmounts. Interim charts retain 90 observations and one JPEG. Released offline formats and M9.5 reports still use the complete persisted result.
+
+## Operational geometry
+
+The operator places normalized finite lines and simple polygons over video. The backend evaluates detector-supported track feet. A line count requires a finite-segment crossing between consecutive observed points, confirmed outside the deadband. Zone dwell sums source-aligned time for consecutive observations inside a zone. Missing tracked identities, absent source ordinals, invalid observations, reconnect epochs, and large or nonmonotonic time gaps break continuity. Restricted presence is recorded separately from a proven restricted-zone entry. A new geometry revision starts fresh counters.
+
+Offline geometry is applied to the complete persisted timeline and MOT rows, including analyzed frames with no tracks. Saving the same revision reuses its finished result. Archived video playback and seeking only position evidence. The inherited offline frame-to-video alignment still assumes constant frame rate. Live uses every admitted analyzed frame before preview encoding, independent of WebSocket delivery and recorder availability. The worker checks the active geometry twice per second and applies a revision at the next observed cutover. Evidence gathered before an edit remains attached to the prior revision.
+
+The operational archive uses the same SQLite database and artifact ownership checks as the security service. Each edit, removal, or restoration creates an immutable revision with an author and timestamp. The server commits cumulative metrics, spatial heatmap grids, observation coverage, and deterministically keyed incidents under one run per geometry revision. Live commits roughly once a second and flushes at revision changes and orderly stop. An abrupt worker or storage failure can lose the pending batch. The archive distinguishes server measurements, operator bookmarks and legacy browser evidence. The public client checkpoint route has been removed.
+
+Bookmarks can attach a downscaled JPEG from the same observation. The server validates and re-encodes the JPEG, discards embedded metadata, and serves it to authorized accounts. Notes are editable, and deleting an incident removes the note and image while preventing retry-driven resurrection. Purging the underlying job or recording removes the dependent archive. Geometry applies to the job or live session that owns it.
+
+Reports keep the M9.5 scientific timeline and quantities intact. JSON and CSV include the retained operational archive. CSV places frame-matched incidents beside their measurement rows. PDF adds a bounded operational appendix and up to two retained images. Aggregate metrics continue after the per-artifact incident cap, with omissions recorded explicitly. Server runs stay separate by revision. Live uses the source-aligned session clock and stores both the epoch and analyzed-frame ordinal.
+
+Live camera inference pause closes capture while holding single-stream admission. Resume reconnects the camera and creates a new tracking epoch. Replay and offline inference retain their existing execution controls. Display pause freezes the preview alone, and recorded playback pause stops the media clock.

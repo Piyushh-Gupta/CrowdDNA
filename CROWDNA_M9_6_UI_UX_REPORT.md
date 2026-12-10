@@ -1,0 +1,9 @@
+# M9.6 UI and UX review
+
+The workspace uses a unified warm parchment Light default and charcoal Dark theme controlled centrally through `tokens.css` and `components.css`, eliminating the earlier mixed white-box-in-dark-mode and uppercase monochrome styling across legacy panels. The left navigation rail collapses to icon-only mode and hides cleanly on narrow screens.
+
+Primary actions on Overview lead directly to live monitoring, video upload, replay, and analytical reports. Monitoring surfaces uploaded video analysis results (`IntelligentResultsWorkspace` + `RecordedReview`) in the same workspace with thin, high-contrast bounding boxes that suppress dense `#ID` label occlusion above 25 simultaneous tracks. Live and Replay mode pairs the video stage and synchronized measurement KPIs side-by-side at desktop viewports (`1080×750` and `1440×900`) while collapsing secondary sampling/calibration settings into progressive disclosures.
+
+Events adds search and category filter pills (`All`, `Line Crossings (Exp.)`, `Zone Alerts`, `Bookmarks`) alongside investigation note editing and frame evidence links. Analytics unifies completed video jobs and live recordings with time-window presets (`All`, `First half`, `Second half`, `Peak window`) and theme-safe SVG charts. Reports renders an executive summary, 4 KPI cards, trend chart, significant observation intervals, experimental operational line/zone counters, and `PDF`/`CSV`/`JSON`/`MOT`/`MP4`/`TXT` exports. Settings reflects the actual `YOLOv8s + BoT-SORT` and `CSRNet` pipeline and includes an in-page Light/Dark theme switch.
+
+Headless Edge verification across `data/m96/audit_qa_shots/` covers all nine pages in both Light and Dark themes at `1440×900` and `1080×750` with 0 px horizontal overflow, plus dense `MOT20-05` frame inspection and active live replay. Continuous walkthrough evidence: [SCMS-equivalent demo](data/m96/scms-equivalent-demo.mp4) · [Contact sheet](data/m96/scms-equivalent-contact.jpg).

@@ -1,0 +1,154 @@
+"""Authenticated geometry, measurements, notes and evidence for existing artifacts."""
+
+import io
+from sqlite3 import IntegrityError
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from PIL import Image, UnidentifiedImageError
+from starlette.concurrency import run_in_threadpool
+
+from crowdflow_dna.api.access import actor
+from crowdflow_dna.api.jobs.manager import get_job_manager
+from crowdflow_dna.api.operational_models import ArtifactKind, Bookmark, Checkpoint, GeometryChange, Incident, NoteChange
+from crowdflow_dna.api.operational_runner import analyze_offline
+from crowdflow_dna.api.operational_store import OperationalConflict
+from crowdflow_dna.api.routes.inference import _completed_job, _resolved_mot_rows
+from crowdflow_dna.api.security import Identity, security_store
+from crowdflow_dna.api.storage import artifact_id
+
+router = APIRouter(prefix="/api/operations", tags=["Operations"])
+
+
+def _scope(kind: ArtifactKind, artifact: str, request: Request) -> tuple[str, str, Identity]:
+    identity = actor(request)
+    try:
+        canonical = artifact_id(kind, artifact)
+    except ValueError:
+        raise HTTPException(404, "Artifact not found.") from None
+    if not security_store().permits(identity, kind, canonical):
+        raise HTTPException(404, "Artifact not found.")
+    return kind, canonical, identity
+
+
+@router.get("/incidents")
+def incidents(request: Request, before: float = Query(default=4_102_444_800, gt=0),
+              limit: int = Query(default=100, ge=1, le=200)) -> list[dict]:
+    """List recent incidents for visible artifacts."""
+    identity = actor(request)
+    return security_store().operations.incidents(identity.username, identity.role == "admin", before, limit)
+
+
+@router.get("/{kind}/{artifact}")
+def snapshot(history: bool = False, scope: tuple[str, str, Identity] = Depends(_scope)) -> dict:
+    """Load saved geometry, or the complete operational archive on demand."""
+    return security_store().operations.snapshot(*scope[:2], history=history)
+
+
+@router.get("/{kind}/{artifact}/telemetry")
+def telemetry(scope: tuple[str, str, Identity] = Depends(_scope)) -> dict:
+    """Return the current revision and its most recent authoritative measurements."""
+    store = security_store().operations
+    active = store.latest(*scope[:2])
+    return {"active": active, **store.telemetry(*scope[:2], active["revision"])} if active else {}
+
+
+@router.put("/{kind}/{artifact}/geometry")
+def revise(change: GeometryChange, scope: tuple[str, str, Identity] = Depends(_scope)) -> dict:
+    """Save an audited geometry revision without overwriting historical settings."""
+    try:
+        store = security_store().operations
+        if scope[0] == "live":
+            return store.revise(*scope[:2], scope[2].username, change)
+        manager = get_job_manager()
+        job = _completed_job(scope[1], manager)
+        if job.result is None or not job.result.timeline or job.result.metadata is None:
+            raise OperationalConflict("Complete analyzed observations are required for this job.")
+        saved = store.revise(*scope[:2], scope[2].username, change)
+        if saved["shapes"]:
+            analyze_offline(store, scope[1], saved, job.result, _resolved_mot_rows(job, manager))
+        return saved
+    except OperationalConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except IntegrityError:
+        raise HTTPException(404, "Artifact not found.") from None
+
+
+@router.put("/{kind}/{artifact}/bookmarks", status_code=204)
+def bookmark(payload: Bookmark, scope: tuple[str, str, Identity] = Depends(_scope)) -> Response:
+    """Save an operator frame reference without accepting client-generated counts."""
+    kind, artifact, identity = scope
+    store = security_store().operations
+    try:
+        active = store.latest(kind, artifact)
+        if active is None and payload.expected_revision is None:
+            active = store.revise(kind, artifact, identity.username, GeometryChange(expected_revision=None, shapes=[]))
+        if active is None or payload.expected_revision not in (None, active["revision"]):
+            raise OperationalConflict("Geometry changed. Refresh the observation before bookmarking.")
+        item = Incident(id=payload.id, type="Bookmark", time=payload.time, frame=payload.frame, epoch=payload.epoch)
+        store.checkpoint(kind, artifact, identity.username, Checkpoint(
+            revision=active["revision"], run_id=payload.id, serial=1, first_time=item.time, last_time=item.time,
+            clock="source" if kind == "job" else "session", metrics=[], incidents=[item],
+        ), bookmark=True)
+    except OperationalConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except IntegrityError:
+        raise HTTPException(404, "Artifact not found.") from None
+    return Response(status_code=204)
+
+
+@router.put("/{kind}/{artifact}/incidents/{incident}", status_code=204)
+def note(incident: UUID, payload: NoteChange, scope: tuple[str, str, Identity] = Depends(_scope)) -> Response:
+    """Save an investigation note without altering the original observation."""
+    if not security_store().operations.change_incident(*scope[:2], str(incident), scope[2].username, note=payload.note):
+        raise HTTPException(404, "Incident not found.")
+    return Response(status_code=204)
+
+
+@router.delete("/{kind}/{artifact}/incidents/{incident}", status_code=204)
+def delete_incident(incident: UUID, scope: tuple[str, str, Identity] = Depends(_scope)) -> Response:
+    """Delete the incident content and prevent retry-driven reappearance."""
+    if not security_store().operations.change_incident(*scope[:2], str(incident), scope[2].username, delete=True):
+        raise HTTPException(404, "Incident not found.")
+    return Response(status_code=204)
+
+
+def _normalize_jpeg(payload: bytes) -> bytes:
+    if not payload or len(payload) > 60_000:
+        raise HTTPException(413, "Evidence exceeds the image limit.")
+    try:
+        with Image.open(io.BytesIO(payload), formats=["JPEG"]) as image:
+            if image.width > 640 or image.height > 480:
+                raise HTTPException(422, "Evidence dimensions exceed the image limit.")
+            buffer = io.BytesIO()
+            image.convert("RGB").save(buffer, format="JPEG", quality=75)
+            return buffer.getvalue()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise HTTPException(422, "Evidence must be a valid JPEG.") from None
+
+
+@router.put("/{kind}/{artifact}/incidents/{incident}/evidence", status_code=204)
+async def attach_evidence(
+    incident: UUID, request: Request, scope: tuple[str, str, Identity] = Depends(_scope),
+) -> Response:
+    """Validate and store a bounded JPEG without retaining its embedded metadata."""
+    if request.headers.get("content-type") != "image/jpeg":
+        raise HTTPException(415, "Evidence must be a JPEG.")
+    image = await run_in_threadpool(_normalize_jpeg, await request.body())
+    try:
+        saved = await run_in_threadpool(security_store().operations.change_incident, *scope[:2],
+                                        str(incident), scope[2].username, evidence=image)
+    except OperationalConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    if not saved:
+        raise HTTPException(404, "Incident not found.")
+    return Response(status_code=204)
+
+
+@router.get("/{kind}/{artifact}/incidents/{incident}/evidence")
+def evidence(incident: UUID, scope: tuple[str, str, Identity] = Depends(_scope)) -> Response:
+    """Read retained incident evidence using the artifact's access boundary."""
+    image = security_store().operations.evidence(*scope[:2], str(incident))
+    if image is None:
+        raise HTTPException(404, "Evidence not found.")
+    return Response(image, media_type="image/jpeg")
