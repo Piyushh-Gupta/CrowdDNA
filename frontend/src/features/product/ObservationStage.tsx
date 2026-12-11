@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode
 import { faUsers, faFingerprint, faGaugeHigh, faRightLeft } from '@fortawesome/free-solid-svg-icons';
 import { apiClient } from '../../api/client';
 import { frameEvidence, operationalPath, operationalPut, readTelemetry,
-  type Artifact, type GeometryRevision, type OperationalTelemetry } from './operationalArchive';
+  type Artifact, type GeometryRevision, type HeatmapGrids, type OperationalTelemetry } from './operationalArchive';
 import { foot, validPolygon, type Point, type Shape, type Track } from './operations';
 
 export interface Observation {
@@ -16,6 +16,7 @@ export interface Observation {
   sequence_step?: number;
   tracks: Track[];
   tracks_truncated?: boolean;
+  heatmaps?: HeatmapGrids;
   jpeg?: string;
 }
 
@@ -78,6 +79,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const [visible, setVisible] = useState<Layer[]>(['Tracking', 'Zones']);
   const [paused, setPaused] = useState(false);
   const [held, setHeld] = useState<Observation | null>(null);
+  const [heldHeatmaps, setHeldHeatmaps] = useState<HeatmapGrids>();
   const [shapes, setShapes] = useState<Shape[]>([]);
   const [drawing, setDrawing] = useState<Shape['kind'] | null>(null);
   const [draft, setDraft] = useState<Point[]>([]);
@@ -97,6 +99,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const [saveNotice, setSaveNotice] = useState('');
   const [history, setHistory] = useState<GeometryRevision[]>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const videoOverlay = useRef<HTMLCanvasElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const processed = useRef(0);
   const epoch = useRef<number | undefined>(undefined);
@@ -106,8 +109,11 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const frame = paused ? held : observation;
   const path = artifact ? operationalPath(artifact) : '';
   const canEdit = Boolean(path && recordOperations);
-  const concentration = telemetry.grids?.concentration;
-  const dwell = telemetry.grids?.dwell;
+  const heatmaps = paused ? heldHeatmaps : observation?.heatmaps ?? telemetry.heatmaps;
+  const concentration = heatmaps?.concentration;
+  const dwell = heatmaps?.dwell;
+  const hasConcentration = Boolean(concentration?.some(Boolean));
+  const hasDwell = Boolean(dwell?.some(Boolean));
 
   useEffect(() => {
     if (!path) return;
@@ -185,6 +191,15 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   }, [heatGrid]);
 
   useEffect(() => {
+    const overlay = videoOverlay.current;
+    if (!overlay || !heatLayer) return;
+    const context = overlay.getContext('2d');
+    if (!context) return;
+    context.clearRect(0, 0, overlay.width, overlay.height);
+    context.drawImage(heatLayer, 0, 0);
+  }, [heatLayer, fallbackVideo, frame?.jpeg]);
+
+  useEffect(() => {
     if (!frame?.jpeg) {
       bitmap.current = null;
       return;
@@ -206,7 +221,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
         context.drawImage(image, 0, 0);
         node.dataset.paintedLayers = visible.join(',');
         if (!fresh && !paused) return;
-        if (heatLayer && !paused) context.drawImage(heatLayer, 0, 0, w, h);
+        if (heatLayer) context.drawImage(heatLayer, 0, 0, w, h);
         if (visible.includes('Tracking') && showBoxes) {
           const dense = frame.tracks.length > 25;
           context.save();
@@ -425,8 +440,8 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
       {operationalLayout && <div className="video-switch" aria-label="Video mode">
         <button type="button" className="video-mode" aria-pressed={!heatmap}
           onClick={() => setVisible(prior => prior.filter(layer => !layer.endsWith('eatmap')))}>Live</button>
-        <button type="button" className="video-mode" aria-pressed={heatmap} disabled={!concentration?.length && !dwell?.length}
-          onClick={() => setVisible(prior => prior.some(layer => layer.endsWith('eatmap')) ? prior : [...prior, concentration?.length ? 'Heatmap' : 'Dwell heatmap'])}>Heatmap</button>
+        <button type="button" className="video-mode" aria-pressed={visible.includes('Heatmap')} disabled={!hasConcentration}
+          onClick={() => setVisible(prior => [...prior.filter(layer => !layer.endsWith('eatmap')), 'Heatmap'])}>Heatmap</button>
       </div>}
     </div>
     <div className="m96-viewport" ref={viewport}>
@@ -434,24 +449,34 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
         <canvas ref={canvas} data-testid={live ? 'live-preview' : 'upload-preview'} aria-label="Synchronized frame and overlays"
           aria-hidden={!frame?.jpeg} hidden={!frame?.jpeg} onPointerDown={addPoint} className={drawing ? 'm96-drawing' : ''} />
         {!frame?.jpeg && (fallbackVideo ?? <div className="m96-signal"><span>◎</span><p>Waiting for video</p></div>)}
+        {!frame?.jpeg && fallbackVideo && heatLayer && (
+          <canvas ref={videoOverlay} width={heatLayer.width} height={heatLayer.height}
+            className="monitor-video-heatmap" data-painted-layers={visible.join(',')} aria-hidden="true" />
+        )}
       </div>
     </div>
     <div className="m96-tools control-bar">
       {videoActions}
-      <button type="button" className={`btn btn-secondary btn-sm ${paused ? 'monitor-resume' : 'monitor-pause'}`} disabled={!frame?.jpeg} onClick={() => { setHeld(paused ? null : observation); setPaused(!paused); }}>{paused ? 'Resume preview' : 'Pause preview'}</button>
-      <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg} onClick={() => void fullscreen()}>Fullscreen</button>
+      <button type="button" className={`btn btn-secondary btn-sm ${paused ? 'monitor-resume' : 'monitor-pause'}`} disabled={!frame?.jpeg} onClick={() => {
+        setHeld(paused ? null : observation);
+        setHeldHeatmaps(paused ? undefined : heatmaps);
+        setPaused(!paused);
+      }}>{paused ? 'Resume preview' : 'Pause preview'}</button>
+      <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg && !fallbackVideo} onClick={() => void fullscreen()}>Fullscreen</button>
       <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg} onClick={() => { if (canvas.current) saveScreenshot(canvas.current); }}>Screenshot</button>
       <button type="button" className="btn btn-secondary btn-sm" aria-pressed={!visible.length} onClick={() => setVisible(visible.length ? [] : ['Tracking', 'Zones'])}>Clean video</button>
       {frame && <small>{frame.timestamp_s.toFixed(2)} s {live ? 'session time' : 'source time'}</small>}
     </div>
     {operationalLayout && <details className="overlay-disclosure"><summary>Overlays</summary>
       <div className="m96-tools" aria-label="Preview overlays">{layers.filter(layer => layer !== 'Heatmap').map(layer =>
-        <button key={layer} type="button" className="btn btn-secondary btn-sm" disabled={layer === 'Dwell heatmap' ? !dwell?.length : !frame?.jpeg} aria-pressed={visible.includes(layer)} onClick={() =>
+        <button key={layer} type="button" className="btn btn-secondary btn-sm" disabled={layer === 'Dwell heatmap' ? !hasDwell : !frame?.jpeg} aria-pressed={visible.includes(layer)} onClick={() =>
           setVisible(prior => prior.includes(layer) ? prior.filter(item => item !== layer) :
             [...prior.filter(item => !(layer.endsWith('eatmap') && item.endsWith('eatmap'))), layer])}>{layer}</button>)}</div>
     </details>}
     {!operationalLayout && <div className="m96-tools" aria-label="Preview overlays">
-      {layers.map(layer => <button type="button" className="btn btn-secondary btn-sm" aria-pressed={visible.includes(layer)} key={layer} onClick={() =>
+      {layers.map(layer => <button type="button" className="btn btn-secondary btn-sm"
+        disabled={layer === 'Heatmap' ? !hasConcentration : layer === 'Dwell heatmap' ? !hasDwell : !frame?.jpeg}
+        aria-pressed={visible.includes(layer)} key={layer} onClick={() =>
         setVisible(prior => prior.includes(layer) ? prior.filter(it => it !== layer) : [
           ...prior.filter(item => !(layer.endsWith('eatmap') && item.endsWith('eatmap'))), layer,
         ])}>{layer}</button>)}

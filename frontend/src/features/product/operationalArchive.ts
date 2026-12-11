@@ -16,12 +16,17 @@ export interface OperationalMetric {
   person_seconds: number; forward: number; reverse: number; entries_60s: number; exits_60s: number;
 }
 
+export interface HeatmapGrids {
+  concentration: number[];
+  dwell: number[];
+}
+
 export interface OperationalTelemetry {
   active?: GeometryRevision;
   run?: { observations: number; omitted_incidents: number; finished: boolean; metrics: OperationalMetric[] };
   incidents?: Incident[];
   alerts?: Incident[];
-  grids?: { concentration?: number[]; dwell?: number[] };
+  heatmaps?: HeatmapGrids;
 }
 
 export const operationalPath = (artifact: Artifact) => `/api/operations/${artifact.kind}/${encodeURIComponent(artifact.id)}`;

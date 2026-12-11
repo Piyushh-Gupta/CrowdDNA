@@ -18,9 +18,11 @@ from crowdflow_dna.api.operational_models import (
     Incident,
     NoteChange,
 )
-from crowdflow_dna.api.operational_runner import analyze_offline
+from crowdflow_dna.api.operational_runner import analyze_offline, heatmaps_from_job, heatmaps_from_recording
 from crowdflow_dna.api.operational_store import OperationalConflict
 from crowdflow_dna.api.routes.inference import _completed_job, _resolved_mot_rows
+from crowdflow_dna.api.routes.live import _recording
+from crowdflow_dna.api.schemas.inference import JobStatusEnum
 from crowdflow_dna.api.security import Identity, security_store
 from crowdflow_dna.api.storage import artifact_id
 
@@ -56,10 +58,33 @@ def snapshot(history: bool = False, scope: tuple[str, str, Identity] = Depends(_
 
 @router.get("/{kind}/{artifact}/telemetry")
 def telemetry(scope: tuple[str, str, Identity] = Depends(_scope)) -> dict:
-    """Return the current revision and its most recent authoritative measurements."""
+    """Return revision measurements and independent, authoritative artifact heatmaps."""
+    kind, artifact, _ = scope
     store = security_store().operations
-    active = store.latest(*scope[:2])
-    return {"active": active, **store.telemetry(*scope[:2], active["revision"])} if active else {}
+    active = store.latest(kind, artifact)
+    result = {"active": active, **store.telemetry(kind, artifact, active["revision"])} if active else {}
+    heatmaps = store.heatmaps(kind, artifact)
+    if heatmaps is None:
+        if kind == "job":
+            manager = get_job_manager()
+            job = manager.get_job(artifact)
+            if job and job.status == JobStatusEnum.COMPLETED and job.result and job.result.timeline:
+                tracks = _resolved_mot_rows(job, manager)
+                if tracks:
+                    try:
+                        heatmaps = heatmaps_from_job(job.result, tracks)
+                    except OperationalConflict:
+                        pass
+        else:
+            heatmaps = heatmaps_from_recording(_recording(UUID(artifact)))
+        if heatmaps is not None:
+            try:
+                store.save_heatmaps(kind, artifact, heatmaps)
+            except IntegrityError:
+                raise HTTPException(404, "Artifact not found.") from None
+    if heatmaps is not None:
+        result["heatmaps"] = heatmaps
+    return result
 
 
 @router.put("/{kind}/{artifact}/geometry")

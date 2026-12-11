@@ -13,6 +13,59 @@ EDGE_BAND = 0.008
 GRID_WIDTH, GRID_HEIGHT = 24, 14
 
 
+def _continuous_elapsed(
+    previous: tuple[int, int, float] | None, epoch: int, ordinal: int, time: float, step: int, max_gap: float,
+) -> float:
+    if previous and epoch == previous[0] and ordinal == previous[1] + step:
+        elapsed = time - previous[2]
+        if 0 < elapsed <= max_gap:
+            return elapsed
+    return 0.0
+
+
+class SpatialHeatmaps:
+    """Accumulate bounded image-space concentration and observed person-seconds."""
+
+    def __init__(self) -> None:
+        self.visits = [0] * (GRID_WIDTH * GRID_HEIGHT)
+        self.dwell = [0.0] * (GRID_WIDTH * GRID_HEIGHT)
+        self._previous: tuple[int, int, float] | None = None
+        self._step: int | None = None
+        self._visible: Mapping[int, Point] = {}
+
+    def observe(
+        self, *, ordinal: int, epoch: int, time: float, step: int, max_gap: float,
+        points: Mapping[int, Point], valid: bool,
+    ) -> None:
+        """Count each valid footpoint and integrate only supported adjacent intervals."""
+        if not valid:
+            self._previous = None
+            self._visible = {}
+            return
+        elapsed = (
+            _continuous_elapsed(self._previous, epoch, ordinal, time, step, max_gap)
+            if self._step == step else 0.0
+        )
+        self.accumulate(points, elapsed)
+        self._previous = (epoch, ordinal, time)
+        self._step = step
+
+    def accumulate(self, points: Mapping[int, Point], elapsed: float) -> None:
+        """Add footpoints using an interval verified by the caller."""
+        for identity, point in points.items():
+            cell = min(GRID_HEIGHT - 1, int(point[1] * GRID_HEIGHT)) * GRID_WIDTH + min(
+                GRID_WIDTH - 1, int(point[0] * GRID_WIDTH),
+            )
+            self.visits[cell] += 1
+            if elapsed and identity in self._visible:
+                self.dwell[cell] += elapsed
+        self._visible = points
+
+    def snapshot(self) -> dict[str, list[int] | list[float]]:
+        """Return a detached copy for transport or persistence."""
+        return {"concentration": self.visits.copy(), "dwell": [round(cell, 4) for cell in self.dwell]}
+
+
 def footpoints(tracks: Sequence[Mapping[str, Any]], width: int, height: int) -> dict[int, Point]:
     """Use finite detector-supported track feet, excluding ambiguous duplicate IDs."""
     points: dict[int, Point] = {}
@@ -106,9 +159,9 @@ class OperationalEvaluator:
         self.run_id = run_id
         self.states = {shape.id: ShapeState(Measurement(shape_id=shape.id)) for shape in shapes}
         self.previous: tuple[int, int, float] | None = None
-        self.visible: set[int] = set()
-        self.visits = [0] * (GRID_WIDTH * GRID_HEIGHT)
-        self.dwell = [0.0] * (GRID_WIDTH * GRID_HEIGHT)
+        self.heatmaps = SpatialHeatmaps()
+        self.visits = self.heatmaps.visits
+        self.dwell = self.heatmaps.dwell
 
     @property
     def metrics(self) -> list[Measurement]:
@@ -120,20 +173,10 @@ class OperationalEvaluator:
         max_gap: float, points: Mapping[int, Point], valid: bool = True,
     ) -> list[Incident]:
         """Evaluate an analyzed observation, resetting continuity across skipped or invalid input."""
-        previous = self.previous
-        elapsed = time - previous[2] if previous else 0.0
-        contiguous = bool(valid and previous and epoch == previous[0] and ordinal == previous[1] + step
-                          and 0 < elapsed <= max_gap)
+        elapsed = _continuous_elapsed(self.previous, epoch, ordinal, time, step, max_gap) if valid else 0.0
+        contiguous = bool(elapsed)
         self.previous = (epoch, ordinal, time) if valid else None
-        if valid:
-            for identity, point in points.items():
-                cell = min(GRID_HEIGHT - 1, int(point[1] * GRID_HEIGHT)) * GRID_WIDTH + min(
-                    GRID_WIDTH - 1, int(point[0] * GRID_WIDTH),
-                )
-                self.visits[cell] += 1
-                if contiguous and identity in self.visible:
-                    self.dwell[cell] += elapsed
-        self.visible = set(points) if valid else set()
+        self.heatmaps.accumulate(points if valid else {}, elapsed)
         result: list[Incident] = []
         for shape in self.shapes:
             state = self.states[shape.id]

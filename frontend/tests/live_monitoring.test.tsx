@@ -47,6 +47,9 @@ describe('Live monitoring controls and observations', () => {
       if (url.endsWith('/sessions')) return [] as never;
       if (url === path) return { ...session, state: 'completed', recording: { enabled: true, exports_ready: true, dropped: 0 } } as never;
       if (url === path + '/chart') return { observations: [] } as never;
+      if (url === '/api/operations/live/s1/telemetry') return {
+        heatmaps: { concentration: [2], dwell: [0.1] },
+      } as never;
       throw new Error('Unexpected path ' + url);
     });
     vi.spyOn(apiClient, 'post').mockImplementation(async (url) =>
@@ -111,5 +114,25 @@ describe('Live monitoring controls and observations', () => {
       const link = await screen.findByRole('link', { name: extension.toUpperCase() });
       expect(link.getAttribute('href')).toMatch(new RegExp(path + '/export/' + extension + '$'));
     }
+  });
+
+  it('offers either independent heatmap over archived media without geometry', async () => {
+    const drawImage = vi.fn();
+    const clearRect = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      createRadialGradient: () => ({ addColorStop: vi.fn() }), fillRect: vi.fn(), drawImage, clearRect,
+    } as unknown as CanvasRenderingContext2D);
+    open('/live?session=s1');
+    expect(await screen.findByLabelText('Archived live recording')).toBeInTheDocument();
+    const concentration = await screen.findByRole('button', { name: 'Heatmap' });
+    await waitFor(() => expect(concentration).toBeEnabled());
+    fireEvent.click(concentration);
+    expect(concentration).toHaveAttribute('aria-pressed', 'true');
+    expect(drawImage).toHaveBeenCalled();
+    const dwell = screen.getByRole('button', { name: 'Dwell heatmap' });
+    fireEvent.click(dwell);
+    expect(dwell).toHaveAttribute('aria-pressed', 'true');
+    expect(concentration).toHaveAttribute('aria-pressed', 'false');
+    expect(clearRect).toHaveBeenCalledTimes(2);
   });
 });

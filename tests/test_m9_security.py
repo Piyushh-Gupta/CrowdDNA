@@ -24,7 +24,7 @@ from crowdflow_dna.api.app import create_app
 from crowdflow_dna.api.jobs.manager import JobManager, get_job_manager, set_job_manager
 from crowdflow_dna.api.routes import live
 from crowdflow_dna.api.routes import generated_reports
-from crowdflow_dna.api.schemas.inference import InferenceResultDTO
+from crowdflow_dna.api.schemas.inference import InferenceResultDTO, TimelineEntryDTO, VideoMetadataDTO
 from crowdflow_dna.api.security import COOKIE, SecurityStore, security_store
 from crowdflow_dna.api.security_cli import backup, restore
 from crowdflow_dna.ingestion.process_guard import ProcessWatchdog
@@ -201,6 +201,42 @@ def test_operational_revisions_notes_evidence_and_isolation(secured: TestClient)
     security_store().remove_artifact("live", artifact, "operator-a", "recording_deleted")
     assert secured.get(path).status_code == 404
     assert security_store().operations.snapshot("live", artifact) == {}
+
+
+def test_historical_job_heatmaps_use_sidecar_without_geometry_or_inference(
+    secured: TestClient, tmp_path: Path,
+) -> None:
+    """Backfill archived jobs from retained MOT evidence and preserve ownership."""
+    headers = _login(secured, "operator-a")
+    clip = tmp_path / "sample.mp4"
+    clip.touch()
+    result = InferenceResultDTO(
+        timeline=[TimelineEntryDTO(frame_index=i, source_frame_index=i + 1, timestamp_s=i / 10) for i in range(3)],
+        metadata=VideoMetadataDTO(width=100, height=100, fps=10, frame_count=3, duration_seconds=0.3, sample_rate=1),
+    )
+    job = get_job_manager().submit_job(str(clip), owner="operator-a", task_fn=lambda *_, **__: result)
+    security_store().claim("job", job.job_id, "operator-a")
+    for _ in range(100):
+        if get_job_manager().get_job(job.job_id).status.value == "completed":
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("Historical fixture did not complete.")
+    sidecar = tmp_path / "jobs" / job.job_id / "predictions_mot.txt"
+    sidecar.write_text("1,1,10,10,5,5,1\n2,1,10,10,5,5,1\n", encoding="utf-8")
+    path = f"/api/operations/job/{job.job_id}"
+    first = secured.get(path + "/telemetry")
+    assert first.status_code == 200, first.text
+    assert "active" not in first.json()
+    grids = first.json()["heatmaps"]
+    assert sum(grids["concentration"]) == 2
+    assert sum(grids["dwell"]) == pytest.approx(0.1)
+    shapes = [{"id": str(uuid4()), "kind": "line", "name": "Gate", "points": [[0.5, 0.1], [0.5, 0.9]]}]
+    assert secured.put(path + "/geometry", json={"expected_revision": None, "shapes": shapes},
+                       headers=headers).status_code == 200
+    assert secured.get(path + "/telemetry").json()["heatmaps"] == grids
+    _login(secured, "operator-b")
+    assert secured.get(path + "/telemetry").status_code == 404
 
 
 def test_artifact_migration_and_backup_revoke_copied_sessions(secured: TestClient, tmp_path: Path) -> None:

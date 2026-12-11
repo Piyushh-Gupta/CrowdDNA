@@ -7,9 +7,10 @@ import type { Track } from './operations';
 export function RecordedReview({ job, primary = false }: { job: JobResponse; primary?: boolean }) {
   const [open, setOpen] = useState(false);
   const result = job.result;
-  const source = Boolean(result?.metadata?.fps && result.has_source_video && result.mot_predictions?.length);
+  const source = Boolean(result?.metadata?.fps && result.has_source_video);
   if (!source && !primary) return null;
   if (primary) return source ? <RecordedPlayer job={job} /> : <ObservationStage recorded fresh={false} observation={null}
+    artifact={{ kind: 'job', id: job.job_id }} recordOperations={false}
     kpis={[result?.peak_count, null, null]}
     fallbackVideo={result?.output_video_path ? <video className="monitor-video-fallback" controls preload="metadata"
       src={apiClient.getVideoUrl(job.job_id)} aria-label="Annotated recording" /> : undefined} />;
@@ -96,7 +97,8 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
       onError={() => setError('The original video could not be played by this browser.')}
       onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onTimeUpdate={event => setTime(event.currentTarget.currentTime)} />
     <ObservationStage recorded observation={observation} fresh={Boolean(observation)} artifact={{ kind: 'job', id: job.job_id }}
-      kpis={[observation ? countsByFrame.get(observation.sequence) : null, observation?.tracks.length, null]} recordOperations={account?.role !== 'viewer'}
+      kpis={[observation ? countsByFrame.get(observation.sequence) : null,
+        result.mot_predictions?.length ? observation?.tracks.length : null, null]} recordOperations={account?.role !== 'viewer'}
       videoActions={<>
       <button type="button" className="btn btn-primary" disabled={!duration || Boolean(error)} onClick={() => {
         if (playing) video.current?.pause();

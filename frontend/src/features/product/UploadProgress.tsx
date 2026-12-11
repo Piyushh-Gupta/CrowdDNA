@@ -22,7 +22,9 @@ export function UploadProgress({ jobId }: { jobId: string }) {
         setNotice('');
         if (row) {
           after = row.sequence;
-          setRows(previous => [...previous.slice(-89, -1), ...previous.slice(-1).map(previousRow => ({ ...previousRow, jpeg: undefined, tracks: [] })), row].slice(-90));
+          setRows(previous => [...previous.slice(-89, -1), ...previous.slice(-1).map(previousRow => ({
+            ...previousRow, jpeg: undefined, tracks: [], heatmaps: undefined,
+          })), row].slice(-90));
         }
       } catch {
         if (!controller.signal.aborted) setNotice('Preview temporarily unavailable. The job can continue in the background.');
