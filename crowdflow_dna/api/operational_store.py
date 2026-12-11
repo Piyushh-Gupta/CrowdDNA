@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS ops_run_grids (
     PRIMARY KEY (kind, artifact, run_id),
     FOREIGN KEY (kind, artifact, run_id) REFERENCES ops_runs ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS ops_artifact_heatmaps (
+    kind TEXT NOT NULL, artifact TEXT NOT NULL, grids TEXT NOT NULL,
+    PRIMARY KEY (kind, artifact),
+    FOREIGN KEY (kind, artifact) REFERENCES ownership ON DELETE CASCADE
+);
 """
 
 
@@ -264,6 +269,23 @@ class OperationalStore:
                 (*parameters, limit),
             )
             return [self._incident(row) for row in rows]
+
+    def heatmaps(self, kind: str, artifact: str) -> dict[str, list[int] | list[float]] | None:
+        """Read the authoritative artifact-wide grids independently of geometry."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT grids FROM ops_artifact_heatmaps WHERE kind=? AND artifact=?", (kind, artifact),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_heatmaps(self, kind: str, artifact: str, grids: dict[str, list[int] | list[float]]) -> None:
+        """Replace the artifact's bounded heatmap snapshot."""
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO ops_artifact_heatmaps VALUES (?,?,?) "
+                "ON CONFLICT (kind, artifact) DO UPDATE SET grids=excluded.grids",
+                (kind, artifact, json.dumps(grids)),
+            )
 
     def snapshot(self, kind: str, artifact: str, *, history: bool = True) -> dict[str, Any]:
         """Read the active revision or an internally consistent export snapshot."""

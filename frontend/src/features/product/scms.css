@@ -485,7 +485,8 @@ p { color: var(--muted); }
 .scms .monitor-side-panel, .scms .geometry-scroll { max-block-size: 23rem; overflow: auto; scrollbar-gutter: stable; }
 .scms .geometry-scroll { margin-block-start: .75rem; padding-inline-end: .5rem; }
 .scms .live-grid > .m96-geometry:only-of-type { min-width: 0; }
-.scms .monitor-video-fallback { display: block; width: 100%; aspect-ratio: 16 / 9; }
+.scms .monitor-video-fallback { display: block; width: 100%; aspect-ratio: auto 16 / 9; }
+.scms .m96-frame .monitor-video-heatmap { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .scms .video-panel .m96-signal p { color: #cbd5f2; }
 .scms .video-panel .control-bar .btn-secondary { color: #e5eaff; background: #25304c; border-color: #485574; }
 .scms .video-panel .control-bar .btn-secondary[aria-pressed=true] { background: #625ce1; border-color: #918bff; }

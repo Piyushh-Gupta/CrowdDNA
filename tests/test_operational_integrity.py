@@ -1,13 +1,16 @@
 """Regression checks for authoritative measurements and coverage provenance."""
 
+import json
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
 import pytest
 
+from crowdflow_dna.api.jobs.progress import progress_observer
 from crowdflow_dna.api.operational_measurement import OperationalEvaluator
 from crowdflow_dna.api.operational_models import Checkpoint, GeometryChange, Incident, Shape
-from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis, analyze_offline
+from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis, analyze_offline, heatmaps_from_recording
 from crowdflow_dna.api.operational_store import ServerProgress
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO, TimelineEntryDTO, VideoMetadataDTO
 from crowdflow_dna.api.security import SecurityStore
@@ -139,3 +142,74 @@ def test_recent_alerts_survive_high_volume_ordinary_incidents(tmp_path: Path) ->
     window = store.telemetry("live", artifact, 1)
     assert len(window["incidents"]) == 12
     assert [row["id"] for row in window["alerts"]] == [str(alert.id)]
+
+
+def test_live_heatmaps_continue_through_geometry_edits_and_break_continuity(tmp_path: Path) -> None:
+    """Persist totals without geometry and skip dwell across capture gaps and epoch changes."""
+    security = SecurityStore(tmp_path / "state.sqlite3")
+    owner, artifact = "test-operator", str(uuid4())
+    security.create_user(owner, "operator", "test-password-1234")
+    security.claim("live", artifact, owner)
+    store = security.operations
+    now = 0.0
+    run = LiveOperationalAnalysis(store, artifact, lambda: now)
+    track = {"track_id": 1, "x": 20, "y": 20, "w": 10, "h": 10}
+
+    def feed(frame: int, ordinal: int, epoch: int, *, step: int = 1, valid: bool = True) -> None:
+        run.observe(frame=frame, ordinal=ordinal, epoch=epoch, time=frame / 10, step=step, fps=10,
+                    tracks=[track], width=100, height=100, valid=valid)
+
+    feed(1, 1, 0)
+    feed(2, 2, 0)
+    assert store.latest("live", artifact) is None
+    assert sum(store.heatmaps("live", artifact)["concentration"]) == 1
+    store.revise("live", artifact, owner, GeometryChange(expected_revision=None, shapes=[_line()]))
+    now = 1.0
+    feed(3, 3, 0)
+    feed(3, 3, 0)
+    feed(4, 5, 0)
+    feed(5, 6, 1)
+    feed(6, 8, 1, step=2)
+    feed(7, 10, 1, step=2, valid=False)
+    feed(8, 12, 1, step=2)
+    run.finish()
+    saved = SecurityStore(security.path).operations.heatmaps("live", artifact)
+    assert sum(saved["concentration"]) == 7
+    assert sum(saved["dwell"]) == pytest.approx(0.2)
+
+
+def test_upload_preview_heatmaps_include_throttled_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build provisional grids from analyzed frames even when intermediate JPEGs are skipped."""
+    ticks = iter((0.0, 0.05, 0.1, 0.3))
+    monkeypatch.setattr("crowdflow_dna.api.jobs.progress.monotonic", lambda: next(ticks))
+    previews = []
+    observe = progress_observer(previews.append)
+    image = np.zeros((32, 32, 3), dtype=np.uint8)
+    track = {"track_id": 1, "x": 10, "y": 10, "w": 4, "h": 4}
+    for frame in range(1, 5):
+        observe(image, frame, frame / 10, 1, 10, 1, 1, [track], [])
+    assert [preview["sequence"] for preview in previews] == [1, 4]
+    assert sum(previews[0]["heatmaps"]["concentration"]) == 1
+    assert sum(previews[-1]["heatmaps"]["concentration"]) == 4
+    assert sum(previews[-1]["heatmaps"]["dwell"]) == pytest.approx(0.3)
+
+
+def test_legacy_recording_heatmaps_require_full_cadence_and_rows(tmp_path: Path) -> None:
+    """Use complete stored tracking evidence and decline a recording with missing observations."""
+    summary = {
+        "metrics": {"analyzed_frames": 2}, "config": {"interval": 1, "sampling": "fixed"},
+        "metadata": {"width": 32, "height": 32, "source_fps": 10},
+        "recording": {"exports_ready": True, "dropped": 0},
+    }
+    (tmp_path / "session.json").write_text(json.dumps(summary), encoding="utf-8")
+    rows = [{
+        "observation": index, "source_frame_index": index, "timestamp_s": index / 10,
+        "epoch": 0, "valid": True, "tracks": [{"track_id": 1, "x": 5, "y": 5, "w": 3, "h": 3}],
+    } for index in (1, 2)]
+    log = tmp_path / "observations.jsonl"
+    log.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    grids = heatmaps_from_recording(tmp_path)
+    assert sum(grids["concentration"]) == 2
+    assert sum(grids["dwell"]) == pytest.approx(0.1)
+    log.write_text(json.dumps(rows[0]), encoding="utf-8")
+    assert heatmaps_from_recording(tmp_path) is None

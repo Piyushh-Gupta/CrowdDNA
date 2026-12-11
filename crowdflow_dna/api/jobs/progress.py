@@ -9,6 +9,8 @@ from typing import Any
 import cv2
 import numpy as np
 
+from crowdflow_dna.api.operational_measurement import SpatialHeatmaps, footpoints
+
 logger = logging.getLogger(__name__)
 
 
@@ -17,6 +19,7 @@ def progress_observer(
 ) -> Callable[..., None]:
     """Encode at most five small synchronized observations per second."""
     last = float("-inf")
+    heatmaps = SpatialHeatmaps()
 
     def observe(
         frame: np.ndarray,
@@ -30,12 +33,18 @@ def progress_observer(
         indicators: list[Any],
     ) -> None:
         nonlocal last
+        height, width = frame.shape[:2]
+        if source_fps > 0:
+            heatmaps.observe(
+                ordinal=source_index, epoch=0, time=source_time, step=sample_rate, max_gap=1.75 * sample_rate / source_fps,
+                points=footpoints(tracks, width, height) if detections is not None else {},
+                valid=detections is not None,
+            )
         now = monotonic()
         if now - last < 0.2:
             return
         last = now
         try:
-            height, width = frame.shape[:2]
             scale = min(1, 800 / width, 450 / height)
             preview = cv2.resize(
                 frame, (max(1, round(width * scale)), max(1, round(height * scale))),
@@ -54,6 +63,7 @@ def progress_observer(
                 "active_tracks": active_tracks,
                 "tracks": tracks[:512],
                 "tracks_truncated": len(tracks) > 512,
+                "heatmaps": heatmaps.snapshot(),
                 "jpeg": b64encode(jpeg).decode("ascii"),
                 "findings": [{
                     "name": indicator.name,
