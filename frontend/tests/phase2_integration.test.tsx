@@ -123,7 +123,7 @@ describe('Phase 2 Product Experience & Real Backend Integration', () => {
 
     expect(await screen.findByTestId('analytics-page')).toBeInTheDocument();
     expect((await screen.findAllByText(/UNVALIDATED_EXPERIMENTAL_HEURISTIC/i)).length).toBeGreaterThan(0);
-    expect(await screen.findByText(/Headcount & CSRNet Density Curve/i)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Occupancy over time' })).toBeVisible();
     expect(await screen.findByText(/Raw YOLO Detections \(pedestrian_count\)/i)).toBeInTheDocument();
     expect(await screen.findByText(/Active Persistent Tracks \(active_tracks\)/i)).toBeInTheDocument();
   });
@@ -138,6 +138,9 @@ describe('Phase 2 Product Experience & Real Backend Integration', () => {
     );
 
     expect(await screen.findByTestId('analytics-empty-state')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Time window preset' })).toBeVisible();
+    expect(screen.getByRole('combobox', { name: 'Select completed session for analytics' })).toBeDisabled();
+    expect(screen.getByRole('heading', { name: 'Selected window' })).toBeVisible();
   });
 
   it('SpatialIntelligencePage enforces IMAGE_PROXY disclosure when calibration is false', async () => {

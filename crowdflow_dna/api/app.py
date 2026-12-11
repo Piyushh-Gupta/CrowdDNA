@@ -26,6 +26,7 @@ from crowdflow_dna.api.jobs.manager import stop_offline_jobs
 from crowdflow_dna.api.routes.inference import router as inference_router
 from crowdflow_dna.api.routes.live import router as live_router, stop_live_sessions
 from crowdflow_dna.api.routes.security import router as security_router
+from crowdflow_dna.api.routes.generated_reports import router as generated_reports_router
 from crowdflow_dna.api.routes.operations import router as operations_router
 from crowdflow_dna.api.routes.system import router as system_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
@@ -246,6 +247,7 @@ def create_app(
     app.include_router(live_router)
     app.include_router(security_router)
     app.include_router(operations_router)
+    app.include_router(generated_reports_router)
     application_lifespan = app.router.lifespan_context
 
     @asynccontextmanager

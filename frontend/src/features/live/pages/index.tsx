@@ -1,6 +1,6 @@
 import { useAuth } from '../../../providers/AuthProvider';
-import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { apiClient, buildUrl } from '../../../api/client';
 import type { CombinedDiagnosticReport } from '../../../api/types';
 import { SubBar } from '../../../components/layout/SubBar';
@@ -73,14 +73,15 @@ function RollingChart({ rows }: { rows: Measurement[] }) {
   );
 }
 
-export function LiveMonitorPage() {
+export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } = {}) {
   const { account } = useAuth();
   const viewer = account?.role === "viewer";
   const [params] = useSearchParams();
   const archivedId = params.get('session');
-  const replaySource = params.get('source') === 'replay';
+  const sourceKind = params.get('source');
   const [sources, setSources] = useState<LiveSource[]>([]);
   const [source, setSource] = useState('');
+  const [sourceRefresh, setSourceRefresh] = useState(0);
   const [mode, setMode] = useState('discrete_tracking');
   const [sampling, setSampling] = useState('fixed');
   const [interval, setInterval] = useState(3);
@@ -110,7 +111,11 @@ export function LiveMonitorPage() {
   useEffect(() => {
     const controller = new AbortController();
     apiClient.get<LiveSource[]>(endpoint + '/sources', controller.signal).then((available) => {
-      const matching = available.filter(item => replaySource ? item.kind === 'replay' : params.get('source') !== 'camera' || item.kind !== 'replay');
+      const matching = available.filter(item => {
+        if (sourceKind === 'camera') return item.kind !== 'replay';
+        if (sourceKind === 'local') return item.kind === 'webcam';
+        return !sourceKind || item.kind === sourceKind;
+      });
       setSources(matching);
       setSource(prior => matching.some(item => item.id === prior) ? prior : matching[0]?.id ?? '');
     }).catch((cause: Error) => { if (!controller.signal.aborted) setError(cause.message); });
@@ -121,7 +126,7 @@ export function LiveMonitorPage() {
       }
     }).catch(() => {});
     return () => controller.abort();
-  }, [archivedId, params, replaySource]);
+  }, [archivedId, sourceKind, sourceRefresh]);
 
   useEffect(() => {
     if (!archivedId) {
@@ -177,6 +182,10 @@ export function LiveMonitorPage() {
     observed_interval_s: (current?.metrics.effective_interval ?? interval) / (current?.metadata.source_fps || 25),
   } : null;
 
+  const validSessionSettings = Number.isInteger(interval) && interval >= 1 && interval <= 30 &&
+    timeout >= 1 && timeout <= 30 && (!record || (Number.isInteger(recordSeconds) && recordSeconds >= 1 && recordSeconds <= 1800)) &&
+    persistence >= 0 && persistence <= 30 && hysteresis >= 0 && hysteresis <= 30 && cooldown >= 0 && cooldown <= 300;
+
   async function action(type: 'start' | 'stop' | 'reconnect' | 'pause' | 'resume') {
     if (operation.current) return;
     operation.current = true;
@@ -218,39 +227,76 @@ export function LiveMonitorPage() {
   const dropped = current?.metrics.dropped_frames;
   const expired = current?.metrics.expired_before_analysis;
   const overwritten = dropped == null ? '—' : dropped - (expired ?? 0);
+  const streamActions = <>
+    <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping' || status === 'paused'} onClick={() => void action('reconnect')}>Reconnect</button>
+            {current?.source.kind !== 'replay' && active && <button className="btn btn-secondary"
+              disabled={viewer || busy || status === 'stopping'} onClick={() => void action(status === 'paused' ? 'resume' : 'pause')}>
+              {status === 'paused' ? 'Resume inference' : 'Pause inference'}
+            </button>}
+            <button className="btn btn-secondary monitor-stop" disabled={viewer || !active || busy || status === 'stopping'} onClick={() => void action('stop')}>Stop</button>
+  </>;
+  const outlook = <section className="panel live-outlook"><h2>Live occupancy outlook</h2><RollingChart rows={observations} /></section>;
+  const measurements = (
+    <section className="live-measurements" aria-label="Current measurements">
+      {!sourcePicker && <div className="live-kpis">
+        <MetricCard label="Real-time Headcount" value={data?.estimated_count ?? '—'} />
+        <MetricCard label="Active tracks" value={data?.active_tracks ?? '—'} />
+      </div>}
+          <details className="m96-disclosure live-telemetry" open={!sourcePicker || undefined}><summary>Observation details</summary>
+          {data?.insight && (
+            <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', borderLeft: '3px solid var(--color-primary)', background: 'var(--color-surface)' }} data-testid="live-observation-insight">
+              <div style={{ fontSize: '13.5px', fontWeight: 600 }}>{data.insight.headline}</div>
+              <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.what_changed} · {data.insight.temporal_status}</div>
+              <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.caveat}</div>
+            </div>
+          )}
+          <p>Flow Alignment Order {data?.window?.mean_flow_order_param?.toFixed(2) ?? '—'} · BBox union coverage {data?.regions[0]?.bbox_union_coverage_proxy != null ? (100 * data.regions[0].bbox_union_coverage_proxy).toFixed(1) + '%' : '—'}</p>
+          <p>{data?.density_mode === 'PHYSICAL' ? `${data.physical_density_m2 ?? '—'} pedestrians/m²` : 'Image-space measurements · physical calibration required'}</p>
+          <p className="live-muted">Analyzed {current?.metrics.analyzed_fps ?? '—'} FPS · capture {current?.metrics.receipt_fps ?? '—'} FPS · interval {current?.metrics.effective_interval ?? '—'} · planned skips {current?.metrics.sampling_skips ?? '—'} · overload drops {overwritten} · expired {expired ?? '—'}</p>
+          <p className="live-muted">Capture to result {frame?.latency_ms ?? '—'} ms · freshness {fresh ? `${age?.toFixed(0)} ms` : 'Unavailable'} · RAM {current?.metrics.rss_mib?.toFixed(0) ?? '—'} MiB · VRAM {current?.metrics.vram_mib?.toFixed(0) ?? '—'} MiB</p>
+          {data?.observed_interval_s != null && <p className="live-muted">Last observation interval {data.observed_interval_s.toFixed(3)} s</p>}
+          {(current?.config.counting_mode ?? mode) !== 'discrete_tracking' && (
+            <p className="live-muted">CSRNet {data?.density_map_count?.toFixed(2) ?? '—'} ·
+              {data?.density_observed_at ? ` captured ${new Date(data.density_observed_at * 1000).toLocaleTimeString()}` : ' awaiting a fresh estimate'}</p>
+          )}
+          </details>
+        </section>
+  );
   return (
     <div className="live-page" data-testid="live-monitor-page">
-      <SubBar breadcrumbs={['CrowdDNA', 'Live Monitor']} title="Live Telemetry & Spatial Monitor"
+      {!sourcePicker && <SubBar breadcrumbs={['CrowdDNA', 'Live Monitor']} title="Live Telemetry & Spatial Monitor"
         stationName={current?.source.id ?? 'Local workstation'}
         runtimeInfo={current?.metadata.detector_device?.toUpperCase() ?? 'Awaiting session'}
-        syncInfo={status} />
+        syncInfo={status} />}
       {error && <div className="callout callout-warning" role="alert">{error}</div>}
-      <section className="surface-panel live-panel live-controls">
-        <div className="live-fields">
+      <section className="surface-panel live-panel live-controls source-panel">
+        {sourcePicker && <div className="panel-heading"><div><h2>Camera source</h2><p>Choose an enrolled source and start monitoring.</p></div></div>}
+        <div className="live-fields source-config">
+          {sourcePicker}
           <label>Source<select value={source} onChange={(e) => setSource(e.target.value)} disabled={viewer || active}>
             {!sources.length && <option value="">No sources enrolled</option>}
             {sources.map((item) => <option key={item.id} value={item.id}>{item.id} · {item.kind}</option>)}
           </select></label>
-          <label>Counting mode<select value={mode} onChange={(e) => setMode(e.target.value)} disabled={viewer || active}>
+          <div className="live-actions" style={{ justifyContent: 'flex-end' }}>
+            <button className="btn btn-primary" disabled={viewer || active || busy || !source || !validSessionSettings} onClick={() => void action('start')}>Start</button>
+            {!sourcePicker && streamActions}
+          </div>
+        </div>
+        {!validSessionSettings && <p className="callout callout-warning" role="status">Enter values within the displayed session setting ranges.</p>}
+        {sampling === 'adaptive' && <p className="callout callout-warning">
+          Adaptive sampling failed the dense hybrid count and indicator parity checks. Notifications are disabled.
+        </p>}
+        <details className="m96-disclosure">
+          <summary>Calibration and observation settings</summary>
+          <div className="live-options">
+            <label>Counting mode<select value={mode} onChange={(e) => setMode(e.target.value)} disabled={viewer || active}>
             <option value="discrete_tracking">Discrete tracking (YOLOv8s + BoT-SORT)</option><option value="hybrid">Hybrid (YOLOv8s + CSRNet)</option>
             <option value="standalone_density">Standalone density (CSRNet)</option>
           </select></label>
           <label>Sampling<select value={sampling} onChange={(e) => setSampling(e.target.value)} disabled={viewer || active}>
             <option value="fixed">Fixed (operational)</option><option value="adaptive">Adaptive (experimental, parity failed)</option>
           </select></label>
-          <div className="live-actions" style={{ justifyContent: 'flex-end' }}>
-            <button className="btn btn-primary" disabled={viewer || active || busy || !source} onClick={() => void action('start')}>Start</button>
-            <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping' || status === 'paused'} onClick={() => void action('reconnect')}>Reconnect</button>
-            {current?.source.kind !== 'replay' && active && <button className="btn btn-secondary"
-              disabled={viewer || busy || status === 'stopping'} onClick={() => void action(status === 'paused' ? 'resume' : 'pause')}>
-              {status === 'paused' ? 'Resume inference' : 'Pause inference'}
-            </button>}
-            <button className="btn btn-secondary" disabled={viewer || !active || busy || status === 'stopping'} onClick={() => void action('stop')}>Stop</button>
           </div>
-        </div>
-        {sampling === 'adaptive' && <p className="callout callout-warning">
-          Adaptive sampling failed the dense hybrid count and indicator parity checks. Notifications are disabled.
-        </p>}
         <div className="live-actions" style={{ justifyContent: 'space-between', paddingTop: '2px' }}>
           <div className="live-actions">
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} disabled={viewer || active} /> Loop replay</label>
@@ -260,8 +306,6 @@ export function LiveMonitorPage() {
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}><input type="checkbox" checked={showBoxes} onChange={(e) => setShowBoxes(e.target.checked)} /> Show track boxes</label>
           </div>
         </div>
-        <details className="m96-disclosure">
-          <summary>Calibration and observation settings</summary>
           <div className="live-actions" aria-label="Fixed sampling presets" style={{ marginBottom: '8px' }}>
             <button type="button" className="btn btn-secondary btn-sm" disabled={viewer || active}
               onClick={() => { setMode('discrete_tracking'); setSampling('fixed'); setInterval(3); }}>Fixed tracking</button>
@@ -286,56 +330,46 @@ export function LiveMonitorPage() {
           <p className="live-muted">Leave blank for image-space measurements. Supply verified ground-plane control points for metric density (ped/m²).</p>
         </details>
       </section>
-      <div className="live-pair">
-        <ObservationStage key={current?.id ?? 'idle'} live fresh={fresh} showBoxes={showBoxes} recordOperations={!viewer}
-          artifact={current ? { kind: 'live', id: current.id } : undefined} observation={preview} />
-        <section className="surface-panel live-panel" aria-label="Current measurements">
-          <h2>Current measurements</h2>
-          <div className="live-kpis">
-            <MetricCard label="Real-time Headcount" value={data?.estimated_count ?? '—'} />
-            <MetricCard label="Active tracks" value={data?.active_tracks ?? '—'} />
-            <MetricCard label="Flow Alignment Order" value={data?.window?.mean_flow_order_param?.toFixed(2) ?? '—'} />
-            <MetricCard label="BBox union coverage" value={data?.regions[0]?.bbox_union_coverage_proxy != null ? (100 * data.regions[0].bbox_union_coverage_proxy).toFixed(1) + '%' : '—'} />
-          </div>
-          {data?.insight && (
-            <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--color-border-subtle)', borderLeft: '3px solid var(--color-primary)', background: 'var(--color-surface)' }} data-testid="live-observation-insight">
-              <div style={{ fontSize: '13.5px', fontWeight: 600 }}>{data.insight.headline}</div>
-              <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.what_changed} · {data.insight.temporal_status}</div>
-              <div className="live-muted" style={{ marginTop: '2px' }}>{data.insight.caveat}</div>
-            </div>
-          )}
-          <p>{data?.density_mode === 'PHYSICAL' ? `${data.physical_density_m2 ?? '—'} pedestrians/m²` : 'Image-space measurements · physical calibration required'}</p>
-          <p className="live-muted">Analyzed {current?.metrics.analyzed_fps ?? '—'} FPS · capture {current?.metrics.receipt_fps ?? '—'} FPS · interval {current?.metrics.effective_interval ?? '—'} · planned skips {current?.metrics.sampling_skips ?? '—'} · overload drops {overwritten} · expired {expired ?? '—'}</p>
-          <p className="live-muted">Capture to result {frame?.latency_ms ?? '—'} ms · freshness {fresh ? `${age?.toFixed(0)} ms` : 'Unavailable'} · RAM {current?.metrics.rss_mib?.toFixed(0) ?? '—'} MiB · VRAM {current?.metrics.vram_mib?.toFixed(0) ?? '—'} MiB</p>
-          {data?.observed_interval_s != null && <p className="live-muted">Last observation interval {data.observed_interval_s.toFixed(3)} s</p>}
-          {(current?.config.counting_mode ?? mode) !== 'discrete_tracking' && (
-            <p className="live-muted">CSRNet {data?.density_map_count?.toFixed(2) ?? '—'} ·
-              {data?.density_observed_at ? ` captured ${new Date(data.density_observed_at * 1000).toLocaleTimeString()}` : ' awaiting a fresh estimate'}</p>
-          )}
-        </section>
-      </div>
-      <div className="live-pair">
-        <section className="surface-panel live-panel"><h2>Rolling headcount</h2><RollingChart rows={observations} /></section>
-        <section className="surface-panel live-panel"><h2>Experimental crowd observations</h2>
+      {sourcePicker && <section className="panel camera-workspace">
+        <div className="panel-heading"><div><h2>Camera workspace</h2><p>One live source can run at a time.</p></div>
+          <button type="button" className="text-button" onClick={() => setSourceRefresh(value => value + 1)}>Refresh sources</button>
+        </div>
+        <div className="camera-list">
+          {current ? <div className="camera-card active" aria-live="polite"><span className="camera-state">{status}</span>
+            <b>{current.source.id}</b><small>{current.source.kind}</small></div> :
+            <p>No source connected.</p>}
+        </div>
+      </section>}
+      {!sourcePicker && measurements}
+        <ObservationStage key={current?.id ?? 'idle'} live operationalLayout={Boolean(sourcePicker)} fresh={fresh} showBoxes={showBoxes} recordOperations={!viewer}
+          artifact={current ? { kind: 'live', id: current.id } : undefined} observation={preview}
+          videoActions={sourcePicker ? streamActions : undefined}
+          kpis={[data?.estimated_count, data?.active_tracks, current?.metrics.analyzed_fps?.toFixed(1)]}
+          measurements={sourcePicker ? measurements : undefined} outlook={sourcePicker ? outlook : undefined} />
+      <div className={sourcePicker ? undefined : "live-pair"}>
+        {!sourcePicker && outlook}
+        <details className="surface-panel live-panel m96-disclosure" open={!sourcePicker || undefined}><summary>Experimental crowd observations</summary>
           <p className="live-muted">Independent behavioral validation is pending.</p>
           <ul className="live-list">{events.map((entry, i) => (
             <li key={`${entry.captured_at ?? entry.at}-${i}`}><time>{new Date(1000 * (entry.captured_at ?? entry.at ?? 0)).toLocaleTimeString()}</time>
               {entry.indicator ? <details><summary>{entry.indicator.name} · {entry.indicator.state}</summary>
                 <p>{entry.indicator.explanation}</p></details> : <span>{entry.state} {entry.detail ?? ''}</span>}</li>
           ))}</ul>
-        </section>
+        </details>
       </div>
-      {data && <section className="surface-panel live-panel"><h2>Indicator evidence</h2>
+      {data && <details className="m96-disclosure"><summary>Indicator evidence</summary>
         {data.indicators.map((indicator) => <details key={indicator.indicator_id}>
           <summary>{indicator.name} · {indicator.state}</summary><p>{indicator.explanation}</p>
           <p className="live-muted">{String(indicator.metadata?.evidence_level ?? indicator.validation_status ?? '')}</p>
         </details>)}
-      </section>}
+      </details>}
       {current?.recording.enabled && <section className="surface-panel live-panel"><h2>Recording</h2>
         <p>{current.recording.limited_reason ?? (current.recording.exports_ready ? 'Recording ready' : 'Recording analyzed observations')}</p>
-        {current.recording.exports_ready && <div className="live-actions">{exports.map((ext) => (
-          <a className="btn btn-secondary" key={ext} href={buildUrl(sessionPath(current.id) + '/export/' + ext)} download>{ext.toUpperCase()}</a>
-        ))}</div>}
+        {current.recording.exports_ready && (sourcePicker ?
+          <Link className="btn btn-secondary" to={`/reports?session=${current.id}`}>Reports and downloads</Link> :
+          <div className="live-actions">{exports.map(ext =>
+            <a className="btn btn-secondary" key={ext} href={buildUrl(sessionPath(current.id) + '/export/' + ext)} download>{ext.toUpperCase()}</a>
+          )}</div>)}
       </section>}
       {archivedReport && <section className="surface-panel live-panel" data-testid="live-recording-report"><h2>Recording Intelligence Summary</h2>
         <p>{archivedReport.executive_summary}</p>

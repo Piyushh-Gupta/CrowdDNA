@@ -2,26 +2,28 @@
 
 from __future__ import annotations
 
-from io import BytesIO
 import os
-from pathlib import Path
-from socket import socketpair
 import subprocess
 import sys
 import tempfile
-from threading import Event
 import time
 from collections.abc import Iterator
+from io import BytesIO
+from pathlib import Path
+from socket import socketpair
+from threading import Event
 from uuid import uuid4
 
 import pytest
+from fastapi import Response
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 from PIL import Image
+from starlette.websockets import WebSocketDisconnect
 
 from crowdflow_dna.api.app import create_app
 from crowdflow_dna.api.jobs.manager import JobManager, get_job_manager, set_job_manager
 from crowdflow_dna.api.routes import live
+from crowdflow_dna.api.routes import generated_reports
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO
 from crowdflow_dna.api.security import COOKIE, SecurityStore, security_store
 from crowdflow_dna.api.security_cli import backup, restore
@@ -227,6 +229,78 @@ def test_artifact_migration_and_backup_revoke_copied_sessions(secured: TestClien
     (target / "manifest.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="checksum"):
         restore(target, tmp_path / "damaged.sqlite3")
+
+
+def test_incident_cursor_includes_timestamp_ties_and_preserves_ownership(secured: TestClient) -> None:
+    """Return every owned incident once when multiple records share a timestamp."""
+    expected: set[str] = set()
+    for username, count in (("operator-a", 3), ("operator-b", 1)):
+        headers = _login(secured, username)
+        artifact = str(uuid4())
+        security_store().claim("live", artifact, username)
+        path = f"/api/operations/live/{artifact}"
+        response = secured.put(path + "/geometry", json={"expected_revision": None, "shapes": []}, headers=headers)
+        assert response.status_code == 200, response.text
+        for frame in range(1, count + 1):
+            incident = str(uuid4())
+            response = secured.put(path + "/bookmarks", headers=headers, json={
+                "id": incident, "expected_revision": 1, "time": frame, "frame": frame,
+            })
+            assert response.status_code == 204, response.text
+            if username == "operator-a":
+                expected.add(incident)
+    with security_store().operations.connect() as db:
+        db.execute("UPDATE ops_incidents SET created_at=100")
+
+    _login(secured, "operator-a")
+    path = "/api/operations/incidents"
+    params: dict[str, str | int | float] = {"limit": 1}
+    seen = []
+    for _ in range(3):
+        response = secured.get(path, params=params)
+        assert response.status_code == 200, response.text
+        row, = response.json()
+        seen.append(row["id"])
+        params.update(before=row["created_at"], before_key=f'{row["kind"]}/{row["artifact"]}/{row["id"]}')
+    assert len(seen) == len(expected) and set(seen) == expected
+    assert secured.get(path, params=params).json() == []
+    assert secured.get(path, params={"before": 100}).json() == []
+
+
+def test_generated_report_history_is_private_bounded_and_removed_on_purge(
+    secured: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Serve stored bytes, enforce authorization and evict reports at the retention limit."""
+    monkeypatch.setattr(generated_reports, "_render", lambda *_: Response(b"%PDF-1.7 mark"))
+    monkeypatch.setattr("crowdflow_dna.api.generated_reports.REPORTS_PER_ACCOUNT", 2)
+    store = security_store()
+    artifact = str(uuid4())
+    store.claim("job", artifact, "operator-a")
+    payload = {"kind": "job", "artifact": artifact, "format": "pdf"}
+    path = "/api/reports"
+    headers = _login(secured, "operator-a")
+    assert secured.post(path, json=payload).status_code == 403
+    saved = []
+    for _ in range(3):
+        response = secured.post(path, json=payload, headers=headers)
+        assert response.status_code == 201, response.text
+        saved.append(response.json()["id"])
+    assert [row["id"] for row in secured.get(path).json()] == saved[:0:-1]
+    assert secured.get(f"{path}/{saved[0]}").status_code == 404
+    download = f"{path}/{saved[-1]}"
+    assert secured.get(download).content == b"%PDF-1.7 mark"
+
+    headers = _login(secured, "operator-b")
+    assert secured.get(path).json() == []
+    assert secured.get(download).status_code == 404
+    assert secured.post(path, json=payload, headers=headers).status_code == 404
+    headers = _login(secured, "viewer-test")
+    assert secured.post(path, json=payload, headers=headers).status_code == 403
+
+    _login(secured, "operator-a")
+    store.remove_artifact("job", artifact, "operator-a", "fixture_purge")
+    assert secured.get(path).json() == []
+    assert secured.get(download).status_code == 404
 
 
 def test_endpoint_policy_and_redirect_free_relay(monkeypatch: pytest.MonkeyPatch) -> None:

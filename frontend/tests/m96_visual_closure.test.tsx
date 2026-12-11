@@ -111,10 +111,12 @@ describe('M9.6 Visual Acceptance Closure Frontend Checks', () => {
       </MemoryRouter>,
     );
 
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate report' })).toBeEnabled());
+    fireEvent.click(screen.getByText('Report findings and scientific evidence'));
     expect(await screen.findByText(/Observed up to 145 tracked pedestrians/i)).toBeVisible();
     expect(screen.getByText('112.4')).toBeVisible();
-    expect(screen.getByRole('link', { name: 'PDF' })).toBeVisible();
-    expect(screen.getByRole('link', { name: 'MP4' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Generated reports' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'PDF' })).not.toBeInTheDocument();
   });
 
   it('filters Events across line crossings, zone alerts, and bookmarks', async () => {

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { faUsers, faFingerprint, faGaugeHigh, faRightLeft } from '@fortawesome/free-solid-svg-icons';
 import { apiClient } from '../../api/client';
 import { frameEvidence, operationalPath, operationalPut, readTelemetry,
   type Artifact, type GeometryRevision, type OperationalTelemetry } from './operationalArchive';
@@ -18,6 +19,31 @@ export interface Observation {
   jpeg?: string;
 }
 
+const kpiDefinitions = [
+  ['Current occupancy', faUsers, 'green'],
+  ['Tracked people', faFingerprint, 'blue'],
+  ['Processing FPS', faGaugeHigh, 'violet'],
+  ['Crossing count', faRightLeft, 'amber'],
+] as const;
+
+function OperationalKpis({ values }: { values: [ReactNode, ReactNode, ReactNode, ReactNode] }) {
+  return <div className="metric-grid monitor-metrics">
+    {kpiDefinitions.map(([label, icon, tone], index) => {
+      const [width, height, , , paths] = icon.icon;
+      return <div className="metric-card" key={label}>
+        <span className={`metric-icon ${tone}`}>
+          <svg className="scms-icon" aria-hidden="true" viewBox={`0 0 ${width} ${height}`}>
+            {(typeof paths === 'string' ? [paths] : paths).map(path => <path key={path} d={path} />)}
+          </svg>
+        </span>
+        <div><small>{label}</small><strong>{values[index] ?? '—'}</strong>
+          {index === 3 && <em>A → B / B → A</em>}
+        </div>
+      </div>;
+    })}
+  </div>;
+}
+
 function saveScreenshot(canvas: HTMLCanvasElement) {
   canvas.toBlob(blob => {
     if (!blob) return;
@@ -33,7 +59,7 @@ function saveScreenshot(canvas: HTMLCanvasElement) {
 const layers = ['Tracking', 'Zones', 'Heatmap', 'Dwell heatmap', 'Trajectories', 'Direction'] as const;
 type Layer = typeof layers[number];
 
-export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true }: {
+export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo }: {
   observation: Observation | null;
   fresh: boolean;
   artifact?: Artifact;
@@ -41,6 +67,13 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   recorded?: boolean;
   showBoxes?: boolean;
   recordOperations?: boolean;
+  operationalLayout?: boolean;
+  videoActions?: ReactNode;
+  measurements?: ReactNode;
+  outlook?: ReactNode;
+  kpis?: [ReactNode, ReactNode, ReactNode];
+  sidebar?: ReactNode;
+  fallbackVideo?: ReactNode;
 }) {
   const [visible, setVisible] = useState<Layer[]>(['Tracking', 'Zones']);
   const [paused, setPaused] = useState(false);
@@ -128,6 +161,29 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
     }
   }, [observation, fresh, live]);
 
+  const heatGrid = visible.includes('Dwell heatmap') ? dwell : visible.includes('Heatmap') ? concentration : undefined;
+  const heatLayer = useMemo(() => {
+    if (!heatGrid?.some(Boolean)) return null;
+    const layer = document.createElement('canvas');
+    layer.width = 384;
+    layer.height = 224;
+    const context = layer.getContext('2d');
+    if (!context) return null;
+    const peak = Math.max(0.001, ...heatGrid);
+    const radius = layer.width / 17;
+    heatGrid.forEach((value, index) => {
+      if (!value) return;
+      const x = (index % 24 + 0.5) * layer.width / 24;
+      const y = (Math.floor(index / 24) + 0.5) * layer.height / 14;
+      const gradient = context.createRadialGradient(x, y, 0, x, y, radius);
+      gradient.addColorStop(0, `rgba(255, ${87 - 24 * value / peak}, 64, ${0.65 * value / peak})`);
+      gradient.addColorStop(1, 'transparent');
+      context.fillStyle = gradient;
+      context.fillRect(x - radius, y - radius, 2 * radius, 2 * radius);
+    });
+    return layer;
+  }, [heatGrid]);
+
   useEffect(() => {
     if (!frame?.jpeg) {
       bitmap.current = null;
@@ -143,32 +199,18 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
         const node = canvas.current;
         const context = node?.getContext('2d');
         if (!active || !node || !context) return;
-        node.width = image.naturalWidth;
-        node.height = image.naturalHeight;
+        if (node.width !== image.naturalWidth) node.width = image.naturalWidth;
+        if (node.height !== image.naturalHeight) node.height = image.naturalHeight;
         const { width: w, height: h } = node;
         const px = (point: Point): [number, number] => [point[0] * w, point[1] * h];
         context.drawImage(image, 0, 0);
         node.dataset.paintedLayers = visible.join(',');
         if (!fresh && !paused) return;
-        if ((visible.includes('Heatmap') || visible.includes('Dwell heatmap')) && !paused) {
-          const grid = (visible.includes('Dwell heatmap') ? dwell : concentration) ?? [];
-          const peak = Math.max(0.001, ...grid);
-          grid.forEach((value, index) => {
-            if (!value) return;
-            const x = (index % 24 + 0.5) * w / 24;
-            const y = (Math.floor(index / 24) + 0.5) * h / 14;
-            const radius = w / 17;
-            const gradient = context.createRadialGradient(x, y, 0, x, y, radius);
-            gradient.addColorStop(0, `rgba(255, ${170 - 100 * value / peak}, 12, ${0.65 * value / peak})`);
-            gradient.addColorStop(1, 'transparent');
-            context.fillStyle = gradient;
-            context.fillRect(x - radius, y - radius, 2 * radius, 2 * radius);
-          });
-        }
+        if (heatLayer && !paused) context.drawImage(heatLayer, 0, 0, w, h);
         if (visible.includes('Tracking') && showBoxes) {
           const dense = frame.tracks.length > 25;
           context.save();
-          context.strokeStyle = dense ? 'rgba(248, 191, 53, 0.86)' : '#ffcf4d';
+          context.strokeStyle = dense ? 'rgba(115, 238, 85, 0.85)' : '#81ee53';
           context.lineWidth = dense ? 1.25 : 1.9;
           context.font = '600 11px "JetBrains Mono", monospace';
           for (const box of frame.tracks) {
@@ -183,7 +225,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
               const py = Math.max(0, y - 16);
               context.fillStyle = 'rgba(18, 20, 15, 0.74)';
               context.fillRect(x, py, tw, 15);
-              context.fillStyle = '#ffdb76';
+              context.fillStyle = '#b9ff89';
               context.fillText(tag, x + 4, py + 11.5);
             }
           }
@@ -194,10 +236,10 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
           const cw = context.measureText(chipText).width + 16;
           context.fillStyle = 'rgba(18, 20, 15, 0.76)';
           context.fillRect(10, 10, cw, 22);
-          context.strokeStyle = 'rgba(248, 191, 53, 0.6)';
+          context.strokeStyle = 'rgba(115, 238, 85, 0.65)';
           context.lineWidth = 1;
           context.strokeRect(10, 10, cw, 22);
-          context.fillStyle = '#fef3c7';
+          context.fillStyle = '#e6ffda';
           context.fillText(chipText, 18, 25);
           context.restore();
         }
@@ -232,11 +274,11 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
           context.beginPath();
           context.moveTo(...px(shape.points[0]));
           for (const p of shape.points.slice(1)) context.lineTo(...px(p));
-          context.strokeStyle = shape.kind === 'zone' && 'restricted' in shape && shape.restricted ? '#ff7467' : '#ffcb39';
+          context.strokeStyle = shape.kind === 'zone' && 'restricted' in shape && shape.restricted ? '#ff7467' : '#5588f1';
           context.lineWidth = 3;
           if (shape.kind === 'zone') {
             context.closePath();
-            context.fillStyle = '#ffcb3926';
+            context.fillStyle = '#5588f126';
             context.fill();
           }
           context.stroke();
@@ -261,7 +303,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
       image.src = `data:image/jpeg;base64,${jpeg}`;
     }
     return () => { active = false; window.cancelAnimationFrame(paint); };
-  }, [frame, visible, drawing, draft, shapes, showBoxes, fresh, paused, live, concentration, dwell]);
+  }, [frame, visible, drawing, draft, shapes, showBoxes, fresh, paused, live, heatLayer]);
 
   async function revise(next: Shape[]) {
     setSaving(true);
@@ -363,32 +405,75 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
     }
   }
 
-  return <section className="surface-panel live-panel m96-stage" aria-label="Observation workspace">
-    <div className="m96-stage-heading"><strong>{recorded ? 'Recorded footage' : live ? 'Stream preview' : 'Processing preview'}</strong>
+  const heatmap = visible.includes('Heatmap') || visible.includes('Dwell heatmap');
+  const alerts = telemetry.alerts ?? telemetry.incidents?.filter(row => row.origin === 'server' && /capacity|restricted/i.test(row.type)) ?? [];
+  const zones = shapes.filter(shape => shape.kind === 'zone');
+  const crossings = telemetry.run?.metrics.filter(metric => shapes.some(shape => shape.id === metric.shape_id && shape.kind === 'line'));
+  const crossingValues = crossings?.length
+    ? `${crossings.reduce((sum, row) => sum + row.forward, 0)} / ${crossings.reduce((sum, row) => sum + row.reverse, 0)}`
+    : null;
+  return <section className={operationalLayout ? 'm96-stage live-grid' : 'surface-panel live-panel m96-stage'} aria-label="Observation workspace">
+    {operationalLayout && alerts[0] && fresh && <div className="live-capacity-alert" role="status">
+      <strong>{alerts[0].type}</strong> · {alerts[0].shape} · {alerts[0].time.toFixed(2)} s
+    </div>}
+    {operationalLayout && <div className="monitor-kpi-area">
+      <OperationalKpis values={[...(kpis ?? [null, null, null]), crossingValues]} />
+    </div>}
+    <div className={operationalLayout ? 'video-panel' : undefined}>
+    <div className="m96-stage-heading"><div><strong>{recorded ? 'Recorded footage' : live ? 'Stream preview' : 'Processing preview'}</strong>
       <span role="status">{paused ? 'Display paused' : recorded ? 'Source playback' : live ? fresh ? 'Live / fresh' : frame ? 'STALE' : 'Awaiting first observation' : 'Provisional'}</span></div>
+      {operationalLayout && <div className="video-switch" aria-label="Video mode">
+        <button type="button" className="video-mode" aria-pressed={!heatmap}
+          onClick={() => setVisible(prior => prior.filter(layer => !layer.endsWith('eatmap')))}>Live</button>
+        <button type="button" className="video-mode" aria-pressed={heatmap} disabled={!concentration?.length && !dwell?.length}
+          onClick={() => setVisible(prior => prior.some(layer => layer.endsWith('eatmap')) ? prior : [...prior, concentration?.length ? 'Heatmap' : 'Dwell heatmap'])}>Heatmap</button>
+      </div>}
+    </div>
     <div className="m96-viewport" ref={viewport}>
       <div className="m96-frame">
         <canvas ref={canvas} data-testid={live ? 'live-preview' : 'upload-preview'} aria-label="Synchronized frame and overlays"
           aria-hidden={!frame?.jpeg} hidden={!frame?.jpeg} onPointerDown={addPoint} className={drawing ? 'm96-drawing' : ''} />
-        {!frame?.jpeg && <div className="m96-signal"><span>◎</span><p>Waiting for video</p></div>}
+        {!frame?.jpeg && (fallbackVideo ?? <div className="m96-signal"><span>◎</span><p>Waiting for video</p></div>)}
       </div>
     </div>
-    <div className="m96-tools">
-      <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg} onClick={() => { setHeld(paused ? null : observation); setPaused(!paused); }}>{paused ? 'Resume preview' : 'Pause preview'}</button>
+    <div className="m96-tools control-bar">
+      {videoActions}
+      <button type="button" className={`btn btn-secondary btn-sm ${paused ? 'monitor-resume' : 'monitor-pause'}`} disabled={!frame?.jpeg} onClick={() => { setHeld(paused ? null : observation); setPaused(!paused); }}>{paused ? 'Resume preview' : 'Pause preview'}</button>
       <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg} onClick={() => void fullscreen()}>Fullscreen</button>
       <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg} onClick={() => { if (canvas.current) saveScreenshot(canvas.current); }}>Screenshot</button>
       <button type="button" className="btn btn-secondary btn-sm" aria-pressed={!visible.length} onClick={() => setVisible(visible.length ? [] : ['Tracking', 'Zones'])}>Clean video</button>
       {frame && <small>{frame.timestamp_s.toFixed(2)} s {live ? 'session time' : 'source time'}</small>}
     </div>
-    <div className="m96-tools" aria-label="Preview overlays">
+    {operationalLayout && <details className="overlay-disclosure"><summary>Overlays</summary>
+      <div className="m96-tools" aria-label="Preview overlays">{layers.filter(layer => layer !== 'Heatmap').map(layer =>
+        <button key={layer} type="button" className="btn btn-secondary btn-sm" disabled={layer === 'Dwell heatmap' ? !dwell?.length : !frame?.jpeg} aria-pressed={visible.includes(layer)} onClick={() =>
+          setVisible(prior => prior.includes(layer) ? prior.filter(item => item !== layer) :
+            [...prior.filter(item => !(layer.endsWith('eatmap') && item.endsWith('eatmap'))), layer])}>{layer}</button>)}</div>
+    </details>}
+    {!operationalLayout && <div className="m96-tools" aria-label="Preview overlays">
       {layers.map(layer => <button type="button" className="btn btn-secondary btn-sm" aria-pressed={visible.includes(layer)} key={layer} onClick={() =>
         setVisible(prior => prior.includes(layer) ? prior.filter(it => it !== layer) : [
           ...prior.filter(item => !(layer.endsWith('eatmap') && item.endsWith('eatmap'))), layer,
         ])}>{layer}</button>)}
+    </div>}
     </div>
+    {operationalLayout && <aside className="live-side">
+      <section className="panel monitor-side-panel"><h2>Recent alerts</h2><p>Operational alerts from server measurements.</p>
+        {alerts.length ? <ul className="m96-event-list">{alerts.slice(0, 6).map(row =>
+          <li key={row.id}>{row.shape} · {row.type} · {row.time.toFixed(2)} s</li>)}</ul> : <p className="empty-state">No operational alerts.</p>}
+      </section>
+      <section className="panel monitor-side-panel"><h2>Zone occupancy</h2><p>Current counts within configured zones.</p>
+        {zones.length ? <ul className="m96-event-list">{zones.map(zone => <li key={zone.id}>{zone.name} · {
+          fresh ? telemetry.run?.metrics.find(metric => metric.shape_id === zone.id)?.occupancy ?? '—' : '—'}</li>)}</ul>
+          : <p className="empty-state">No zones configured.</p>}
+      </section>
+      {sidebar}
+    </aside>}
     {saveNotice && <p role="status">{saveNotice}</p>}
+    {outlook}
     {path && <details className="m96-geometry">
-      <summary>Counting lines and zones (Experimental)</summary>
+      <summary>{operationalLayout ? 'Safety geometry · Counting lines and zones (Experimental)' : 'Counting lines and zones (Experimental)'}</summary>
+      <div className="geometry-scroll" tabIndex={0} aria-label="Geometry editor">
       {revision && <p>Revision {revision.revision} · {revision.author} · {new Date(revision.created_at * 1000).toLocaleString()}</p>}
       {canEdit && <div className="m96-tools">
         <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || saving || shapes.length >= 12} onClick={() => prepare('line')}>Draw line</button>
@@ -439,6 +524,8 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
           </div>}</div>;
       })}
       {Boolean(telemetry.incidents?.length) && <ul className="m96-event-list">{telemetry.incidents?.slice(0, 6).map(row => <li key={row.id}>{row.time.toFixed(2)} s · {row.shape} · {row.type}</li>)}</ul>}
+      </div>
     </details>}
+    {measurements}
   </section>;
 }

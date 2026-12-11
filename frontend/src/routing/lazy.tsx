@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { lazy, type ReactNode } from 'react';
 
 const Fallback = () => (
   <div className="card" style={{ padding: '40px', fontFamily: 'var(--font-mono)', textAlign: 'center' }}>
@@ -14,7 +14,7 @@ export const Overview = lazy(() =>
 export const Dashboard = lazy(() =>
   import('../features/dashboard/pages/index').catch(() => ({ default: Fallback }))
 );
-export const Inference = lazy(() =>
+export const Inference = lazy<(props: { sourcePicker?: ReactNode }) => ReactNode>(() =>
   import('../features/inference/pages/index').catch(() => ({ default: Fallback }))
 );
 export const Analytics = lazy(() =>

@@ -138,8 +138,8 @@ describe('Command Center Frontend Suite', () => {
 
       expect(await screen.findByTestId('settings-page')).toBeInTheDocument();
       expect(await screen.findByText(/Device: cpu/i)).toBeInTheDocument();
-      expect(screen.getByText(/Local Product Settings & Diagnostics/i)).toBeInTheDocument();
-      expect(screen.getByText(/Pipeline & Perception Preferences/i)).toBeInTheDocument();
+      expect(screen.getByText(/Workspace preferences/i)).toBeInTheDocument();
+      expect(screen.getByText(/AI detection/i)).toBeInTheDocument();
       expect(screen.getByText(/Local Storage & Provenance Audit/i)).toBeInTheDocument();
     });
   });

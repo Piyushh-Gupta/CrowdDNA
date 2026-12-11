@@ -10,7 +10,14 @@ from starlette.concurrency import run_in_threadpool
 
 from crowdflow_dna.api.access import actor
 from crowdflow_dna.api.jobs.manager import get_job_manager
-from crowdflow_dna.api.operational_models import ArtifactKind, Bookmark, Checkpoint, GeometryChange, Incident, NoteChange
+from crowdflow_dna.api.operational_models import (
+    ArtifactKind,
+    Bookmark,
+    Checkpoint,
+    GeometryChange,
+    Incident,
+    NoteChange,
+)
 from crowdflow_dna.api.operational_runner import analyze_offline
 from crowdflow_dna.api.operational_store import OperationalConflict
 from crowdflow_dna.api.routes.inference import _completed_job, _resolved_mot_rows
@@ -33,10 +40,12 @@ def _scope(kind: ArtifactKind, artifact: str, request: Request) -> tuple[str, st
 
 @router.get("/incidents")
 def incidents(request: Request, before: float = Query(default=4_102_444_800, gt=0),
-              limit: int = Query(default=100, ge=1, le=200)) -> list[dict]:
+              limit: int = Query(default=100, ge=1, le=200),
+              before_key: str | None = Query(default=None, pattern=r"^(job|live)/[0-9a-f-]{36}/[0-9a-f-]{36}$"),
+              ) -> list[dict]:
     """List recent incidents for visible artifacts."""
     identity = actor(request)
-    return security_store().operations.incidents(identity.username, identity.role == "admin", before, limit)
+    return security_store().operations.incidents(identity.username, identity.role == "admin", before, limit, before_key)
 
 
 @router.get("/{kind}/{artifact}")

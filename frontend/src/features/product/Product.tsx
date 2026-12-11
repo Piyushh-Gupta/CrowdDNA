@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  faBars, faBell, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList,
+  faFileLines, faGear, faHeartPulse, faHouse, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faUsers, faVideo,
+} from '@fortawesome/free-solid-svg-icons';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { apiClient, buildUrl, type JobResponse } from '../../api/client';
+import { ApiError } from '../../api/errors';
 import type { CombinedDiagnosticReport, TimelineEntryDTO } from '../../api/types';
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../providers/ThemeProvider';
@@ -15,19 +20,27 @@ import {
   type Incident,
   type OperationalTelemetry,
 } from './operationalArchive';
+import '@fontsource-variable/manrope';
 import './product.css';
+import './scms.css';
 
 const pages = [
-  ['/', 'Overview', '◈'],
-  ['/monitoring', 'Monitoring', '⊙'],
-  ['/analytics', 'Analytics', '▥'],
-  ['/events', 'Events', '◇'],
-  ['/reports', 'Reports', '▤'],
-  ['/history', 'History', '◴'],
-  ['/settings', 'Settings', '⚙'],
-  ['/about', 'About', 'ⓘ'],
-  ['/help', 'Help', '?'],
+  ['/', 'Overview', faHouse],
+  ['/monitoring', 'Monitoring', faVideo],
+  ['/analytics', 'Analytics', faChartColumn],
+  ['/reports', 'Reports', faFileLines],
+  ['/logs', 'Event logs', faClipboardList],
+  ['/settings', 'Settings', faGear],
+  ['/about', 'About', faCircleInfo],
+  ['/help', 'Help', faCircleQuestion],
 ] as const;
+
+function Icon({ symbol }: { symbol: typeof faHouse }) {
+  const [width, height, , , path] = symbol.icon;
+  return <svg className="scms-icon" aria-hidden="true" viewBox={`0 0 ${width} ${height}`}>
+    {(typeof path === 'string' ? [path] : path).map(value => <path key={value} d={value} />)}
+  </svg>;
+}
 
 function buildTrendPolyline(points: Array<{ x: number; y: number }>, width: number, height: number): string {
   if (points.length === 0) return '';
@@ -49,10 +62,16 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const { account, logout } = useAuth();
   const { dark, toggle } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [signoutError, setSignoutError] = useState('');
   const location = useLocation();
   const isLegacyMonitor = ['/inference', '/live', '/dashboard', '/spatial'].includes(location.pathname);
-  const title = pages.find((row) => row[0] === location.pathname)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
+  const path = location.pathname === '/events' ? '/logs' : location.pathname === '/history' ? '/reports' : location.pathname;
+  const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
+  const headings: Record<string, string> = {
+    '/': 'Command center', '/monitoring': 'Live monitoring', '/analytics': 'Crowd analytics',
+    '/reports': 'Reports', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
+  };
 
   useEffect(() => {
     document.title = `${title} | CrowdDNA`;
@@ -70,68 +89,46 @@ export function ProductShell({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <div className={`m96-app ${collapsed ? 'm96-collapsed' : ''}`}>
-      <a className="m96-skip" href="#workspace">
-        Skip to workspace
-      </a>
-      <aside className="m96-rail">
-        <Link className="m96-lockup" to="/" aria-label="CrowdDNA overview">
-          <span className="m96-mark" aria-hidden="true">
-            ◈
-          </span>
-          <span className="m96-lockup-label">
-            Crowd<span>DNA</span>
-            <small>CROWD INTELLIGENCE</small>
-          </span>
-        </Link>
-        <nav aria-label="Workspace">
-          {pages.map(([path, label, icon], index) => (
-            <NavLink
-              key={path}
-              end={path === '/'}
-              to={path}
-              title={label}
-              className={({ isActive }) =>
-                `${index === 6 ? 'm96-nav-separator' : ''} ${isActive || (isLegacyMonitor && path === '/monitoring') ? 'm96-nav-active' : ''}`
-              }
-            >
-              <span className="m96-nav-icon" aria-hidden="true">
-                {icon}
-              </span>
-              <span className="m96-nav-label">{label}</span>
+    <div className={`scms app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}
+         onKeyDown={(event) => { if (event.key === 'Escape') setMobileOpen(false); }}>
+      <a className="m96-skip" href="#workspace">Skip to workspace</a>
+      {mobileOpen && <button type="button" className="sidebar-scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
+      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`} id="workspace-navigation">
+        <div className="sidebar-top">
+          <Link className="brand" to="/" aria-label="CrowdDNA overview" onClick={() => setMobileOpen(false)}>
+            <span className="brand-icon" aria-hidden="true"><Icon symbol={faShieldHalved} /></span>
+            <span className="brand-copy"><b>CrowdDNA</b><small>Safety operations</small></span>
+          </Link>
+          <button type="button" className="sidebar-collapse" aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+                  aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon symbol={collapsed ? faChevronRight : faChevronLeft} /></button>
+        </div>
+        <nav className="main-nav" aria-label="Workspace">
+          {pages.map(([target, label, icon]) => (
+            <NavLink key={target} end={target === '/'} to={target} title={label} onClick={() => setMobileOpen(false)}
+              className={path === target || (isLegacyMonitor && target === '/monitoring') ? 'active' : undefined}>
+              <i aria-hidden="true"><Icon symbol={icon} /></i><span>{label}</span>
             </NavLink>
           ))}
         </nav>
-        <div className="m96-rail-foot" aria-hidden="true">
-          <i />
-          Local workstation
-        </div>
+        <div className="sidebar-status"><i className="status-dot" aria-hidden="true" /><div className="brand-copy"><small>System status</small><b>Workspace online</b></div></div>
       </aside>
-      <div className="m96-main">
-        <header className="m96-top">
-          <div className="m96-crumb">
-            <button
-              className="m96-icon-button"
-              type="button"
-              aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
-              aria-expanded={!collapsed}
-              onClick={() => setCollapsed(!collapsed)}
-            >
-              ☰
-            </button>
-            <span>Workspace</span>
-            <b>/</b>
-            <strong>{title}</strong>
+      <div className="content-area">
+        <header className="topbar">
+          <div className="topbar-title">
+            <button type="button" className="icon-button mobile-menu" aria-label={mobileOpen ? 'Close navigation' : 'Open navigation'}
+                    aria-expanded={mobileOpen} aria-controls="workspace-navigation" onClick={() => setMobileOpen(!mobileOpen)}><Icon symbol={faBars} /></button>
+            <div><div className="eyebrow">Safety operations</div><h1>{headings[path] ?? title}</h1></div>
           </div>
-          <div className="m96-tools">
+          <div className="top-actions">
+            <span className="system-chip"><i className="status-dot" aria-hidden="true" /> System ready</span>
             <button
               type="button"
-              className="m96-icon-button"
+              className="icon-button"
               aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
               title={dark ? 'Light theme' : 'Dark theme'}
               onClick={toggle}
             >
-              {dark ? '☀' : '☾'}
+              <Icon symbol={dark ? faSun : faMoon} />
             </button>
             {account && (
               <details className="m96-account">
@@ -158,7 +155,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
             )}
           </div>
         </header>
-        <main className="content-workspace" id="workspace">
+        <main className={`scms-content scms-${path === '/' ? 'overview' : path.slice(1)}`} id="workspace">
           {children}
         </main>
       </div>
@@ -190,49 +187,41 @@ export function ProductOverview() {
   const active = streams.find((stream) => ['connecting', 'streaming', 'reconnecting', 'paused'].includes(stream.state));
   const completed = jobs.filter((job) => job.status === 'completed');
   const recordings = streams.filter((stream) => stream.recording.exports_ready);
+  const [recentAlerts, setRecentAlerts] = useState<number | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    apiClient.get<Incident[]>('/api/operations/incidents?limit=100', controller.signal)
+      .then(rows => setRecentAlerts(rows.filter(row => row.origin === 'server' && /capacity|restricted/i.test(row.type)).length))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  const latest = completed[0]?.result;
+  const counts = latest?.timeline.flatMap(row => {
+    const count = row.density_assisted_count ?? row.active_tracks ?? row.pedestrian_count;
+    return count == null ? [] : [count];
+  }) ?? [];
   const stats = [
-    ['Stream admission', active ? 'In use' : 'Available', active?.source.id ?? 'Single live stream slot ready'],
-    ['Video analyses', completed.length, 'Completed uploads & sample evaluations'],
-    ['Live recordings', recordings.length, 'Saved stream sessions with evidence'],
+    ['Active cameras', active ? 1 : 0, 'Single live stream', faVideo, 'violet'],
+    ['Current count', active?.observation?.estimated_count ?? '—', 'Latest live observation', faUsers, 'green'],
+    ['Average count', (counts.length ? (counts.reduce((sum, count) => sum + count, 0) / counts.length).toFixed(1) : null) ?? '—', 'Latest completed upload', faChartColumn, 'blue'],
+    ['Peak count', latest?.peak_count ?? '—', 'Latest completed upload', faMountainSun, 'violet'],
+    ['Safety alerts', recentAlerts ?? '—', 'In the latest 100 incidents', faBell, 'amber'],
+    ['System health', failed ? 'Check status' : 'Ready', 'Workspace services', faHeartPulse, 'teal'],
   ] as const;
 
   return (
     <>
-      <section className="m96-hero">
-        <div className="m96-hero-copy">
-          <span className="m96-eyebrow">
-            <i /> CROWD OPERATIONS &amp; EVIDENCE
-          </span>
-          <h1>
-            Crowd monitoring
-            <br />
-            <em>and analytical review</em>
-          </h1>
-          <p>
-            Track pedestrian movement in image space or verified physical units, review zone &amp; crossing alerts, and inspect reproducible evidence behind every report.
-          </p>
-          <div className="m96-tools">
-            <Link className="btn btn-primary" to="/monitoring?source=camera">
-              Open monitoring <span aria-hidden="true">↗</span>
-            </Link>
-            <Link className="btn btn-secondary" to="/monitoring">
-              Analyze a video
-            </Link>
-            <Link className="btn btn-secondary" to="/reports">
-              View reports
-            </Link>
+      <section className="hero-card">
+        <div className="hero-content">
+          <span className="tag">Crowd safety operations</span>
+          <h2>Clear, informed crowd operations from one command center.</h2>
+          <p>Monitor live sources, review crowd patterns across time, and investigate alerts with synchronized video and evidence.</p>
+          <div className="hero-actions">
+            <Link className="btn btn-primary" to="/monitoring?source=camera">Open monitoring</Link>
+            <Link className="btn btn-ghost-light" to="/analytics">View analytics</Link>
           </div>
         </div>
-        <div className="m96-topology" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-        </div>
+        <div className="hero-visual" aria-hidden="true"><i><Icon symbol={faPeopleGroup} /></i><b>LIVE<br />SAFETY</b></div>
       </section>
 
       {failed && (
@@ -241,19 +230,18 @@ export function ProductOverview() {
         </p>
       )}
 
-      <section aria-label="Workspace status" className="m96-status-grid">
-        {stats.map(([label, value, detail]) => (
-          <div className="m96-panel m96-stat" key={label}>
-            <p>{label}</p>
-            <strong>{loading || failed ? '—' : value}</strong>
-            <small>{detail}</small>
+      <section aria-label="Workspace status" className="metric-grid metric-grid-six">
+        {stats.map(([label, value, detail, icon, tone]) => (
+          <div className="metric-card" key={label}>
+            <span className={`metric-icon ${tone}`} aria-hidden="true"><Icon symbol={icon} /></span>
+            <div><small>{label}</small><strong>{loading ? '—' : value}</strong><em>{detail}</em></div>
           </div>
         ))}
       </section>
 
-      <div className="m96-columns">
-        <section className="m96-panel">
-          <h2>Quick start</h2>
+      <div className="overview-grid">
+        <section className="panel">
+          <h2>Quick start</h2><p>Choose a secure source to create a workspace.</p>
           <Link className="m96-row-link" to="/monitoring?source=camera">
             <span>◉</span>
             <div>
@@ -280,10 +268,10 @@ export function ProductOverview() {
           </Link>
         </section>
 
-        <section className="m96-panel">
+        <section className="panel">
           <div className="m96-section-head">
-            <h2>Recent completed sessions</h2>
-            <Link to="/history">View all history →</Link>
+            <h2>Operational activity</h2>
+            <Link to="/logs">Open log</Link>
           </div>
           {loading && <p>Loading activity…</p>}
           {!loading && !completed.length && !recordings.length && <p>Completed video analyses and live recordings will appear here.</p>}
@@ -311,6 +299,12 @@ export function ProductOverview() {
             </Link>
           ))}
         </section>
+        <section className="panel system-panel">
+          <h2>Platform readiness</h2>
+          <p>{active ? 'Live monitoring is in use.' : 'One live stream slot is available.'}</p>
+          <p>{loading ? 'Checking stored sessions…' : `${completed.length} completed video analyses`}</p>
+          <Link className="m96-row-link" to="/settings"><span aria-hidden="true">⚙</span><strong>System settings</strong></Link>
+        </section>
       </div>
 
       <details className="m96-disclosure">
@@ -327,43 +321,44 @@ export function ProductOverview() {
 }
 
 export function Monitoring() {
-  const [params] = useSearchParams();
-  const source = params.get('source') === 'camera' ? 'camera' : params.get('source') === 'replay' ? 'replay' : 'upload';
+  const [params, setParams] = useSearchParams();
+  const querySource = params.get('source');
+  const source = querySource && ['camera', 'local', 'rtsp', 'http', 'replay'].includes(querySource) ? querySource : 'upload';
   const { account } = useAuth();
   const consentKey = 'crowddna-responsible-use:' + (account?.username ?? '');
   const [accepted, setAccepted] = useState(() => window.sessionStorage.getItem(consentKey) === 'yes');
 
+  const sourcePicker = (
+    <label className="source-field">
+      <span>Source type</span>
+      <select className="select" value={source} onChange={(event) => {
+        const updated = new URLSearchParams(params);
+        updated.delete('job_id');
+        updated.delete('session');
+        if (event.target.value === 'upload') updated.delete('source');
+        else updated.set('source', event.target.value);
+        setParams(updated);
+      }}>
+        <option value="upload">Upload video</option>
+        <option value="camera">Live camera</option>
+        <option value="local">Webcam / USB camera</option>
+        <option value="rtsp">RTSP camera</option>
+        <option value="http">HTTP camera</option>
+        <option value="replay">Replay</option>
+      </select>
+    </label>
+  );
+
   return (
     <>
-      <div className="m96-page-title">
-        <div>
-          <h1>Monitoring</h1>
-          <p>Analyze uploaded clips, connect enrolled cameras, or replay recorded test streams in one unified stage.</p>
-        </div>
-        <div className="m96-tools">
-          <Link className="btn btn-secondary btn-sm" to="/analytics">
-            Open Analytics
-          </Link>
-          <Link className="btn btn-secondary btn-sm" to="/help">
-            Camera help
-          </Link>
-        </div>
-      </div>
-
-      <nav className="m96-tabs" aria-label="Monitoring source">
-        {(
-          [
-            ['upload', 'Upload video'],
-            ['camera', 'Live camera'],
-            ['replay', 'Replay'],
-          ] as const
-        ).map(([key, label]) => (
-          <Link key={key} to={key === 'upload' ? '/monitoring' : `/monitoring?source=${key}`} aria-current={source === key ? 'page' : undefined}>
-            {label}
-          </Link>
-        ))}
-      </nav>
-
+      {!accepted && (
+        <section className="panel source-panel">
+          <div className="panel-heading"><div><h2>Camera source</h2><p>Choose an enrolled camera, replay, or video file.</p></div>
+            <Link to="/help">Camera help</Link>
+          </div>
+          <div className="source-config">{sourcePicker}</div>
+        </section>
+      )}
       {!accepted ? (
         <section className="m96-panel m96-onboarding" aria-labelledby="responsible-heading">
           <span className="m96-mark" aria-hidden="true">
@@ -385,9 +380,9 @@ export function Monitoring() {
           </button>
         </section>
       ) : source === 'upload' ? (
-        <Lazy.Inference />
+        <Lazy.Inference sourcePicker={sourcePicker} />
       ) : (
-        <Lazy.Live key={source} />
+        <Lazy.Live sourcePicker={sourcePicker} />
       )}
     </>
   );
@@ -414,6 +409,7 @@ export function ProductEvents() {
   const [loading, setLoading] = useState(true);
   const [more, setMore] = useState(false);
   const [pending, setPending] = useState('');
+  const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -430,12 +426,18 @@ export function ProductEvents() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, []);
+  }, [refresh]);
 
   async function loadMore() {
+    const last = entries.at(-1);
+    if (!last) return;
     setLoading(true);
     try {
-      const rows = await apiClient.get<Incident[]>(`/api/operations/incidents?before=${entries.at(-1)?.created_at ?? ''}`);
+      const cursor = new URLSearchParams({
+        before: String(last.created_at),
+        before_key: `${last.kind}/${last.artifact}/${last.id}`,
+      });
+      const rows = await apiClient.get<Incident[]>(`/api/operations/incidents?${cursor}`);
       setEntries([...entries, ...rows]);
       setMore(rows.length === 100);
     } catch {
@@ -479,22 +481,10 @@ export function ProductEvents() {
 
   return (
     <>
-      <div className="m96-page-title">
-        <div>
-          <h1>Events</h1>
-          <p>Review saved line crossings, zone alerts, operator bookmarks, frame evidence, and investigation notes.</p>
+      <section className="panel event-log">
+        <div className="panel-heading"><div><h2>Operational audit trail</h2><p>Search retained incidents, measurements and operator bookmarks.</p></div>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={loading || Boolean(pending)} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Refresh</button>
         </div>
-        <div className="m96-tools">
-          <Link className="btn btn-secondary" to="/reports">
-            Open Reports
-          </Link>
-          <Link className="btn btn-primary" to="/monitoring?source=camera">
-            Open monitoring
-          </Link>
-        </div>
-      </div>
-
-      <section className="m96-panel">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'space-between', alignItems: 'end', marginBottom: '12px' }}>
           <label className="m96-search" style={{ flex: '1 1 280px' }}>
             Search events
@@ -541,41 +531,28 @@ export function ProductEvents() {
           </p>
         )}
 
-        <ol className="m96-event-grid">
-          {shown.map((row) => {
-            const key = incidentPath(row);
-            const archive =
-              row.kind === 'job' ? `/monitoring?job_id=${row.artifact}` : `/monitoring?source=camera&session=${row.artifact}`;
-            const cat = classifyEvent(row);
-            return (
-              <li key={key} className="m96-event-card">
-                <div style={{ minWidth: 0, display: 'grid', gap: '6px' }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-                    <span className={`badge ${cat === 'zones' ? 'badge-warning' : cat === 'bookmarks' ? 'badge-info' : 'badge-neutral'}`}>
-                      {cat === 'crossings' ? 'Line Crossing (Exp.)' : cat === 'bookmarks' ? 'Bookmark' : 'Zone Alert'}
-                    </span>
-                    <strong style={{ fontSize: '14px' }}>
-                      {row.type} · {row.shape}
-                    </strong>
-                    <small>
-                      {row.time.toFixed(2)} s · frame {row.frame} · rev {row.revision}
-                      {row.track == null ? '' : ` · Track #${row.track}`}
-                    </small>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', fontSize: '12px' }}>
-                    <small>
-                      {row.origin === 'server'
-                        ? 'Server measurement'
-                        : row.origin === 'operator'
-                          ? 'Operator bookmark'
-                          : 'Legacy browser evidence'}
-                    </small>
-                    {row.evidence_sha256 && (
-                      <a href={incidentEvidence(row)} target="_blank" rel="noreferrer">
-                        Open frame evidence ↗
-                      </a>
-                    )}
-                  </div>
+        <div className="table-container">
+          <table className="data-table app-table">
+            <thead><tr><th>Time (UTC)</th><th>Category</th><th>Level</th><th>Source</th><th>Event</th><th>Evidence</th></tr></thead>
+            <tbody>
+            {shown.map((row) => {
+              const key = incidentPath(row);
+              const archive = row.kind === 'job' ? `/monitoring?job_id=${row.artifact}` : `/monitoring?source=camera&session=${row.artifact}`;
+              const cat = classifyEvent(row);
+              const time = new Date(row.created_at * 1000).toISOString();
+              return (
+                <tr key={key}>
+                  <td><time dateTime={time}>{time.replace('T', ' ').slice(0, 19)}</time></td>
+                  <td>{cat === 'crossings' ? 'Line Crossing (Exp.)' : cat === 'bookmarks' ? 'Bookmark' : 'Zone Alert'}</td>
+                  <td>{cat === 'zones' ? 'Alert' : 'Informational'}</td>
+                  <td><Link to={archive}>{row.kind === 'job' ? 'Upload' : 'Live'} · {row.artifact.slice(0, 8)}</Link></td>
+                  <td><strong>{row.type} · {row.shape}</strong><br />
+                    <small>{row.time.toFixed(2)} s · frame {row.frame} · rev {row.revision}{row.track == null ? '' : ` · Track #${row.track}`}</small>
+                    <br /><small>{row.origin === 'server' ? 'Server measurement' : row.origin === 'operator' ? 'Operator bookmark' : 'Legacy browser evidence'}</small>
+                  </td>
+                  <td>
+                    {row.evidence_sha256 && <a href={incidentEvidence(row)} target="_blank" rel="noreferrer">Open frame evidence ↗</a>}
+                    <details><summary>Investigation</summary>
                   {account?.role !== 'viewer' ? (
                     <form
                       className="m96-tools"
@@ -610,16 +587,15 @@ export function ProductEvents() {
                   ) : (
                     row.note && <p style={{ fontSize: '13px' }}>{row.note}</p>
                   )}
-                </div>
-                <div className="m96-tools">
-                  <Link className="btn btn-secondary btn-sm" to={archive}>
-                    Open session
-                  </Link>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+                    <Link className="btn btn-secondary btn-sm" to={archive}>Open session</Link>
+                    </details>
+                  </td>
+                </tr>
+              );
+            })}
+            </tbody>
+          </table>
+        </div>
 
         {more && (
           <div style={{ marginTop: '14px' }}>
@@ -633,13 +609,36 @@ export function ProductEvents() {
   );
 }
 
+interface GeneratedReport {
+  id: string;
+  kind: 'job' | 'live';
+  artifact: string;
+  format: string;
+  created_at: number;
+}
+
 export function ProductReports() {
   const { jobs, streams, failed, loading } = useArchive();
   const [params] = useSearchParams();
   const initialParam = params.get('session') || params.get('job_id') || '';
   const [selected, setSelected] = useState(initialParam);
+  const [format, setFormat] = useState('pdf');
   const [report, setReport] = useState<CombinedDiagnosticReport | null>(null);
-  const [summary, setSummary] = useState('');
+  const { account } = useAuth();
+  const [generated, setGenerated] = useState<GeneratedReport[]>([]);
+  const [generationError, setGenerationError] = useState('');
+  const [historyLimitReached, setHistoryLimitReached] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [reloadGenerated, setReloadGenerated] = useState(0);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiClient.get<GeneratedReport[]>('/api/reports', controller.signal)
+      .then(rows => { if (!controller.signal.aborted) setGenerated(rows); })
+      .catch(() => { if (!controller.signal.aborted) setGenerationError('Generated history could not be loaded.'); });
+    return () => controller.abort();
+  }, [reloadGenerated]);
   const [error, setError] = useState('');
   const [timeline, setTimeline] = useState<TimelineEntryDTO[]>([]);
   const [telemetry, setTelemetry] = useState<OperationalTelemetry | null>(null);
@@ -661,11 +660,10 @@ export function ProductReports() {
   const base = job ? `/jobs/${encodeURIComponent(selected)}` : stream ? sessionPath(selected) : '';
 
   useEffect(() => {
-    if (!base) return;
+    if (!base || !detailsOpen) return;
     const controller = new AbortController();
     setError('');
     setReport(null);
-    setSummary('');
     setTimeline([]);
     setTelemetry(null);
 
@@ -673,7 +671,6 @@ export function ProductReports() {
       .get<CombinedDiagnosticReport>(base + '/report', controller.signal)
       .then((loaded) => {
         setReport(loaded);
-        setSummary(loaded.executive_summary + '\n\n' + loaded.epistemic_notice);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError('The report could not be loaded.');
@@ -694,25 +691,39 @@ export function ProductReports() {
       .catch(() => undefined);
 
     return () => controller.abort();
-  }, [base, job, selected]);
+  }, [base, job, selected, detailsOpen]);
 
-  function downloadText() {
-    const content = [
-      report?.executive_summary ?? summary,
-      '',
-      'Limitations:',
-      ...(report?.reliability_and_limitations ?? []),
-      '',
-      report?.epistemic_notice ?? '',
-    ]
-      .filter(Boolean)
-      .join('\n');
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }));
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `crowddna-${selected}-summary.txt`;
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  async function generateReport() {
+    setGenerating(true);
+    setGenerationError('');
+    setHistoryLimitReached(false);
+    try {
+      if (account?.role === 'viewer' && chosenFormat === 'txt') {
+        const findings = await apiClient.get<CombinedDiagnosticReport>(base + '/report');
+        const text = [findings.executive_summary, 'Limitations',
+          findings.reliability_and_limitations.join('\n'), findings.epistemic_notice].join('\n\n');
+        const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `crowddna-${selected}-summary.txt`;
+        anchor.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+        return;
+      }
+      const { id } = await apiClient.post<{ id: string }>('/api/reports', {
+        kind: job ? 'job' : 'live', artifact: selected, format: chosenFormat,
+      });
+      setReloadGenerated(value => value + 1);
+      const anchor = document.createElement('a');
+      anchor.href = buildUrl(`/api/reports/${id}`);
+      anchor.download = '';
+      anchor.click();
+    } catch (cause) {
+      setGenerationError(cause instanceof Error ? cause.message : 'Report generation failed.');
+      setHistoryLimitReached(cause instanceof ApiError && cause.statusCode === 413);
+    } finally {
+      setGenerating(false);
+    }
   }
 
   const trendPoints = useMemo(
@@ -725,26 +736,21 @@ export function ProductReports() {
   );
   const trendPolyline = useMemo(() => buildTrendPolyline(trendPoints, 560, 140), [trendPoints]);
   const q = report?.quantitative_findings;
+  const exportFormats = ['pdf', 'csv', 'json', 'mot', 'mp4', 'txt'].filter((item) =>
+    !job || ((item !== 'mot' || job.result?.has_mot_predictions) && (item !== 'mp4' || job.result?.output_video_path)));
+  const chosenFormat = exportFormats.includes(format) ? format : 'pdf';
+  const exportHref = (item: string) => buildUrl(base + (job && item === 'mp4' ? '/video' : `/export/${item}`));
 
   return (
     <>
-      <div className="m96-page-title">
-        <div>
-          <h1>Reports</h1>
-          <p>Analytical studio combining executive summaries, trend charts, operational findings, and traceable exports.</p>
-        </div>
-        <Link className="btn btn-secondary" to="/history">
-          Session history
-        </Link>
+      <div className="section-intro">
+        <div><span className="tag">Evidence export</span><h2>Operational reports</h2>
+          <p>Review completed sessions and generate evidence packages.</p></div>
       </div>
-
-      <section className="m96-panel">
-        {failed && (
-          <p className="callout callout-warning" role="alert">
-            Some sessions could not be loaded.
-          </p>
-        )}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', alignItems: 'end', justifyContent: 'space-between' }}>
+      <section className="panel report-builder">
+        <div><h2>Generate a report</h2><p>Select a completed session and export format.</p></div>
+        {failed && <p className="callout callout-warning" role="alert">Some sessions could not be loaded.</p>}
+        <div className="report-form">
           <label className="m96-search" style={{ flex: '1 1 320px' }}>
             Completed session
             <select
@@ -752,8 +758,9 @@ export function ProductReports() {
               disabled={loading}
               onChange={(event) => {
                 setSelected(event.target.value);
-                setSummary('');
                 setError('');
+                setHistoryLimitReached(false);
+                setGenerationError('');
               }}
             >
               <option value="">{loading ? 'Loading sessions…' : 'Choose a completed session'}</option>
@@ -773,30 +780,44 @@ export function ProductReports() {
               </optgroup>
             </select>
           </label>
-          {base && (
-            <div className="m96-tools">
-              {job && (
-                <Link className="btn btn-primary" to={`/analytics?job_id=${job.job_id}`}>
-                  Explore analytics
-                </Link>
-              )}
-              {stream && (
-                <Link className="btn btn-primary" to={`/monitoring?source=camera&session=${stream.id}`}>
-                  Open recording
-                </Link>
-              )}
-            </div>
-          )}
-        </div>
+          <label className="m96-search">Format
+            <select value={chosenFormat} onChange={event => {
+              setFormat(event.target.value);
+              setHistoryLimitReached(false);
+              setGenerationError('');
+            }}>
+              {exportFormats.map(item => <option key={item} value={item}>{item.toUpperCase()}</option>)}
+            </select>
+          </label>
+          {base && (account?.role === 'viewer' || ['mot', 'mp4'].includes(chosenFormat)) && chosenFormat !== 'txt' ?
+            <a className="btn btn-primary" href={exportHref(chosenFormat)} download>Download {chosenFormat.toUpperCase()}</a> :
+            <button type="button" className="btn btn-primary" onClick={() => void generateReport()}
+              disabled={!base || generating}>{generating ? 'Generating…' : account?.role === 'viewer' ? 'Download TXT' : 'Generate report'}</button>}
 
-        {!base && !loading && (
-          <p style={{ marginTop: '14px' }}>
-            No completed video analyses or saved live recordings found yet. Run a video upload or record a live session under Monitoring.
-          </p>
-        )}
+        </div>
+      </section>
+
+      {generationError && <p className="callout callout-warning" role="alert">{generationError}
+        {historyLimitReached && base && chosenFormat !== 'txt' && <> <a href={exportHref(chosenFormat)} download>Download directly</a></>}
+      </p>}
+      <section className="panel">
+        <div className="panel-heading"><div><h2>Generated reports</h2><p>Saved exports for your account. The ten most recent are retained, subject to workstation capacity.</p></div>
+          <Link className="btn btn-secondary" to="/history">Session history</Link>
+        </div>
+        <div className="table-container">
+          <table className="data-table"><thead><tr><th>Created</th><th>Format</th><th>Session</th><th>Download</th></tr></thead>
+            <tbody>{generated.length ? generated.map(row => <tr key={row.id}>
+              <td>{new Date(row.created_at).toLocaleString()}</td><td>{row.format.toUpperCase()}</td>
+              <td>{completedJobs.find(entry => entry.job_id === row.artifact)?.source_filename ??
+                readyStreams.find(entry => entry.id === row.artifact)?.source.id ?? row.artifact.slice(0, 8)}</td>
+              <td><a href={buildUrl(`/api/reports/${row.id}`)} download>Download report</a></td>
+            </tr>) : <tr><td colSpan={4} className="empty-state">No reports generated.</td></tr>}</tbody>
+          </table>
+        </div>
+      </section>
 
         {base && (
-          <div className="m96-report">
+          <details className="m96-report m96-disclosure" onToggle={event => setDetailsOpen(event.currentTarget.open)}><summary>Report findings and scientific evidence</summary>
             {error && <p className="callout callout-critical">{error}</p>}
             {!error && !report && <p>Loading report…</p>}
 
@@ -927,24 +948,6 @@ export function ProductReports() {
                   </div>
                 )}
 
-                <div className="m96-tools" style={{ marginTop: '16px' }}>
-                  {['pdf', 'csv', 'json', 'mot', 'mp4']
-                    .filter((format) => !job || ((format !== 'mot' || job.result?.has_mot_predictions) && (format !== 'mp4' || job.result?.output_video_path)))
-                    .map((format) => (
-                      <a
-                        className="btn btn-secondary"
-                        key={format}
-                        download
-                        href={buildUrl(base + (job && format === 'mp4' ? '/video' : `/export/${format}`))}
-                      >
-                        {format.toUpperCase()}
-                      </a>
-                    ))}
-                  <button type="button" className="btn btn-secondary" onClick={downloadText} disabled={!summary}>
-                    TXT summary
-                  </button>
-                </div>
-
                 <details className="m96-disclosure" style={{ marginTop: '16px' }}>
                   <summary>
                     <span>Scientific methodology &amp; measurement limitations</span>
@@ -959,9 +962,8 @@ export function ProductReports() {
                 </details>
               </>
             )}
-          </div>
+          </details>
         )}
-      </section>
     </>
   );
 }
@@ -969,17 +971,16 @@ export function ProductReports() {
 export function ProductHelp({ about = false }: { about?: boolean }) {
   return (
     <>
-      <div className="m96-page-title">
-        <div>
-          <h1>{about ? 'About CrowdDNA' : 'Help'}</h1>
-          <p>{about ? 'Transparent local crowd monitoring, spatial intelligence, and evidence review.' : 'Get sources connected cleanly and interpret results accurately.'}</p>
-        </div>
-      </div>
-
       {about ? (
-        <div className="m96-columns">
+        <>
+          <header className="help-intro"><h2>Welcome</h2><p>CrowdDNA · Crowd monitoring and evidence review</p></header>
+          <section className="panel about-overview">
+            <h2>Overview</h2>
+            <p>Monitor enrolled cameras and analyze recorded footage. Review occupancy, counting lines and zone thresholds alongside the source evidence.</p>
+          </section>
+          <div className="about-grid">
           <section className="m96-panel">
-            <h2>Perception &amp; spatial intelligence</h2>
+            <h2>Technology stack</h2>
             <p style={{ marginBottom: '10px' }}>
               CrowdDNA runs YOLOv8s pedestrian detection with BoT-SORT tracking alongside optional CSRNet density estimation. Outputs preserve true source-frame timestamps across fixed sample intervals.
             </p>
@@ -991,19 +992,27 @@ export function ProductHelp({ about = false }: { about?: boolean }) {
             </Link>
           </section>
           <section className="m96-panel">
-            <h2>Experimental &amp; scientific safeguards</h2>
+            <h2>Core capabilities</h2>
+            <ul><li>Live and uploaded video monitoring</li><li>Occupancy analytics and geometry</li>
+              <li>Historical sessions and report downloads</li></ul>
+            <details className="m96-disclosure"><summary>Scientific safeguards</summary>
             <p style={{ marginBottom: '10px' }}>
               Behavioral indicators and virtual counting lines/zones are experimental analytics derived from visible trajectories. CrowdDNA does not predict panic, stampedes, or safety clearance without human review.
             </p>
             <p>
               Independent human behavioral validation (<code>PENDING_INDEPENDENT_HUMAN_ANNOTATIONS</code>) remains open, and dense scenes (&gt;150 visible people) carry documented recall limitations (~51% MOTA-level track matching under heavy occlusion).
-            </p>
+            </p></details>
           </section>
-        </div>
+          </div>
+        </>
       ) : (
-        <div className="m96-columns">
-          <section className="m96-panel">
-            <h2>Operator workflow</h2>
+        <div className="help-center">
+          <header className="help-intro"><span className="tag">Help &amp; FAQ</span>
+            <p>Setup, troubleshooting and interpretation for everyday monitoring.</p></header>
+          <section className="panel">
+            <h2>Frequently asked questions</h2>
+          <details open>
+            <summary>Getting started</summary>
             <ol style={{ display: 'grid', gap: '8px', paddingLeft: '20px', marginBottom: '16px' }}>
               <li>Open Monitoring and acknowledge responsible local operation.</li>
               <li>Upload an MP4/AVI video or connect an enrolled live camera or replay stream.</li>
@@ -1013,10 +1022,8 @@ export function ProductHelp({ about = false }: { about?: boolean }) {
             <Link className="btn btn-primary" to="/monitoring">
               Open monitoring
             </Link>
-          </section>
-          <section className="m96-panel">
-            <h2>Camera &amp; analysis FAQ</h2>
-            <details open>
+          </details>
+            <details>
               <summary>My camera source is missing</summary>
               <p>
                 Ask your local administrator to enroll the webcam, RTSP, or HTTP source. Connection URLs and credentials stay on the host. Enrolled test clips appear under Replay.
@@ -1041,6 +1048,7 @@ export function ProductHelp({ about = false }: { about?: boolean }) {
               </p>
             </details>
           </section>
+
         </div>
       )}
     </>

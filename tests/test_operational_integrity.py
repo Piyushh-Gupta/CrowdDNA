@@ -6,8 +6,9 @@ from uuid import uuid4
 import pytest
 
 from crowdflow_dna.api.operational_measurement import OperationalEvaluator
-from crowdflow_dna.api.operational_models import GeometryChange, Shape
+from crowdflow_dna.api.operational_models import Checkpoint, GeometryChange, Incident, Shape
 from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis, analyze_offline
+from crowdflow_dna.api.operational_store import ServerProgress
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO, TimelineEntryDTO, VideoMetadataDTO
 from crowdflow_dna.api.security import SecurityStore
 
@@ -117,3 +118,24 @@ def test_retention_preserves_aggregate_and_reports_omissions(tmp_path: Path, mon
     assert state["run"]["omitted_incidents"] == 2
     assert state["run"]["metrics"][0]["forward"] == 2
     assert state["run"]["metrics"][0]["reverse"] == 1
+
+
+def test_recent_alerts_survive_high_volume_ordinary_incidents(tmp_path: Path) -> None:
+    """Keep a bounded alert view independent of entries in the recent incident buffer."""
+    security = SecurityStore(tmp_path / "state.sqlite3")
+    owner, artifact = "test-operator", str(uuid4())
+    security.create_user(owner, "operator", "test-password-1234")
+    security.claim("live", artifact, owner)
+    store = security.operations
+    zone = Shape(id=uuid4(), name="Capacity zone", kind="zone", capacity=1,
+                 points=[(0.2, 0.2), (0.8, 0.2), (0.8, 0.8)])
+    store.revise("live", artifact, owner, GeometryChange(expected_revision=None, shapes=[zone]))
+    alert = Incident(id=uuid4(), shape_id=zone.id, type="Capacity exceeded", time=0, frame=1)
+    entries = [Incident(id=uuid4(), shape_id=zone.id, type="Entry", time=1, frame=2, track=i)
+               for i in range(25)]
+    checkpoint = Checkpoint(revision=1, run_id=uuid4(), serial=1, first_time=0, last_time=1,
+                            clock="session", metrics=[], incidents=[alert, *entries])
+    store.checkpoint("live", artifact, owner, checkpoint, server=ServerProgress(observations=2, omitted=0))
+    window = store.telemetry("live", artifact, 1)
+    assert len(window["incidents"]) == 12
+    assert [row["id"] for row in window["alerts"]] == [str(alert.id)]

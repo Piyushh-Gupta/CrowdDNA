@@ -206,6 +206,7 @@ describe('M9 frontend authentication, role controls, session expiry and cache is
     );
 
     expect(await screen.findByText('user:alice')).toBeVisible();
+    await waitFor(() => expect(captured).toHaveLength(1));
     captured[0].client.setQueryData(['jobs', 'alice'], [{ id: 'secret-alice-job' }]);
 
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));

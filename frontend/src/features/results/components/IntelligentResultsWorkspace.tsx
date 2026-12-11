@@ -21,6 +21,7 @@ export interface IntelligentResultsWorkspaceProps {
   activeFrameIndex: number;
   onSelectFrame: (idx: number | ((prev: number) => number)) => void;
   isDemoJob?: boolean;
+  showExports?: boolean;
 }
 
 const TABS: Array<{ key: ResultsSectionKey; label: string }> = [
@@ -37,6 +38,7 @@ export const IntelligentResultsWorkspace: FC<IntelligentResultsWorkspaceProps> =
   activeFrameIndex,
   onSelectFrame,
   isDemoJob = false,
+  showExports = true,
 }) => {
   const [activeTab, setActiveTab] = useState<ResultsSectionKey>('all');
   const [serverReport, setServerReport] = useState<CombinedDiagnosticReport | null>(null);
@@ -92,7 +94,7 @@ export const IntelligentResultsWorkspace: FC<IntelligentResultsWorkspaceProps> =
           ))}
         </div>
 
-        {!isDemoJob && !job.job_id.startsWith('job-demo-') && (
+        {showExports && !isDemoJob && !job.job_id.startsWith('job-demo-') && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
             <a
               href={apiClient.getExportPdfUrl(job.job_id)}

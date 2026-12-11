@@ -11,6 +11,7 @@ import type {
 import { loadPreferences } from '../../../stores/preferencesStore';
 import { IntelligentResultsWorkspace } from '../../results/components/IntelligentResultsWorkspace';
 import { UploadProgress } from '../../product/UploadProgress';
+import { ObservationStage } from '../../product/ObservationStage';
 import { RecordedReview } from '../../product/RecordedReview';
 import '../../dashboard/dashboard.css';
 import './InferencePage.css';
@@ -73,7 +74,7 @@ export function formatTimestamp(isoString?: string | null): string {
   }
 }
 
-export default function InferencePage(): React.ReactElement {
+export default function InferencePage({ sourcePicker }: { sourcePicker?: React.ReactNode } = {}): React.ReactElement {
   const viewer = useAuth().account?.role === "viewer";
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -409,10 +410,10 @@ export default function InferencePage(): React.ReactElement {
       aria-label="Crowd Inference Engine"
       data-testid="inference-page"
     >
-      <header className="inference-header">
+      {!sourcePicker && <header className="inference-header panel upload-heading">
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
           <div>
-            <h1>Analyze Video Footage</h1>
+            <h1>Analyze video footage</h1>
             {currentJob?.status !== 'completed' && (
               <p data-testid="inference-pipeline-subtitle">
                 Upload crowd footage (.mp4, .avi) or run a sample clip through{' '}
@@ -441,7 +442,7 @@ export default function InferencePage(): React.ReactElement {
             </div>
           )}
         </div>
-      </header>
+      </header>}
 
       {/* Global Submission or Execution Error Banner */}
       {(submitError || (currentJob?.status === 'failed' && currentJob.error)) && (
@@ -472,7 +473,7 @@ export default function InferencePage(): React.ReactElement {
       )}
 
       {/* Success Banner when Analysis is Completed */}
-      {currentJob?.status === 'completed' && (
+      {!sourcePicker && currentJob?.status === 'completed' && (
         <div className="alert-banner success" role="status" aria-live="polite" data-testid="job-state-completed">
           <div className="alert-content">
             <strong>Inference Completed Successfully!</strong>
@@ -557,10 +558,10 @@ export default function InferencePage(): React.ReactElement {
         </div>
       )}
 
-      {isJobActive && currentJob && <UploadProgress key={currentJob.job_id} jobId={currentJob.job_id} />}
+      {!sourcePicker && isJobActive && currentJob && <UploadProgress key={currentJob.job_id} jobId={currentJob.job_id} />}
 
       {/* Integrated 5-Section Crowd Intelligence Workspace prioritized right below completion banner */}
-      {currentJob?.status === 'completed' && timeline.length > 0 && (
+      {!sourcePicker && currentJob?.status === 'completed' && timeline.length > 0 && (
         <div ref={videoEvidenceRef} data-testid="completed-results-workspace" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
           <IntelligentResultsWorkspace
             job={currentJob}
@@ -572,13 +573,23 @@ export default function InferencePage(): React.ReactElement {
       )}
 
       {/* Upload and Configuration Form */}
-      <form onSubmit={handleSubmit} className="inference-section-card" noValidate>
+      <form onSubmit={handleSubmit} className={sourcePicker ? "inference-section-card panel source-panel upload-source" : "inference-section-card"} noValidate>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
           <h2 className="section-title">
-            {currentJob?.status === 'completed' ? 'Upload another video or sample clip' : 'Upload & analysis setup'}
+            {sourcePicker ? 'Connect a video source' : currentJob?.status === 'completed' ? 'Upload another video or sample clip' : 'Upload & analysis setup'}
           </h2>
           <span className="badge badge-neutral">MP4 / AVI · Max 200 MB</span>
         </div>
+
+        {sourcePicker && <div className="source-config">
+          {sourcePicker}
+          {recentJobs.length > 0 && <label>Previous video analysis
+            <select className="select" value={currentJob?.job_id ?? ''} onChange={event => {
+              if (event.target.value) setSearchParams(jobQuery(event.target.value));
+            }}><option value="">Select a session</option>{recentJobs.slice(0, 20).map(job =>
+              <option key={job.job_id} value={job.job_id}>{job.source_filename || job.job_id.slice(0, 8)} · {job.status}</option>)}</select>
+          </label>}
+        </div>}
 
         {/* Drag and Drop Zone */}
         <div
@@ -660,6 +671,7 @@ export default function InferencePage(): React.ReactElement {
 
         {/* Compact Counting & Calibration Row */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '12px' }}>
+          <details className="m96-disclosure upload-settings"><summary>Analysis settings</summary>
           <div className="calibration-container">
             <label htmlFor="counting-mode-select" className="calibration-title">
               Counting strategy
@@ -705,6 +717,7 @@ export default function InferencePage(): React.ReactElement {
               </div>
             </label>
           </div>
+          </details>
         </div>
 
         {/* Submit Row */}
@@ -749,7 +762,26 @@ export default function InferencePage(): React.ReactElement {
       </form>
 
       {/* Live Asynchronous Job Tracking Card */}
-      {currentJob && (
+      {sourcePicker && <>
+        <section className="panel camera-workspace">
+          <div className="panel-heading">
+            <div><h2>Video workspace</h2><p>{currentJob?.source_filename || 'Choose a video to analyze.'}</p></div>
+            {currentJob?.status === 'completed' && (
+              <div className="m96-tools" data-testid="job-state-completed">
+                <span role="status">Analysis complete · {timeline.length} observations</span>
+                <Link className="btn btn-secondary btn-sm" to={`/analytics?job_id=${currentJob.job_id}`}>Analytics</Link>
+                <Link className="btn btn-primary btn-sm" to={`/reports?job_id=${currentJob.job_id}`}>Reports</Link>
+              </div>
+            )}
+          </div>
+        </section>
+        {currentJob?.status === 'completed' ? (
+          <div data-testid="completed-results-workspace"><RecordedReview key={currentJob.job_id} job={currentJob} primary /></div>
+        ) : isJobActive && currentJob ? <UploadProgress key={currentJob.job_id} jobId={currentJob.job_id} /> :
+          <ObservationStage observation={null} fresh={false} />}
+      </>}
+
+      {currentJob && (!sourcePicker || isJobActive) && (
         <section className="tracking-card" aria-label="Inference Job Tracking" data-testid="job-tracking-card">
           <div className="tracking-header">
             <div className="tracking-header-left">

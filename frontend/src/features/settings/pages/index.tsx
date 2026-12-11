@@ -9,7 +9,6 @@ import type {
   SystemDiagnosticsResponse,
   VersionInfo,
 } from '../../../api/types';
-import { SubBar } from '../../../components/layout/SubBar';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { useAuth } from '../../../providers/AuthProvider';
 import { useTheme } from '../../../providers/ThemeProvider';
@@ -115,23 +114,12 @@ export function SettingsPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }} data-testid="settings-page">
-      <SubBar
-        breadcrumbs={['CrowdDNA', 'Settings & Probes']}
-        title="Local Product Settings & Diagnostics"
-        stationName="HP Omen 16 / Local Browser Preferences"
-        runtimeInfo={`Runtime: ${activeDevice.toUpperCase()}`}
-        syncInfo={lastProbeAt ? `Last Probe: ${lastProbeAt}` : 'Probing…'}
-        actions={
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => void pingProbes()}
-            disabled={probing}
-          >
-            {probing ? 'Pinging Probes…' : 'Ping Probes Now'}
-          </button>
-        }
-      />
+      <section className="panel-heading">
+        <div><h2>Workspace preferences</h2><p>Configure the display and default video analysis mode.</p></div>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={probing} onClick={() => void pingProbes()}>
+          {probing ? 'Pinging Probes…' : 'Ping Probes Now'}
+        </button>
+      </section>
 
       {probeError && (
         <div className="callout callout-critical">
@@ -158,7 +146,85 @@ export function SettingsPage() {
         </dl>}
       </section>}
 
-      <div className="grid-2">
+      <div className="settings-grid">
+        {/* Right: Real Persisted Browser Preferences */}
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">AI detection</h2>
+              <div className="card-subtitle">Choose a supported upload mode. Detector weights and thresholds use the verified configuration.</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div>
+              <label htmlFor="pref-counting-mode" style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}>
+                Default Counting Mode
+              </label>
+              <select
+                id="pref-counting-mode"
+                className="select"
+                style={{ width: '100%' }}
+                value={prefs.defaultCountingMode}
+                onChange={(e) =>
+                  setPrefs((prev) => ({
+                    ...prev,
+                    defaultCountingMode: e.target.value as CountingModeType,
+                  }))
+                }
+              >
+                <option value="discrete_tracking">Discrete Tracking (YOLOv8s + BoT-SORT)</option>
+                <option value="hybrid">Hybrid Density + Tracking (YOLOv8s + BoT-SORT + CSRNet)</option>
+                <option value="standalone_density">Standalone Density (CSRNet Continuous Map)</option>
+              </select>
+            </div>
+
+          </div>
+        </div>
+        <div className="card">
+          <h2>Display and evidence</h2>
+          <div className="settings-fields">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '10px 12px', borderRadius: '10px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '13.5px' }}>Interface theme</div>
+                <div className="caption">Current: {dark ? 'Dark' : 'Light (default)'}</div>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={toggle}>
+                Switch to {dark ? 'Light' : 'Dark'} theme
+              </button>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={prefs.autoScrubVideo}
+                onChange={(e) => setPrefs((prev) => ({ ...prev, autoScrubVideo: e.target.checked }))}
+              />
+              <span>Auto-sync Risk Timeline clicks with Video Player playback position</span>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={prefs.showOverlayHud}
+                onChange={(e) => setPrefs((prev) => ({ ...prev, showOverlayHud: e.target.checked }))}
+              />
+              <span>Show synchronized live telemetry HUD overlay inside Video Player</span>
+            </label>
+
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', paddingTop: '6px' }}>
+              <button type="button" className="btn btn-primary" onClick={handleSavePrefs}>
+                Save Preferences
+              </button>
+              <button type="button" className="btn btn-outline" onClick={handleResetPrefs}>
+                Reset Defaults
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <details className="m96-disclosure"><summary>System diagnostics</summary>
+        <p>Runtime {activeDevice.toUpperCase()} · {lastProbeAt ? `Last checked ${lastProbeAt}` : 'Awaiting probe'}</p>
         {/* Left: Real Endpoint Health Probes */}
         <div className="card">
           <div className="card-header">
@@ -249,77 +315,7 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {/* Right: Real Persisted Browser Preferences */}
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Pipeline &amp; Perception Preferences</h2>
-              <div className="card-subtitle">Saved to localStorage and applied across Video Analysis defaults.</div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div>
-              <label htmlFor="pref-counting-mode" style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}>
-                Default Counting Mode
-              </label>
-              <select
-                id="pref-counting-mode"
-                className="select"
-                style={{ width: '100%' }}
-                value={prefs.defaultCountingMode}
-                onChange={(e) =>
-                  setPrefs((prev) => ({
-                    ...prev,
-                    defaultCountingMode: e.target.value as CountingModeType,
-                  }))
-                }
-              >
-                <option value="discrete_tracking">Discrete Tracking (YOLOv8s + BoT-SORT)</option>
-                <option value="hybrid">Hybrid Density + Tracking (YOLOv8s + BoT-SORT + CSRNet)</option>
-                <option value="standalone_density">Standalone Density (CSRNet Continuous Map)</option>
-              </select>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '10px 12px', borderRadius: '10px', background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: '13.5px' }}>Interface theme</div>
-                <div className="caption">Current: {dark ? 'Dark' : 'Light (default)'}</div>
-              </div>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={toggle}>
-                Switch to {dark ? 'Light' : 'Dark'} theme
-              </button>
-            </div>
-
-            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={prefs.autoScrubVideo}
-                onChange={(e) => setPrefs((prev) => ({ ...prev, autoScrubVideo: e.target.checked }))}
-              />
-              <span>Auto-sync Risk Timeline clicks with Video Player playback position</span>
-            </label>
-
-            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={prefs.showOverlayHud}
-                onChange={(e) => setPrefs((prev) => ({ ...prev, showOverlayHud: e.target.checked }))}
-              />
-              <span>Show synchronized live telemetry HUD overlay inside Video Player</span>
-            </label>
-
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', paddingTop: '6px' }}>
-              <button type="button" className="btn btn-primary" onClick={handleSavePrefs}>
-                Save Preferences
-              </button>
-              <button type="button" className="btn btn-outline" onClick={handleResetPrefs}>
-                Reset Defaults
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      </details>
 
       {/* Local Storage & Provenance Audit */}
       <div className="card">

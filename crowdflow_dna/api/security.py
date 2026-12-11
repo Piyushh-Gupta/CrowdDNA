@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from crowdflow_dna.api.generated_reports import GeneratedReports, SCHEMA as GENERATED_REPORT_SCHEMA
 from crowdflow_dna.api.operational_store import OperationalStore, SCHEMA as OPERATIONAL_SCHEMA
 
 from collections.abc import Iterator
@@ -94,7 +95,7 @@ class SecurityStore:
                     id INTEGER PRIMARY KEY, recorded_at INTEGER NOT NULL,
                     actor TEXT, event TEXT NOT NULL, target TEXT
                 );
-                """ + OPERATIONAL_SCHEMA
+                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA
             )
             self._initialized = True
 
@@ -102,6 +103,11 @@ class SecurityStore:
     def operations(self) -> OperationalStore:
         """Access the operational archive in the same ownership database."""
         return OperationalStore(self._connect)
+
+    @property
+    def reports(self) -> GeneratedReports:
+        """Access generated reports with the shared ownership database."""
+        return GeneratedReports(self._connect)
 
     def remove_artifact(self, kind: str, artifact: str, author: str, event: str) -> None:
         """Remove authorization and dependent operational evidence after artifact purge."""
