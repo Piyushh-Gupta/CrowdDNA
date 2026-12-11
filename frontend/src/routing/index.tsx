@@ -78,6 +78,7 @@ export const AppRouter = () => (
                 <Route path="/" element={<ProductOverview />} />
                 <Route path="/overview" element={<Navigate to="/" replace />} />
                 <Route path="/monitoring" element={<Monitoring />} />
+                <Route path="/logs" element={<ProductEvents />} />
                 <Route path="/events" element={<ProductEvents />} />
                 <Route path="/reports" element={<ProductReports />} />
                 <Route path="/about" element={<ProductHelp about />} />

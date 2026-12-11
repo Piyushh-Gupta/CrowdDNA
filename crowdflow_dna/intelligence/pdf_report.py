@@ -24,6 +24,8 @@ from crowdflow_dna.intelligence.schemas import CombinedDiagnosticReport
 # Bound concurrent Matplotlib rasterization/PDF compilation to keep memory predictable under parallel requests.
 _PDF_SEMAPHORE = threading.BoundedSemaphore(2)
 _MAX_CHART_POINTS = 2500
+_PDF_DECODER_THREADS = 4
+_PDF_LINEAR_SEEK_LIMIT = 64
 
 
 def _wrap(text: str, width: int = 104) -> str:
@@ -76,7 +78,8 @@ def _index_mot_by_frame(mot_rows: Sequence[Mapping[str, Any]]) -> dict[int, list
 def _extract_thumbnail(
     sample_index: int,
     frame_index_1based: int,
-    video_path: Path | None,
+    capture: Any,
+    is_annotated_stream: bool,
     mot_by_frame: Mapping[int, list[tuple[int, int, int, int]]],
     live_jpg_dir: Path | None,
 ) -> np.ndarray | None:
@@ -92,29 +95,34 @@ def _extract_thumbnail(
                         return np.asarray(im.convert("RGB"))
                 except Exception:
                     pass
-    if video_path is None or video_path.is_symlink() or not video_path.is_file():
+    if capture is None:
         return None
-    is_annotated_stream = video_path.name.startswith(("annotated", "output_annotated"))
     try:
         import cv2
 
-        cap = cv2.VideoCapture(str(video_path.resolve()))
-        try:
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-            target_pos = (
-                max(0, sample_index)
-                if (is_annotated_stream or (0 < total_frames < frame_index_1based))
-                else max(0, frame_index_1based - 1)
-            )
-            cap.set(cv2.CAP_PROP_POS_FRAMES, target_pos)
-            ok, bgr = cap.read()
-        finally:
-            cap.release()
+        total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        target_pos = (
+            max(0, sample_index)
+            if (is_annotated_stream or (0 < total_frames < frame_index_1based))
+            else max(0, frame_index_1based - 1)
+        )
+        position = int(capture.get(cv2.CAP_PROP_POS_FRAMES))
+        gap = target_pos - position
+        if 0 < gap <= _PDF_LINEAR_SEEK_LIMIT:
+            if not all(capture.grab() for _ in range(gap)):
+                capture.set(cv2.CAP_PROP_POS_FRAMES, target_pos)
+        elif gap != 0:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, target_pos)
+        ok, bgr = capture.read()
         if not ok or bgr is None:
             return None
         if not is_annotated_stream:
             for x, y, w, h in mot_by_frame.get(frame_index_1based, ()):
                 cv2.rectangle(bgr, (x, y), (x + w, y + h), (15, 174, 254), 2)
+        # The evidence panel is about 400 pixels wide at its output DPI.
+        if bgr.shape[1] > 480:
+            scale = 480 / bgr.shape[1]
+            bgr = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     except Exception:
         return None
@@ -319,10 +327,35 @@ def _page_evidence_and_methodology(
     _draw_header(fig, "CrowdDNA Evidence Frames & Scientific Methodology Appendix", f"Artifact: {report.artifact_id} | M5–M9 Grounded Provenance & Limitations", 3)
 
     evidence = report.selected_evidence_frames[:3]
-    for idx, item in enumerate(evidence):
+    capture = None
+    if evidence and video_path is not None and not video_path.is_symlink() and video_path.is_file():
+        try:
+            import cv2
+
+            if hasattr(cv2, "CAP_PROP_N_THREADS"):
+                capture = cv2.VideoCapture(
+                    str(video_path), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, _PDF_DECODER_THREADS],
+                )
+                if not capture.isOpened():
+                    capture.release()
+                    capture = None
+            if capture is None:
+                capture = cv2.VideoCapture(str(video_path))
+        except (ImportError, OSError):
+            capture = None
+    annotated = bool(video_path and video_path.name.startswith(("annotated", "output_annotated")))
+    try:
+        thumbnails = [
+            _extract_thumbnail(item.sample_index, item.source_frame_index, capture, annotated,
+                               mot_by_frame, live_jpg_dir)
+            for item in evidence
+        ]
+    finally:
+        if capture is not None:
+            capture.release()
+    for idx, (item, img) in enumerate(zip(evidence, thumbnails, strict=True)):
         top = 0.71 - idx * 0.22
         ax_img = fig.add_axes([0.05, top, 0.32, 0.165])
-        img = _extract_thumbnail(item.sample_index, item.source_frame_index, video_path, mot_by_frame, live_jpg_dir)
         if img is not None:
             ax_img.imshow(img)
             ax_img.set_xticks([])

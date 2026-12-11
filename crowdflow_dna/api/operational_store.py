@@ -1,11 +1,11 @@
 """Transactional operational history alongside the existing artifact ownership data."""
 
+import json
+import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from hashlib import sha256
-import json
-import sqlite3
 from time import time
 from typing import Any
 
@@ -235,16 +235,34 @@ class OperationalStore:
                 self._incident_query() + " AND i.kind=? AND i.artifact=? AND i.run_id=? "
                 "ORDER BY i.created_at DESC LIMIT 12", (kind, artifact, row[0]),
             )
+            alerts = db.execute(
+                self._incident_query() + " AND i.kind=? AND i.artifact=? AND i.run_id=? "
+                "AND json_extract(i.observation,'$.type') "
+                "IN ('Capacity exceeded','Restricted entry','Restricted presence') "
+                "ORDER BY i.created_at DESC, i.id DESC LIMIT 6", (kind, artifact, row[0]),
+            )
             grid = db.execute("SELECT grids FROM ops_run_grids WHERE kind=? AND artifact=? AND run_id=?",
                               (kind, artifact, row[0])).fetchone()
             return {"run": self._run(row), "incidents": [self._incident(event) for event in events],
+                    "alerts": [self._incident(event) for event in alerts],
                     "grids": json.loads(grid[0]) if grid else {}}
 
-    def incidents(self, username: str, admin: bool, before: float, limit: int) -> list[dict[str, Any]]:
+    def incidents(
+        self, username: str, admin: bool, before: float, limit: int, before_key: str | None = None,
+    ) -> list[dict[str, Any]]:
         """List only incidents accessible to the current account."""
+        query = self._incident_query() + " AND (o.username=? OR ?)"
+        parameters: tuple[Any, ...] = (username, admin, before)
+        if before_key is None:
+            query += " AND i.created_at < ?"
+        else:
+            query += " AND (i.created_at < ? OR (i.created_at = ? AND (i.kind,i.artifact,i.id) < (?,?,?)))"
+            parameters += (before, *before_key.split("/"))
         with self.connect() as db:
-            rows = db.execute(self._incident_query() + " AND (o.username=? OR ?) AND i.created_at<? "
-                              "ORDER BY i.created_at DESC LIMIT ?", (username, admin, before, limit))
+            rows = db.execute(
+                query + " ORDER BY i.created_at DESC, i.kind DESC, i.artifact DESC, i.id DESC LIMIT ?",
+                (*parameters, limit),
+            )
             return [self._incident(row) for row in rows]
 
     def snapshot(self, kind: str, artifact: str, *, history: bool = True) -> dict[str, Any]:

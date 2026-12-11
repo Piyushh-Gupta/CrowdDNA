@@ -4,10 +4,15 @@ import { useAuth } from '../../providers/AuthProvider';
 import { ObservationStage, type Observation } from './ObservationStage';
 import type { Track } from './operations';
 
-export function RecordedReview({ job }: { job: JobResponse }) {
+export function RecordedReview({ job, primary = false }: { job: JobResponse; primary?: boolean }) {
   const [open, setOpen] = useState(false);
   const result = job.result;
-  if (!result?.metadata?.fps || !result.has_source_video || !result.mot_predictions?.length) return null;
+  const source = Boolean(result?.metadata?.fps && result.has_source_video && result.mot_predictions?.length);
+  if (!source && !primary) return null;
+  if (primary) return source ? <RecordedPlayer job={job} /> : <ObservationStage recorded fresh={false} observation={null}
+    kpis={[result?.peak_count, null, null]}
+    fallbackVideo={result?.output_video_path ? <video className="monitor-video-fallback" controls preload="metadata"
+      src={apiClient.getVideoUrl(job.job_id)} aria-label="Annotated recording" /> : undefined} />;
   return <details className="m96-panel" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Review counting lines and zones on source footage</summary>
     {open && <RecordedPlayer job={job} />}
@@ -35,6 +40,10 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
     }
     return byFrame;
   }, [result.mot_predictions]);
+
+  const countsByFrame = useMemo(() => new Map(result.timeline.map(entry => [
+    entry.source_frame_index ?? entry.frame_index, entry.density_assisted_count ?? entry.active_tracks ?? entry.pedestrian_count,
+  ])), [result.timeline]);
 
   useEffect(() => {
     const media = video.current;
@@ -86,7 +95,9 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
       onLoadedMetadata={event => { event.currentTarget.playbackRate = 0.5; setDuration(event.currentTarget.duration); }}
       onError={() => setError('The original video could not be played by this browser.')}
       onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onTimeUpdate={event => setTime(event.currentTarget.currentTime)} />
-    <div className="m96-tools">
+    <ObservationStage recorded observation={observation} fresh={Boolean(observation)} artifact={{ kind: 'job', id: job.job_id }}
+      kpis={[observation ? countsByFrame.get(observation.sequence) : null, observation?.tracks.length, null]} recordOperations={account?.role !== 'viewer'}
+      videoActions={<>
       <button type="button" className="btn btn-primary" disabled={!duration || Boolean(error)} onClick={() => {
         if (playing) video.current?.pause();
         else void video.current?.play().catch(() => setError('The browser could not play this video.'));
@@ -94,9 +105,7 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
       <label>Seek footage <input type="range" min="0" max={duration} step={step / meta.fps} value={time} disabled={!duration}
         onChange={event => { if (video.current) video.current.currentTime = event.target.valueAsNumber; }} /></label>
       <span>{time.toFixed(2)} s</span>
-    </div>
+      </>} />
     {error && <p role="alert">{error}</p>}
-    <ObservationStage recorded observation={observation} fresh={Boolean(observation)} artifact={{ kind: 'job', id: job.job_id }}
-      recordOperations={account?.role !== 'viewer'} />
   </section>;
 }

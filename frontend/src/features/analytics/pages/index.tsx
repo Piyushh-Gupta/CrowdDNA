@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
 import type { CombinedDiagnosticReport, JobResponse, TimelineEntryDTO } from '../../../api/types';
-import { SubBar } from '../../../components/layout/SubBar';
 import { MetricCard } from '../../../components/ui/MetricCard';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { RiskTimeline } from '../../dashboard/components/RiskTimeline';
 import { CrowdIntelligenceCard } from '../../dashboard/components/CrowdIntelligenceCard';
 import { loadLiveSessions, sessionPath, type LiveSnapshot, type Measurement } from '../../live/api';
+import { IntelligentResultsWorkspace } from '../../results/components/IntelligentResultsWorkspace';
 import { LiveRecordingList } from '../../live/components/LiveRecordingList';
 
 type WindowPreset = 'all' | 'first_half' | 'second_half' | 'peak';
@@ -25,6 +25,7 @@ export function AnalyticsPage() {
   const [liveReport, setLiveReport] = useState<CombinedDiagnosticReport | null>(null);
   const [windowPreset, setWindowPreset] = useState<WindowPreset>('all');
   const [activeFrameIndex, setActiveFrameIndex] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -296,29 +297,38 @@ export function AnalyticsPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }} data-testid="analytics-page">
-      <SubBar
-        breadcrumbs={['Workspace', 'Analytics']}
-        title="Crowd Analytics & Trends"
-        stationName={
-          showingLive && selectedLive
-            ? `${selectedLive.source.id} (Live recording)`
-            : selectedJob
-              ? selectedJob.source_filename || selectedJob.job_id.slice(0, 8)
-              : 'No session selected'
-        }
-        runtimeInfo={
-          showingLive && selectedLive
-            ? selectedLive.config.counting_mode.replace(/_/g, ' ')
-            : selectedJob
-              ? (selectedJob.counting_mode || 'discrete_tracking').replace(/_/g, ' ')
-              : 'Waiting for completed runs'
-        }
-        syncInfo={`${jobs.length} video jobs · ${readyLiveRecordings.length} live recordings`}
-        actions={
-          <>
-            {(jobs.length > 0 || readyLiveRecordings.length > 0) && (
+      <div className="section-intro">
+        <div><span className="tag">Historical intelligence</span><h2>Occupancy analytics</h2>
+          <p>Inspect trends and measurements from completed sessions.</p></div>
+      </div>
+      <section className="panel analytics-toolbar" aria-label="Analytics filters">
+        <div className="segmented-group" role="group" aria-label="Time window preset">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['first_half', 'First half'],
+                      ['second_half', 'Second half'],
+                      ['peak', 'Peak window'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={!rawTimeline.length}
+                      className={`segmented-btn ${windowPreset === key ? 'active' : ''}`}
+                      onClick={() => {
+                        setWindowPreset(key);
+                        setActiveFrameIndex(0);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+        <div className="analytics-controls">
               <select
                 className="select"
+                disabled={!jobs.length && !readyLiveRecordings.length}
                 aria-label="Select completed session for analytics"
                 value={showingLive && selectedLive ? `live:${selectedLive.id}` : selectedJob?.job_id || ''}
                 onChange={(e) => {
@@ -332,6 +342,7 @@ export function AnalyticsPage() {
                 }}
                 style={{ minWidth: '240px' }}
               >
+                {!jobs.length && !readyLiveRecordings.length && <option value="">No completed sessions</option>}
                 {jobs.length > 0 && (
                   <optgroup label="Video analysis jobs">
                     {jobs.map((j) => (
@@ -351,13 +362,11 @@ export function AnalyticsPage() {
                   </optgroup>
                 )}
               </select>
-            )}
             <Link to="/monitoring" className="btn btn-primary btn-sm">
               New analysis
             </Link>
-          </>
-        }
-      />
+        </div>
+      </section>
 
       {error && (
         <div className="callout callout-critical">
@@ -365,23 +374,171 @@ export function AnalyticsPage() {
         </div>
       )}
 
-      {loading && !selectedJob && !selectedLive ? (
-        <div className="card" style={{ textAlign: 'center', padding: '40px 24px' }}>
-          <p className="body-secondary">Loading completed session analytics…</p>
-        </div>
-      ) : !selectedJob && !selectedLive ? (
-        <div className="card" style={{ textAlign: 'center', padding: '40px 24px' }} data-testid="analytics-empty-state">
-          <h3 style={{ margin: '0 0 8px' }}>No Completed Sessions Available</h3>
-          <p className="body-secondary" style={{ marginBottom: '18px' }}>
-            Analyze an uploaded clip or save a live recording under Monitoring to populate headcount curves and trend insights.
-          </p>
-          <Link to="/monitoring" className="btn btn-primary">
-            Open Monitoring
-          </Link>
+      {!selectedJob && !selectedLive ? (
+        <div className="analytics-grid" data-testid="analytics-empty-state">
+          <section className="panel analytics-chart-panel">
+            <h2>Occupancy over time</h2>
+            <div className="empty-state">
+              <strong>{loading ? 'Loading completed sessions…' : 'No Completed Sessions Available'}</strong>
+              {!loading && <p>Analyze a video or save a live recording to view occupancy trends.</p>}
+            </div>
+          </section>
+          <aside className="panel analytics-summary"><h2>Selected window</h2>
+            <dl><dt>Analyzed observations</dt><dd>—</dd><dt>Estimated mean count</dt><dd>—</dd>
+              <dt>Estimated peak count</dt><dd>—</dd></dl>
+          </aside>
         </div>
       ) : (
         <>
-          {/* KPI Strip */}
+          <div className="analytics-grid">
+          {/* Primary SVG Headcount Comparison Chart + Window Filter */}
+          <div className="card analytics-chart-panel">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">Occupancy over time</h2>
+                <div className="card-subtitle">
+                  Comparing raw detections, persistent active tracks across {timeline.length} displayed samples
+                  {summaryStats.hasDensityMap ? ', and CSRNet density estimates' : ''}.
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <StatusBadge
+                  status={
+                    showingLive
+                      ? selectedLive?.metadata.calibration === 'MODE_B'
+                        ? 'Physical'
+                        : 'Image space'
+                      : selectedJob?.result?.calibration?.is_calibrated
+                        ? 'Physical'
+                        : 'Image space'
+                  }
+                />
+                {selectedJob && (
+                  <Link to={`/monitoring?job_id=${selectedJob.job_id}`} className="btn btn-secondary btn-sm">
+                    Open Video Workspace
+                  </Link>
+                )}
+                {showingLive && selectedLive && (
+                  <Link to={`/reports?session=${selectedLive.id}`} className="btn btn-secondary btn-sm">
+                    Open Report
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            {chartGeometry && (
+              <div style={{ width: '100%', overflowX: 'auto' }}>
+                <svg
+                  viewBox={`0 0 ${chartGeometry.w} ${chartGeometry.h}`}
+                  style={{ width: '100%', minWidth: '480px', height: '340px', display: 'block' }}
+                  role="img"
+                  aria-label="Pedestrian headcount curve over sampled frames"
+                >
+                  {/* Gridlines */}
+                  {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+                    const y = chartGeometry.padY + (1 - frac) * chartGeometry.innerH;
+                    const labelVal = Math.round(frac * chartGeometry.maxVal);
+                    return (
+                      <g key={frac}>
+                        <line
+                          x1={chartGeometry.padX}
+                          y1={y}
+                          x2={chartGeometry.w - chartGeometry.padX}
+                          y2={y}
+                          stroke="var(--color-border-subtle)"
+                          strokeDasharray="3 3"
+                        />
+                        <text
+                          x={chartGeometry.padX - 8}
+                          y={y + 4}
+                          textAnchor="end"
+                          fontSize="10"
+                          fill="var(--color-ink-muted)"
+                          fontFamily="JetBrains Mono, monospace"
+                        >
+                          {labelVal}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  <polyline
+                    fill="none"
+                    stroke="var(--primary)"
+                    strokeWidth="2.5"
+                    strokeLinejoin="round"
+                    points={chartGeometry.rawDetPts}
+                  />
+                  {chartGeometry.activeTrackPts && (
+                    <polyline
+                      fill="none"
+                      stroke="#10B981"
+                      strokeWidth="2"
+                      strokeLinejoin="round"
+                      points={chartGeometry.activeTrackPts}
+                    />
+                  )}
+                  {chartGeometry.csrnetPts && (
+                    <polyline
+                      fill="none"
+                      stroke="#2563EB"
+                      strokeWidth="2"
+                      strokeDasharray="5 3"
+                      strokeLinejoin="round"
+                      points={chartGeometry.csrnetPts}
+                    />
+                  )}
+                </svg>
+
+                <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '8px', fontSize: '12px' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ width: '14px', height: '3px', background: 'var(--primary)', display: 'inline-block' }} />
+                    Raw YOLO Detections (pedestrian_count)
+                  </span>
+                  {chartGeometry.activeTrackPts && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ width: '14px', height: '3px', background: '#10B981', display: 'inline-block' }} />
+                      Active Persistent Tracks (active_tracks)
+                    </span>
+                  )}
+                  {chartGeometry.csrnetPts && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ width: '14px', height: '3px', background: '#2563EB', display: 'inline-block' }} />
+                      CSRNet Density Integral / Final Mode Estimate
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+            <aside className="panel analytics-summary">
+              <h2>Selected window</h2>
+              <dl>
+                <dt>Analyzed observations</dt><dd>{timeline.length}</dd>
+                <dt>Estimated mean count</dt><dd>{summaryStats.meanCount.toFixed(1)}</dd>
+                <dt>Estimated peak count</dt><dd>{summaryStats.peakCount}</dd>
+              </dl>
+              {(selectedJob || selectedLive) && <Link className="btn btn-secondary btn-sm" to={showingLive && selectedLive ?
+                `/reports?session=${selectedLive.id}` : `/reports?job_id=${selectedJob?.job_id}`}>Reports and downloads</Link>}
+            </aside>
+          </div>
+
+          {/* Reusing existing interactive RiskTimeline for frame scrub inspection */}
+          <RiskTimeline
+            timeline={timeline}
+            fps={safeFps}
+            activeFrameIndex={activeFrameIndex}
+            onSelectFrame={setActiveFrameIndex}
+          />
+
+          {selectedJob && <details className="m96-disclosure analytics-review" onToggle={event => setReviewOpen(event.currentTarget.open)}>
+            <summary>Detailed analysis and scientific evidence</summary>
+            {reviewOpen && <IntelligentResultsWorkspace job={selectedJob} activeFrameIndex={activeFrameIndex}
+              onSelectFrame={setActiveFrameIndex} showExports={false} />}
+          </details>}
+          <details className="m96-disclosure">
+            <summary>Scientific diagnostics</summary>
           <div className="grid-4">
             <MetricCard
               label="Peak Estimated Count"
@@ -422,156 +579,7 @@ export function AnalyticsPage() {
             </div>
           )}
 
-          {/* Primary SVG Headcount Comparison Chart + Window Filter */}
-          <div className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="card-title">Headcount &amp; CSRNet Density Curve</h2>
-                <div className="card-subtitle">
-                  Comparing raw detections, persistent active tracks across {timeline.length} displayed samples
-                  {summaryStats.hasDensityMap ? ', and CSRNet density estimates' : ''}.
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <div className="segmented-group" role="group" aria-label="Time window preset">
-                  {(
-                    [
-                      ['all', 'All'],
-                      ['first_half', 'First half'],
-                      ['second_half', 'Second half'],
-                      ['peak', 'Peak window'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={`segmented-btn ${windowPreset === key ? 'active' : ''}`}
-                      onClick={() => {
-                        setWindowPreset(key);
-                        setActiveFrameIndex(0);
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <StatusBadge
-                  status={
-                    showingLive
-                      ? selectedLive?.metadata.calibration === 'MODE_B'
-                        ? 'Physical'
-                        : 'Image space'
-                      : selectedJob?.result?.calibration?.is_calibrated
-                        ? 'Physical'
-                        : 'Image space'
-                  }
-                />
-                {selectedJob && (
-                  <Link to={`/monitoring?job_id=${selectedJob.job_id}`} className="btn btn-secondary btn-sm">
-                    Open Video Workspace
-                  </Link>
-                )}
-                {showingLive && selectedLive && (
-                  <Link to={`/reports?session=${selectedLive.id}`} className="btn btn-secondary btn-sm">
-                    Open Report
-                  </Link>
-                )}
-              </div>
-            </div>
-
-            {chartGeometry && (
-              <div style={{ width: '100%', overflowX: 'auto' }}>
-                <svg
-                  viewBox={`0 0 ${chartGeometry.w} ${chartGeometry.h}`}
-                  style={{ width: '100%', minWidth: '480px', height: '220px', display: 'block' }}
-                  role="img"
-                  aria-label="Pedestrian headcount curve over sampled frames"
-                >
-                  {/* Gridlines */}
-                  {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
-                    const y = chartGeometry.padY + (1 - frac) * chartGeometry.innerH;
-                    const labelVal = Math.round(frac * chartGeometry.maxVal);
-                    return (
-                      <g key={frac}>
-                        <line
-                          x1={chartGeometry.padX}
-                          y1={y}
-                          x2={chartGeometry.w - chartGeometry.padX}
-                          y2={y}
-                          stroke="var(--color-border-subtle)"
-                          strokeDasharray="3 3"
-                        />
-                        <text
-                          x={chartGeometry.padX - 8}
-                          y={y + 4}
-                          textAnchor="end"
-                          fontSize="10"
-                          fill="var(--color-ink-muted)"
-                          fontFamily="JetBrains Mono, monospace"
-                        >
-                          {labelVal}
-                        </text>
-                      </g>
-                    );
-                  })}
-
-                  <polyline
-                    fill="none"
-                    stroke="#FEAE0F"
-                    strokeWidth="2.5"
-                    strokeLinejoin="round"
-                    points={chartGeometry.rawDetPts}
-                  />
-                  {chartGeometry.activeTrackPts && (
-                    <polyline
-                      fill="none"
-                      stroke="#10B981"
-                      strokeWidth="2"
-                      strokeLinejoin="round"
-                      points={chartGeometry.activeTrackPts}
-                    />
-                  )}
-                  {chartGeometry.csrnetPts && (
-                    <polyline
-                      fill="none"
-                      stroke="#2563EB"
-                      strokeWidth="2"
-                      strokeDasharray="5 3"
-                      strokeLinejoin="round"
-                      points={chartGeometry.csrnetPts}
-                    />
-                  )}
-                </svg>
-
-                <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '8px', fontSize: '12px' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: '14px', height: '3px', background: '#FEAE0F', display: 'inline-block' }} />
-                    Raw YOLO Detections (pedestrian_count)
-                  </span>
-                  {chartGeometry.activeTrackPts && (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ width: '14px', height: '3px', background: '#10B981', display: 'inline-block' }} />
-                      Active Persistent Tracks (active_tracks)
-                    </span>
-                  )}
-                  {chartGeometry.csrnetPts && (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ width: '14px', height: '3px', background: '#2563EB', display: 'inline-block' }} />
-                      CSRNet Density Integral / Final Mode Estimate
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Reusing existing interactive RiskTimeline for frame scrub inspection */}
-          <RiskTimeline
-            timeline={timeline}
-            fps={safeFps}
-            activeFrameIndex={activeFrameIndex}
-            onSelectFrame={setActiveFrameIndex}
-          />
+          </details>
 
           <details className="m96-disclosure">
             <summary>

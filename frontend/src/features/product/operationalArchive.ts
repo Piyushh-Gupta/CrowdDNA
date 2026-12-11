@@ -20,6 +20,7 @@ export interface OperationalTelemetry {
   active?: GeometryRevision;
   run?: { observations: number; omitted_incidents: number; finished: boolean; metrics: OperationalMetric[] };
   incidents?: Incident[];
+  alerts?: Incident[];
   grids?: { concentration?: number[]; dwell?: number[] };
 }
 
