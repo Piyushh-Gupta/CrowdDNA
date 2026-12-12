@@ -3,6 +3,7 @@ import { apiClient, type JobResponse } from '../../api/client';
 import { useAuth } from '../../providers/AuthProvider';
 import { ObservationStage, type Observation } from './ObservationStage';
 import { useSpatialPlayback } from './spatialPlayback';
+import { useSpatialPanel } from './SpatialPanel';
 
 export function RecordedReview({ job, primary = false }: { job: JobResponse; primary?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -33,7 +34,9 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
   const [duration, setDuration] = useState(0);
   const [count, setCount] = useState<number | null>(null);
   const backingRef = useRef<HTMLCanvasElement | null>(null);
+  const spatial = useSpatialPanel(1.75 * step / meta.fps, job.job_id);
   useSpatialPlayback(video, { kind: 'job', id: job.job_id }, (selected, media, generation) => {
+    spatial.publish(selected, generation);
     setCount(selected?.[0].count ?? null);
     if (!selected) {
       setObservation(null);
@@ -82,6 +85,7 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
         onChange={event => { if (video.current) video.current.currentTime = event.target.valueAsNumber; }} /></label>
       <span>{time.toFixed(2)} s</span>
       </>} />
+    {spatial.panel}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

@@ -20,20 +20,31 @@ export interface SpatialFrame {
   boxes: Track[];
 }
 
-export interface SpatialWindow {
-  scene: {
-    schema_version: 1;
-    artifact_id: string;
-    artifact_kind: Artifact['kind'];
+export type ImageAnchor = { u: number; v: number };
+export type GroundControl = { x_m: number; y_m: number };
+export interface SpatialScene {
+  schema_version: 1;
+  artifact_id: string;
+  artifact_kind: Artifact['kind'];
+  image_size: { width: number; height: number };
+  plane: { mode: 'schematic' } | {
+    mode: 'ground_plane';
+    calibration_revision: string;
     image_size: { width: number; height: number };
+    image_controls: ImageAnchor[];
+    ground_controls: GroundControl[];
   };
+}
+
+export interface SpatialWindow {
+  scene: SpatialScene;
   start_us: number;
   end_us: number;
   frames: SpatialFrame[];
 }
 
 type LoadWindow = (start: number, signal: AbortSignal) => Promise<SpatialWindow>;
-type Selection = readonly [SpatialFrame, SpatialWindow['scene']];
+export type SpatialSelection = readonly [SpatialFrame, SpatialScene];
 const timestampToleranceUs = 2;
 
 /** Resolve only exact presentation timestamps with one request and at most two cached windows. */
@@ -57,7 +68,7 @@ export class SpatialPlayback {
     this.failed = undefined;
   }
 
-  frameAt(mediaUs: number): Selection | null {
+  frameAt(mediaUs: number): SpatialSelection | null {
     if (!Number.isSafeInteger(mediaUs) || mediaUs < 0) return null;
     const start = Math.max(0, mediaUs - timestampToleranceUs);
     for (const window of this.windows) {
@@ -90,7 +101,7 @@ export class SpatialPlayback {
 export function useSpatialPlayback(
   ref: RefObject<HTMLVideoElement | null>,
   artifact: Artifact | undefined,
-  publish: (selection: Selection | null, media: HTMLVideoElement, generation: number) => void,
+  publish: (selection: SpatialSelection | null, media: HTMLVideoElement, generation: number) => void,
 ) {
   const current = useRef(publish);
   current.current = publish;

@@ -9,6 +9,7 @@ import { endpoint, loadLiveSessions, sessionPath, type LiveSnapshot, type LiveSo
 import { LiveRecordingList } from '../components/LiveRecordingList';
 import { ObservationStage } from '../../product/ObservationStage';
 import { useSpatialPlayback, type SpatialFrame } from '../../product/spatialPlayback';
+import { useSpatialPanel } from '../../product/SpatialPanel';
 import './live.css';
 
 const activeStates = new Set(['connecting', 'streaming', 'reconnecting', 'paused', 'stopping']);
@@ -185,8 +186,16 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   const archivedPlayback = Boolean(archivedId && current?.id === archivedId && current.recording.exports_ready);
   const archiveVideo = useRef<HTMLVideoElement>(null);
   const [archiveFrame, setArchiveFrame] = useState<{ id: string; frame: SpatialFrame } | null>(null);
+  const archiveSpatial = useSpatialPanel(
+    current?.metadata.source_fps && current.config.interval
+      ? 1.75 * current.config.interval / current.metadata.source_fps : 0,
+    archivedPlayback ? archivedId : undefined,
+  );
   useSpatialPlayback(archiveVideo, archivedPlayback && current ? { kind: 'live', id: current.id } : undefined,
-    selected => setArchiveFrame(selected && current ? { id: current.id, frame: selected[0] } : null));
+    (selected, _media, generation) => {
+      setArchiveFrame(selected && current ? { id: current.id, frame: selected[0] } : null);
+      archiveSpatial.publish(selected, generation);
+    });
   const archivedSelection = archiveFrame?.id === current?.id ? archiveFrame?.frame : undefined;
 
   const validSessionSettings = Number.isInteger(interval) && interval >= 1 && interval <= 30 &&
@@ -357,6 +366,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           kpis={archivedPlayback ? [archivedSelection?.count, archivedSelection?.boxes.length, null]
             : [data?.estimated_count, data?.active_tracks, current?.metrics.analyzed_fps?.toFixed(1)]}
           measurements={sourcePicker ? measurements : undefined} outlook={sourcePicker ? outlook : undefined} />
+      {archivedPlayback && archiveSpatial.panel}
       <div className={sourcePicker ? undefined : "live-pair"}>
         {!sourcePicker && outlook}
         <details className="surface-panel live-panel m96-disclosure" open={!sourcePicker || undefined}><summary>Experimental crowd observations</summary>

@@ -1,0 +1,19 @@
+.m98-spatial-panel { min-width: 0; margin-block: .75rem; }
+.live-grid > .m98-spatial-panel { grid-column: 1 / -1; }
+.m98-renderer { display: grid; gap: .6rem; margin-top: .75rem; }
+.m98-renderer p { margin: 0; }
+.m98-spatial-label { font-weight: 650; }
+.m98-spatial-tools, .m98-spatial-tools form, .m98-spatial-tools label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .4rem;
+}
+.m98-spatial-tools input { width: 6rem; }
+.m98-spatial-viewport {
+  position: relative; height: clamp(16rem, 35vw, 33rem); overflow: hidden;
+  border: 1px solid var(--border, #64748b); border-radius: .65rem;
+  background: var(--surface-soft, #18253c);
+}
+.m98-spatial-viewport:focus-visible { outline: 2px solid var(--accent, #3782cd); outline-offset: 3px; }
+.m98-spatial-message {
+  position: absolute; inset: auto 1rem 1rem; padding: .5rem;
+  background: var(--surface, #24334d); border-radius: .4rem; pointer-events: none;
+}
