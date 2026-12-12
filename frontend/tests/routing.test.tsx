@@ -66,13 +66,15 @@ describe('Authenticated workspace routing', () => {
 
     vi.mocked(apiClient.get).mockResolvedValue(viewer);
     render(<AuthProvider><SignInGate><QueryProvider><CaptureCache /></QueryProvider></SignInGate></AuthProvider>);
-    await screen.findByRole('heading', { name: 'Workspace' });
-    clients[0].setQueryData(['owned-job'], 'first-session-data');
+    await waitFor(() => expect(clients).toHaveLength(1));
+    const first = clients[0];
+    first.setQueryData(['owned-job'], 'first-session-data');
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     fireEvent.change(await screen.findByLabelText('Account'), { target: { value: 'viewer-test' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'local-fixture-password' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(clients).toHaveLength(2));
+    expect(clients[1]).not.toBe(first);
     expect(clients[1].getQueryData(['owned-job'])).toBeUndefined();
   });
 });
