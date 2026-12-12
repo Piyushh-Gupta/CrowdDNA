@@ -3,7 +3,8 @@ import { SpatialPlayback, type SpatialFrame, type SpatialWindow } from './spatia
 
 function page(start: number, ticks: number[]): SpatialWindow {
   return {
-    scene: { schema_version: 1, artifact_id: 'fixture', artifact_kind: 'job', image_size: { width: 640, height: 360 } },
+    scene: { schema_version: 1, artifact_id: 'fixture', artifact_kind: 'job', image_size: { width: 640, height: 360 },
+      plane: { mode: 'schematic' } },
     start_us: start, end_us: start + 1_000_000,
     frames: ticks.map((tick, i): SpatialFrame => ({
       media_us: tick, sequence: i + 1, analysis_seconds: tick / 1_000_000, count: 1, boxes: [],

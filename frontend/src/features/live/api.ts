@@ -44,7 +44,7 @@ export interface LiveSnapshot {
   id: string;
   state: string;
   source: LiveSource;
-  config: { counting_mode: string; stale_after_s: number };
+  config: { counting_mode: string; stale_after_s: number; interval?: number };
   metadata: { width?: number; height?: number; source_fps?: number; detector_device?: string; calibration?: string };
   metrics: {
     captured_frames?: number; analyzed_frames?: number; analyzed_fps?: number; dropped_frames?: number;
