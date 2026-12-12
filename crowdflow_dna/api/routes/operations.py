@@ -1,6 +1,7 @@
 """Authenticated geometry, measurements, notes and evidence for existing artifacts."""
 
 import io
+from pathlib import Path
 from sqlite3 import IntegrityError
 from uuid import UUID
 
@@ -21,9 +22,12 @@ from crowdflow_dna.api.operational_models import (
 from crowdflow_dna.api.operational_runner import analyze_offline, heatmaps_from_job, heatmaps_from_recording
 from crowdflow_dna.api.operational_store import OperationalConflict
 from crowdflow_dna.api.routes.inference import _completed_job, _resolved_mot_rows
-from crowdflow_dna.api.routes.live import _recording
+from crowdflow_dna.api.routes.live import _recording, _require_local
 from crowdflow_dna.api.schemas.inference import JobStatusEnum
 from crowdflow_dna.api.security import Identity, security_store
+from crowdflow_dna.api.spatial_archive import (
+    WINDOW_US, ArchiveUnavailable, encode_window, media_index, recording_frames, signature, upload_frames,
+)
 from crowdflow_dna.api.storage import artifact_id
 
 router = APIRouter(prefix="/api/operations", tags=["Operations"])
@@ -85,6 +89,46 @@ def telemetry(scope: tuple[str, str, Identity] = Depends(_scope)) -> dict:
     if heatmaps is not None:
         result["heatmaps"] = heatmaps
     return result
+
+
+@router.get("/{kind}/{artifact}/spatial")
+def spatial_window(
+    request: Request,
+    start_us: int = Query(default=0, ge=0, le=2_000_000_000),
+    scope: tuple[str, str, Identity] = Depends(_scope),
+) -> Response:
+    """Read a bounded spatial window on the exact media clock for an owned archive."""
+    kind, artifact, identity = scope
+    start, end = start_us, start_us + WINDOW_US
+    try:
+        if kind == "job":
+            manager = get_job_manager()
+            job = _completed_job(artifact, manager)
+            result = job.result
+            storage = manager._storage_dir
+            if result is None or not result.source_video_path or storage is None:
+                raise ArchiveUnavailable("Retained source video is unavailable.")
+            path = Path(result.source_video_path).absolute()
+            if path.parent != storage.resolve() / artifact or path.name.lower() not in {"source.mp4", "source.avi"}:
+                raise ArchiveUnavailable("Retained source video is unavailable.")
+            stamp = signature(path)
+            media = media_index(path, stamp, upload=True)
+            scene, frames = upload_frames(UUID(artifact), media, result, _resolved_mot_rows(job, manager), start, end)
+        else:
+            _require_local(request)
+            root = _recording(UUID(artifact))
+            path = root / "recording.mp4"
+            stamp = signature(path)
+            media = media_index(path, stamp, upload=False)
+            scene, frames = recording_frames(UUID(artifact), media, root, start, end)
+        payload = encode_window(scene, frames, start, end)
+        if not security_store().permits(identity, kind, artifact) or signature(path) != stamp:
+            raise HTTPException(404, "Artifact not found.")
+    except ArchiveUnavailable as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (OSError, KeyError, TypeError, ValueError):
+        raise HTTPException(409, "Retained spatial evidence could not be verified.") from None
+    return Response(payload, media_type="application/json", headers={"Cache-Control": "private, no-store"})
 
 
 @router.put("/{kind}/{artifact}/geometry")

@@ -8,6 +8,7 @@ import { MetricCard } from '../../../components/ui/MetricCard';
 import { endpoint, loadLiveSessions, sessionPath, type LiveSnapshot, type LiveSource, type Measurement } from '../api';
 import { LiveRecordingList } from '../components/LiveRecordingList';
 import { ObservationStage } from '../../product/ObservationStage';
+import { useSpatialPlayback, type SpatialFrame } from '../../product/spatialPlayback';
 import './live.css';
 
 const activeStates = new Set(['connecting', 'streaming', 'reconnecting', 'paused', 'stopping']);
@@ -182,6 +183,11 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
     observed_interval_s: (current?.metrics.effective_interval ?? interval) / (current?.metadata.source_fps || 25),
   } : null;
   const archivedPlayback = Boolean(archivedId && current?.id === archivedId && current.recording.exports_ready);
+  const archiveVideo = useRef<HTMLVideoElement>(null);
+  const [archiveFrame, setArchiveFrame] = useState<{ id: string; frame: SpatialFrame } | null>(null);
+  useSpatialPlayback(archiveVideo, archivedPlayback && current ? { kind: 'live', id: current.id } : undefined,
+    selected => setArchiveFrame(selected && current ? { id: current.id, frame: selected[0] } : null));
+  const archivedSelection = archiveFrame?.id === current?.id ? archiveFrame?.frame : undefined;
 
   const validSessionSettings = Number.isInteger(interval) && interval >= 1 && interval <= 30 &&
     timeout >= 1 && timeout <= 30 && (!record || (Number.isInteger(recordSeconds) && recordSeconds >= 1 && recordSeconds <= 1800)) &&
@@ -345,10 +351,11 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
         <ObservationStage key={`${current?.id ?? 'idle'}:${archivedPlayback}`} live={!archivedPlayback} recorded={archivedPlayback}
           operationalLayout={Boolean(sourcePicker)} fresh={fresh} showBoxes={showBoxes} recordOperations={!viewer}
           artifact={current ? { kind: 'live', id: current.id } : undefined} observation={archivedPlayback ? null : preview}
-          fallbackVideo={archivedPlayback && current ? <video className="monitor-video-fallback" controls preload="none"
+          fallbackVideo={archivedPlayback && current ? <video ref={archiveVideo} className="monitor-video-fallback" controls preload="none"
             src={buildUrl(sessionPath(current.id) + '/export/mp4')} aria-label="Archived live recording" /> : undefined}
           videoActions={sourcePicker ? streamActions : undefined}
-          kpis={[data?.estimated_count, data?.active_tracks, current?.metrics.analyzed_fps?.toFixed(1)]}
+          kpis={archivedPlayback ? [archivedSelection?.count, archivedSelection?.boxes.length, null]
+            : [data?.estimated_count, data?.active_tracks, current?.metrics.analyzed_fps?.toFixed(1)]}
           measurements={sourcePicker ? measurements : undefined} outlook={sourcePicker ? outlook : undefined} />
       <div className={sourcePicker ? undefined : "live-pair"}>
         {!sourcePicker && outlook}

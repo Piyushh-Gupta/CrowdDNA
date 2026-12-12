@@ -11,7 +11,7 @@ Finite = Annotated[float, Field(allow_inf_nan=False)]
 Unit = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Seconds = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 PositiveInt = Annotated[int, Field(strict=True, gt=0)]
-Clock = Literal["media_pts", "nominal_cfr", "session_receipt"]
+Clock = Literal["media_pts", "nominal_cfr", "session_receipt", "session_source_aligned"]
 
 
 class SpatialDTO(BaseModel):
