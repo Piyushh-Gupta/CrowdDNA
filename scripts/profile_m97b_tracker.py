@@ -15,12 +15,15 @@ import torch
 from crowdflow_dna.pipeline import CrowdFlowPipeline
 from scripts.benchmark_m7 import _run
 from scripts.benchmark_m97b_tracker import TRACKERS, _historical, make_tracker, use_unfused_iou
+from scripts.m97d_trajectory_arms import ARMS, make_arm
 
 
 def main() -> None:
     """Use M7 instrumentation and verify that every run uses identical detections."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate", choices=TRACKERS, required=True)
+    variants = parser.add_mutually_exclusive_group(required=True)
+    variants.add_argument("--candidate", choices=TRACKERS)
+    variants.add_argument("--trajectory-arm", choices=ARMS)
     parser.add_argument("--clip", type=Path, required=True)
     parser.add_argument("--historical", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -34,11 +37,13 @@ def main() -> None:
     (args.out / "pid.txt").write_text(str(os.getpid()), encoding="ascii")
     logging.basicConfig(level=logging.ERROR)
     original = CrowdFlowPipeline._prepare_analysis
+    name = args.trajectory_arm or args.candidate
+    factory = make_arm if args.trajectory_arm else make_tracker
 
     def prepare(pipeline: CrowdFlowPipeline, metadata: dict[str, Any], reasons: list[str],
                 *, live: bool = False) -> Any:
-        if pipeline._tracker is None and args.candidate != "frozen":
-            pipeline._tracker = make_tracker(args.candidate, metadata["fps"], metadata["sample_rate"])
+        if pipeline._tracker is None and name != "frozen":
+            pipeline._tracker = factory(name, metadata["fps"], metadata["sample_rate"])
         result = original(pipeline, metadata, reasons, live=live)
         if args.candidate == "bot_unfused_iou":
             use_unfused_iou(pipeline._tracker)
@@ -53,11 +58,11 @@ def main() -> None:
                 raise RuntimeError("Runtime replay produced different detections")
             if capture["metadata"]["performance"]["detector_device"] != "cuda":
                 raise RuntimeError("Runtime replay left the frozen CUDA device")
-            row["candidate"] = args.candidate
+            row["candidate"] = name
             row["warmup"] = repetition == 0
             with (args.out / "runs.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(row) + "\n")
-            print(args.candidate, args.clip.stem, repetition, row["wall_s"], flush=True)
+            print(name, args.clip.stem, repetition, row["wall_s"], flush=True)
 
 
 if __name__ == "__main__":

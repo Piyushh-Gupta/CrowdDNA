@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import asdict
 from functools import wraps
 import hashlib
@@ -109,10 +110,13 @@ def _trace_update(tracker: Any, detections: list[BoundingBox]) -> tuple[list[Any
     }
 
 
-def replay(cache: Payload, candidate: str, *, trace: bool = False) -> tuple[Payload, list[float], list[Payload]]:
+def replay(
+    cache: Payload, candidate: str, *, trace: bool = False,
+    factory: Callable[[str, float, int], BoTSORTTracker | TwoStageByteTracker] = make_tracker,
+) -> tuple[Payload, list[float], list[Payload]]:
     """Replay measured frames only, resetting identity state across input gaps."""
     step, fps = cache["step"], cache["fps"]
-    tracker = make_tracker(candidate, fps, step)
+    tracker = factory(candidate, fps, step)
     identity_base, highest_id = 0, 0
     previous = None
     timeline, mot_rows, timings, diagnostics = [], [], [], []
@@ -121,7 +125,7 @@ def replay(cache: Payload, candidate: str, *, trace: bool = False) -> tuple[Payl
         valid = entry["detections"] is not None
         continuous = previous and frame == previous[0] + step and 0 < timestamp - previous[1] <= 1.75 * step / fps
         if previous and (not continuous or not valid):
-            tracker = make_tracker(candidate, fps, step)
+            tracker = factory(candidate, fps, step)
             identity_base = highest_id
         previous = (frame, timestamp) if valid else None
         track_count = None
