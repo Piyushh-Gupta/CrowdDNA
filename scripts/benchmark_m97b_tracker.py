@@ -190,7 +190,9 @@ def _manual_labels(mot: Path, pets: Path) -> Payload:
     return labels
 
 
-def _proxy_labels(sequence: str, payload: Payload, truth: list[GroundTruthRecord]) -> Payload:
+def _proxy_labels(
+    sequence: str, payload: Payload, truth: list[GroundTruthRecord], line: list[tuple[float, float]] | None = None,
+) -> Payload:
     annotated = {row["source_frame_index"] for row in payload["timeline"] if row["status"] == "OK"}
     mot = []
     for row in truth:
@@ -199,7 +201,10 @@ def _proxy_labels(sequence: str, payload: Payload, truth: list[GroundTruthRecord
         x1, y1, x2, y2 = row.bbox
         mot.append(dict(frame=row.frame_index, track_id=row.track_id, x=x1, y=y1,
                         w=x2-x1, h=y2-y1, conf=1.))
-    labels = {"line": PROXY_GATES[sequence], "crossings": [], "ambiguous": []}
+    points = PROXY_GATES[sequence] if line is None else line
+    (x1, y1), (x2, y2) = points
+    labels = {"line": points, "position_axis": int(abs(y2-y1) > abs(x2-x1)),
+              "crossings": [], "ambiguous": []}
     oracle = _score_crossings(payload | {"mot_predictions": mot}, labels)
     step = payload["metadata"]["sample_rate"]
     labels["crossings"] = [
