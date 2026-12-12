@@ -211,13 +211,14 @@ def _score_crossings(payload: Payload, labels: Payload) -> Payload:
     for row in payload["mot_predictions"]:
         by_frame[row["frame"]].append(row)
     predictions = []
+    position_axis = labels.get("position_axis", 0)
     for row in payload["timeline"]:
         frame = row["source_frame_index"]
         valid = row["status"] != "DETECTOR_ERROR"
         points = footpoints(by_frame[frame], width, height) if valid else {}
         for event in engine.observe(frame=frame, ordinal=frame, epoch=0, time=row["timestamp_s"],
                                     step=step, max_gap=1.75*step/fps, points=points, valid=valid):
-            predictions.append((frame, event.type.replace("→", "to"), points[event.track][0]))
+            predictions.append((frame, event.type.replace("→", "to"), points[event.track][position_axis]))
     crossings = labels["crossings"]
     eligible = np.zeros((len(crossings), len(predictions)), dtype=bool)
     for i, (_, direction, first, last, left, right) in enumerate(crossings):
