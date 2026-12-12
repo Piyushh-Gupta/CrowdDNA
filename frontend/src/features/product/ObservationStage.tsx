@@ -11,6 +11,9 @@ export interface Observation {
   observed_interval_s?: number | null;
   captured_at?: number;
   epoch?: number;
+  playback_generation?: number;
+  evidence_time_s?: number;
+  evidence_frame?: number;
   width: number;
   height: number;
   sequence_step?: number;
@@ -60,7 +63,7 @@ function saveScreenshot(canvas: HTMLCanvasElement) {
 const layers = ['Tracking', 'Zones', 'Heatmap', 'Dwell heatmap', 'Trajectories', 'Direction'] as const;
 type Layer = typeof layers[number];
 
-export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo }: {
+export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false }: {
   observation: Observation | null;
   fresh: boolean;
   artifact?: Artifact;
@@ -75,6 +78,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   kpis?: [ReactNode, ReactNode, ReactNode];
   sidebar?: ReactNode;
   fallbackVideo?: ReactNode;
+  keepFallbackVideo?: boolean;
 }) {
   const [visible, setVisible] = useState<Layer[]>(['Tracking', 'Zones']);
   const [paused, setPaused] = useState(false);
@@ -103,6 +107,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const viewport = useRef<HTMLDivElement>(null);
   const processed = useRef(0);
   const epoch = useRef<number | undefined>(undefined);
+  const generation = useRef<number | undefined>(undefined);
   const bitmap = useRef<{ jpeg: string; image: HTMLImageElement } | null>(null);
   const trails = useRef(new Map<number, Point[]>());
   const previousTime = useRef<number | null>(null);
@@ -142,21 +147,25 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   }, [path, live, readVersion]);
 
   useEffect(() => {
+    if (!observation && recorded) return;
     if (!observation || !fresh || observation.tracks_truncated) {
       trails.current.clear();
       previousTime.current = null;
       return;
     }
-    if (observation.sequence === processed.current && observation.epoch === epoch.current) return;
+    if (observation.sequence === processed.current && observation.epoch === epoch.current
+        && observation.playback_generation === generation.current) return;
     const step = observation.sequence_step ?? (live ? 1 : 0);
     const gap = observation.timestamp_s - (previousTime.current ?? observation.timestamp_s);
     const maxGap = Math.min(1, Math.max(0.13, (observation.observed_interval_s ?? 0.12) * 1.75));
-    if (observation.epoch !== epoch.current || (step > 0 && observation.sequence !== processed.current + step)
+    if (observation.epoch !== epoch.current || observation.playback_generation !== generation.current
+        || (step > 0 && observation.sequence !== processed.current + step)
         || gap <= 0 || gap > maxGap) {
       trails.current.clear();
     }
     previousTime.current = observation.timestamp_s;
     epoch.current = observation.epoch;
+    generation.current = observation.playback_generation;
     processed.current = observation.sequence;
     const { width, height, tracks } = observation;
     const points = new Map(tracks.map(row => [row.track_id, foot(row, width, height)]));
@@ -165,7 +174,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
       const previous = trails.current.get(id);
       trails.current.set(id, [...(previous ?? []).slice(-19), p]);
     }
-  }, [observation, fresh, live]);
+  }, [observation, fresh, live, recorded]);
 
   const heatGrid = visible.includes('Dwell heatmap') ? dwell : visible.includes('Heatmap') ? concentration : undefined;
   const heatLayer = useMemo(() => {
@@ -388,7 +397,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
     try {
       const id = crypto.randomUUID();
       await operationalPut(path + '/bookmarks', { id, expected_revision: revision?.revision ?? null,
-        frame: frame.sequence, time: frame.timestamp_s, epoch: frame.epoch ?? 0 });
+        frame: frame.evidence_frame ?? frame.sequence, time: frame.evidence_time_s ?? frame.timestamp_s, epoch: frame.epoch ?? 0 });
       setMessage('Bookmark saved. Attaching frame evidence…');
       const jpeg = await frameEvidence(frame.jpeg);
       await operationalPut(path + '/incidents/' + id + '/evidence', jpeg);
@@ -448,7 +457,8 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
       <div className="m96-frame">
         <canvas ref={canvas} data-testid={live ? 'live-preview' : 'upload-preview'} aria-label="Synchronized frame and overlays"
           aria-hidden={!frame?.jpeg} hidden={!frame?.jpeg} onPointerDown={addPoint} className={drawing ? 'm96-drawing' : ''} />
-        {!frame?.jpeg && (fallbackVideo ?? <div className="m96-signal"><span>◎</span><p>Waiting for video</p></div>)}
+        {keepFallbackVideo && <div hidden={Boolean(frame?.jpeg)}>{fallbackVideo}</div>}
+        {!keepFallbackVideo && !frame?.jpeg && (fallbackVideo ?? <div className="m96-signal"><span>◎</span><p>Waiting for video</p></div>)}
         {!frame?.jpeg && fallbackVideo && heatLayer && (
           <canvas ref={videoOverlay} width={heatLayer.width} height={heatLayer.height}
             className="monitor-video-heatmap" data-painted-layers={visible.join(',')} aria-hidden="true" />

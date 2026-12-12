@@ -9,6 +9,7 @@ import tempfile
 import time
 from collections.abc import Iterator
 from io import BytesIO
+import json
 from pathlib import Path
 from socket import socketpair
 from threading import Event
@@ -22,13 +23,15 @@ from starlette.websockets import WebSocketDisconnect
 
 from crowdflow_dna.api.app import create_app
 from crowdflow_dna.api.jobs.manager import JobManager, get_job_manager, set_job_manager
-from crowdflow_dna.api.routes import live
+from crowdflow_dna.api.routes import live, operations
 from crowdflow_dna.api.routes import generated_reports
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO, TimelineEntryDTO, VideoMetadataDTO
 from crowdflow_dna.api.security import COOKIE, SecurityStore, security_store
 from crowdflow_dna.api.security_cli import backup, restore
+from crowdflow_dna.api.spatial_archive import MediaIndex
 from crowdflow_dna.ingestion.process_guard import ProcessWatchdog
 from crowdflow_dna.live.network import NetworkInlet, validate_endpoint
+from crowdflow_dna.spatial.schemas import ImageSize
 
 _PASSWORD = "fixture-only-password-000"
 
@@ -67,6 +70,45 @@ def _login(client: TestClient, username: str) -> dict[str, str]:
     assert "samesite=strict" in response.headers["set-cookie"].lower()
     assert "token" not in response.json()
     return {"X-CrowdDNA-CSRF": response.json()["csrf"]}
+
+
+def test_spatial_recording_requires_ownership_and_retained_evidence(
+    secured: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind playback to the archive owner, including after a recording is deleted."""
+    recording = str(uuid4())
+    root = tmp_path / "recordings" / recording
+    root.mkdir(parents=True)
+    (root / "recording.mp4").touch()
+    (root / "session.json").write_text(json.dumps({
+        "config": {"sampling": "fixed", "interval": 3},
+        "metadata": {"width": 640, "height": 360},
+        "recording": {"exports_ready": True},
+    }))
+    rows = [
+        dict(observation=5, source_frame_index=16, epoch=1, timestamp_s=12.345, tracks=[], valid=True),
+        dict(observation=8, source_frame_index=1, epoch=2, timestamp_s=12.470, tracks=[], valid=True),
+    ]
+    (root / "observations.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
+    monkeypatch.setattr(operations, "media_index",
+                        lambda *_args, **_kwargs: MediaIndex(ImageSize(width=640, height=360), (0, 125_000)))
+    security_store().claim("live", recording, "operator-a")
+    url = f"/api/operations/live/{recording}/spatial"
+    assert secured.get(url).status_code == 401
+    _login(secured, "operator-b")
+    assert secured.get(url).status_code == 404
+    auth = _login(secured, "operator-a")
+    with monkeypatch.context() as remote:
+        remote.setattr(live, "_is_local", lambda *_: False)
+        assert secured.get(url).status_code == 403
+    response = secured.get(url)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert [(f["media_us"], f["sequence"], f["observation"]["epoch"]) for f in response.json()["frames"]] == [
+        (0, 5, 1), (125_000, 8, 2),
+    ]
+    assert secured.delete(f"/api/live/sessions/{recording}/recording", headers=auth).status_code == 204
+    assert secured.get(url).status_code == 404
 
 
 def test_real_session_role_ownership_and_revocation(secured: TestClient) -> None:
