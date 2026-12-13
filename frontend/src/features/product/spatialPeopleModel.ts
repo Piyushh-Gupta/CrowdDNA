@@ -1,4 +1,4 @@
-import type { SpatialFrame } from './spatialPlayback';
+import { timestampToleranceUs, type SpatialFrame } from './spatialPlayback';
 import { MARKER_LIMIT, type GroundPosition, type SpatialPlane, type SpatialViewFrame } from './spatialScene';
 
 export interface PersonAnchor {
@@ -8,11 +8,9 @@ export interface PersonAnchor {
   previous?: GroundPosition;
 }
 
-export function personAnchors(frame: SpatialViewFrame | null, plane: SpatialPlane | null) {
-  const start = frame?.selection?.[0] ?? frame?.motion?.[0];
+export function personAnchors(start: SpatialFrame | undefined, next: SpatialFrame | undefined,
+  prior: SpatialFrame | undefined, plane: SpatialPlane | null) {
   if (!start || !plane) return [];
-  const next = frame?.motion?.[1];
-  const prior = frame?.history.at(-2);
   const points = (row?: SpatialFrame) => new Map(row?.observation.tracks.slice(0, MARKER_LIMIT)
     .map(({ track_id, point }) => [track_id, point]));
   const following = points(next);
@@ -25,14 +23,22 @@ export function personAnchors(frame: SpatialViewFrame | null, plane: SpatialPlan
   });
 }
 
-export function presentationProgress(frame: SpatialViewFrame | null, seconds: number, playing: boolean) {
-  const exact = frame?.selection?.[0];
+/** Return the pose progress for the committed decoded frame, with no extrapolation. */
+export function presentationProgress(frame: SpatialViewFrame | null) {
+  if (frame?.selection) return 0;
   const span = frame?.motion;
-  if (!span) return exact ? 0 : null;
-  if (exact && !playing) return 0;
-  const us = seconds * 1_000_000;
-  if (!Number.isFinite(us) || us < span[0].media_us || us >= span[1].media_us) {
-    return exact ? 0 : null;
+  const us = frame?.decodedMediaUs;
+  if (frame?.status !== 'between' || !span || us === undefined || !Number.isFinite(us)
+      || us <= span[0].media_us + timestampToleranceUs || us >= span[1].media_us - timestampToleranceUs) {
+    return null;
   }
   return (us - span[0].media_us) / (span[1].media_us - span[0].media_us);
+}
+
+export function personPose({ position, next }: PersonAnchor, progress: number) {
+  const [x, , z] = position;
+  const between = progress > 0;
+  if (!between || !next) return { x, z, dx: 0, dz: 0, animated: false, snapshot: between };
+  const dx = next[0] - x, dz = next[2] - z;
+  return { x: x + dx * progress, z: z + dz * progress, dx, dz, animated: true, snapshot: false };
 }

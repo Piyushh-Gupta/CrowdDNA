@@ -31,6 +31,7 @@ export function TwinInspector({ exact, last, motion, zones, selected }: {
   const evidence = exact ?? last;
   const found = exact?.observation.tracks.find(track => track.track_id === selected?.id);
   const between = !exact && motion?.every(row => row.observation.tracks.some(track => track.track_id === selected?.id));
+  const snapshot = !exact && !between && motion?.[0].observation.tracks.some(track => track.track_id === selected?.id);
   return <div className="twin-inspector">
     <section aria-label="Schematic zone occupancy">
       <h3>Zone occupancy</h3>
@@ -50,7 +51,9 @@ export function TwinInspector({ exact, last, motion, zones, selected }: {
       {selected ? <>
         <strong>Track {selected.id}</strong>
         <p>{found && exact ? `Observed at ${(exact.media_us / 1e6).toFixed(2)} s · Epoch ${selected.epoch}`
-          : between ? 'Animated between two matched observations.' : 'No matching observation at this frame.'}</p>
+          : between ? 'Animated between two matched observations.'
+            : snapshot && motion ? `Last-observed snapshot at ${(motion[0].media_us / 1e6).toFixed(2)} s`
+              : 'No matching observation at this frame.'}</p>
       </> : <p>Select a pedestrian or enter an observed track ID.</p>}
     </section>
   </div>;

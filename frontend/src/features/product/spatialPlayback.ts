@@ -47,7 +47,7 @@ type LoadWindow = (start: number, signal: AbortSignal) => Promise<SpatialWindow>
 export type SpatialSelection = readonly [SpatialFrame, SpatialScene, SpatialFrame?];
 export type SpatialInterval = readonly [SpatialFrame, SpatialScene, SpatialFrame];
 export type DecodedSpatialFrame = { mediaUs: number; interval: SpatialInterval | null; waiting: boolean };
-const timestampToleranceUs = 2;
+export const timestampToleranceUs = 2;
 
 export async function loadSpatialWindow({ kind, id }: Artifact, start: number, signal: AbortSignal) {
   const response = await fetch(
@@ -171,6 +171,7 @@ export function useSpatialPlayback(
     let confirmed: number | undefined;
     let presented: SpatialFrame | null = null;
     let shownInterval: SpatialInterval | null = null;
+    let presentedUs: number | undefined;
     let lookahead: SpatialFrame | undefined;
     let wasWaiting = false;
     let disposed = false;
@@ -180,9 +181,10 @@ export function useSpatialPlayback(
       const interval = row ? null : controller.intervalAt(mediaUs);
       const waiting = !row && !interval && controller.waiting;
       if (row === presented && selected?.[2] === lookahead && interval?.[0] === shownInterval?.[0]
-          && interval?.[2] === shownInterval?.[2] && waiting === wasWaiting) return;
+          && interval?.[2] === shownInterval?.[2] && (!interval || mediaUs === presentedUs) && waiting === wasWaiting) return;
       presented = row;
       shownInterval = interval;
+      presentedUs = mediaUs;
       lookahead = selected?.[2];
       wasWaiting = waiting;
       if (row) {
@@ -221,6 +223,7 @@ export function useSpatialPlayback(
       media.cancelVideoFrameCallback(callback);
       presented = null;
       shownInterval = null;
+      presentedUs = undefined;
       lookahead = undefined;
       wasWaiting = false;
       delete media.dataset.spatialOrdinal;

@@ -186,13 +186,12 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   } : null;
   const archivedPlayback = Boolean(archivedId && current?.id === archivedId && current.recording.exports_ready);
   const archiveVideo = useRef<HTMLVideoElement>(null);
-  const [archivePlaying, setArchivePlaying] = useState(false);
   const [archiveFrame, setArchiveFrame] = useState<{ id: string; frame: SpatialFrame } | null>(null);
   const archiveSpatial = useSpatialPanel(
     current?.metadata.source_fps && current.config.interval
       ? 1.75 * current.config.interval / current.metadata.source_fps : 0,
     archivedPlayback ? archivedId : undefined,
-    { media: archiveVideo, playing: archivePlaying },
+    { media: archiveVideo },
     'live',
   );
   const archiveEditor = archiveSpatial.editor;
@@ -370,7 +369,6 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           operationalLayout={Boolean(sourcePicker)} fresh={fresh} showBoxes={showBoxes} recordOperations={!viewer}
           artifact={current ? { kind: 'live', id: current.id } : undefined} observation={archivedPlayback ? null : preview}
           fallbackVideo={archivedPlayback && current ? <video ref={archiveVideo} className="monitor-video-fallback" controls preload="none"
-            onPlay={() => setArchivePlaying(true)} onPause={() => setArchivePlaying(false)}
             src={buildUrl(sessionPath(current.id) + '/export/mp4')} aria-label="Archived live recording" /> : undefined}
           sourceOverlay={editableArchive && archiveSize ? () => <SceneFootageOverlay {...archiveEditor}
             editing={archiveEditor.editing && !archiveEditor.saving} width={archiveSize.width}

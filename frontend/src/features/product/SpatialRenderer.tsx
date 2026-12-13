@@ -18,7 +18,6 @@ export interface TwinOptions {
   areas?: SceneArea[];
   title?: string;
   media: RefObject<HTMLVideoElement | null>;
-  playing: boolean;
   onSelect?: (id: number) => void;
 }
 
@@ -170,6 +169,7 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   const [fullscreen, setFullscreen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const renderer = useRef<HTMLDivElement>(null);
+  const figureCounts = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const update = () => setFullscreen(document.fullscreenElement === renderer.current);
     document.addEventListener('fullscreenchange', update);
@@ -185,7 +185,10 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   const scope = `${scene?.artifact_id}:${plane?.key}:${frame?.generation}:${(sample ?? frame?.lastObserved)?.observation.epoch}`;
   const activeId = selected?.scope === scope ? selected.id : null;
   const anchors = sample?.observation.tracks;
-  const markers = useMemo(() => personAnchors(frame, plane), [frame, plane]);
+  const first = sample ?? frame?.motion?.[0];
+  const next = frame?.motion?.[1];
+  const prior = frame?.history.at(-2);
+  const markers = useMemo(() => personAnchors(first, next, prior, plane), [first, next, prior, plane]);
   const schematic = scene?.plane.mode === 'schematic';
   const areas = twin?.areas ?? NEUTRAL_LAYOUT.areas;
   const outlineJson = JSON.stringify(plane?.outline ?? [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]);
@@ -201,8 +204,9 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
     };
   }, [outlineJson]);
   const selectedVisible = markers.some(marker => marker.id === activeId);
-  const trail = useMemo(() => trajectories && plane && selectedVisible && frame
-    ? trackChords(frame.history, activeId, plane) : new Float32Array(), [plane, selectedVisible, frame, activeId, trajectories]);
+  const history = frame?.history;
+  const trail = useMemo(() => trajectories && plane && selectedVisible && history
+    ? trackChords(history, activeId, plane) : new Float32Array(), [plane, selectedVisible, history, activeId, trajectories]);
   const directionalTrail = useMemo(() => {
     const result: number[] = [];
     const y = geometry.extent * .012;
@@ -286,7 +290,7 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
         <PathGeometry vertices={directionalTrail} color="#fff2a6" capacity={18 * TRAIL_LIMIT + 9} ribbon />
         {heatmap && schematic && plane && <SpatialConcentration sample={sample} plane={plane} />}
         <SpatialPeople anchors={people ? markers : []} selected={activeId} frame={frame}
-          height={geometry.extent * .068} bounds={geometry.pickBounds} media={twin?.media} playing={twin?.playing} select={select} />
+          height={geometry.extent * .068} bounds={geometry.pickBounds} media={twin?.media} counts={figureCounts} select={select} />
         <Presentation frame={frame} chords={trail.length / 6} contextStatus={setLost} />
       </Canvas>
       {lost && <p className="m98-spatial-message" role="status">3D context lost. Source footage and 2D review are still available.</p>}
@@ -314,9 +318,10 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
       <form onSubmit={event => { event.preventDefault(); select(Number(entry)); }}>
         <label>Track ID <input type="number" min="1" value={entry} onChange={event => setEntry(event.target.value)} /></label>
         <button className="btn btn-secondary" type="submit"
-          disabled={!markers.some(marker => marker.id === Number(entry) && (sample || marker.next))}>Select track</button>
+          disabled={!people || !markers.some(marker => marker.id === Number(entry))}>Select track</button>
       </form>
     </div>
-    <p className="m98-spatial-disclosure">Human dimensions are symbolic. Animation is for visual review.</p>
+    <p className="m98-spatial-disclosure"><span ref={figureCounts} /></p>
+    <p className="m98-spatial-disclosure">Muted figures hold their last-observed positions. Human dimensions are symbolic.</p>
   </div>;
 }

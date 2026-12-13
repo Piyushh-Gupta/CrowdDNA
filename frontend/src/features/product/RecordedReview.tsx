@@ -43,7 +43,7 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
   const peakRequest = useRef<AbortController | null>(null);
   useEffect(() => () => peakRequest.current?.abort(), []);
   const spatial = useSpatialPanel(1.75 * step / meta.fps, job.job_id, {
-    media: video, playing,
+    media: video,
     onSelect: id => {
       const sample = spatial.frame?.selection?.[0] ?? spatial.frame?.motion?.[0];
       if (sample && spatial.frame) setSelectedTrack({ id, epoch: sample.observation.epoch, generation: spatial.frame.generation });

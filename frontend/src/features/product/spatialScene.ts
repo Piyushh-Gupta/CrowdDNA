@@ -97,6 +97,7 @@ export interface SpatialViewFrame {
   historyScene?: SpatialScene;
   motion?: readonly [SpatialFrame, SpatialFrame];
   status?: 'exact' | 'between' | 'missing' | 'loading';
+  decodedMediaUs?: number;
   lastObserved?: SpatialFrame;
   presentedAt: number;
 }
@@ -120,7 +121,7 @@ export function advanceSpatialView(
   if (!selection && interval && consecutiveSpatialRows(interval[0], interval[2], maxGap)) {
     const [first, scene, next] = interval;
     const observed = advanceSpatialView(prior, [first, scene, next], generation, maxGap, presentedAt, collect);
-    return { ...observed, selection: null, status: 'between' };
+    return { ...observed, selection: null, status: 'between', decodedMediaUs: decoded.mediaUs };
   }
   if (!selection) return { selection, generation, presentedAt,
     status: decoded?.waiting ? 'loading' : 'missing',
@@ -134,6 +135,7 @@ export function advanceSpatialView(
   const carry = collect && prior && priorScene === scene && last
     && (last === frame || consecutiveSpatialRows(last, frame, maxGap));
   return { selection, generation, presentedAt, historyScene: scene, status: 'exact', lastObserved: frame,
+    decodedMediaUs: frame.media_us,
     motion: consecutiveSpatialRows(frame, next, maxGap) ? [frame, next] : undefined,
     history: carry && last === frame ? prior.history : [...(carry ? prior.history.slice(1 - TRAIL_LIMIT) : []), frame] };
 }
