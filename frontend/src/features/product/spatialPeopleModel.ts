@@ -12,7 +12,7 @@ export function personAnchors(frame: SpatialViewFrame | null, plane: SpatialPlan
   const start = frame?.selection?.[0] ?? frame?.motion?.[0];
   if (!start || !plane) return [];
   const next = frame?.motion?.[1];
-  const prior = frame?.selection ? frame.history.at(-2) : undefined;
+  const prior = frame?.history.at(-2);
   const points = (row?: SpatialFrame) => new Map(row?.observation.tracks.slice(0, MARKER_LIMIT)
     .map(({ track_id, point }) => [track_id, point]));
   const following = points(next);

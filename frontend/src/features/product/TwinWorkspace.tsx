@@ -1,18 +1,20 @@
-import { useState, type FormEvent } from 'react';
 import type { SpatialFrame } from './spatialPlayback';
-import { insideSceneArea, presetLabels, readSceneLayout, SCENE_PRESETS, type SceneArea, type ScenePreset } from './twinGeometry';
+import { insideSceneArea, type SceneArea } from './twinGeometry';
 import './twinWorkspace.css';
 
-export function TwinMetrics({ exact, peak, total, zones }: {
-  exact?: SpatialFrame; peak?: number | null; total?: number | null; zones: SceneArea[];
+export function TwinMetrics({ exact, last, peak, total, zones }: {
+  exact?: SpatialFrame; last?: SpatialFrame; peak?: number | null; total?: number | null; zones: SceneArea[];
 }) {
-  const occupied = exact && zones.filter(area =>
-    exact.observation.tracks.some(({ point }) => insideSceneArea(area, point.u, point.v))).length;
+  const evidence = exact ?? last;
+  const detail = exact ? `Analyzed frame · ${(exact.media_us / 1e6).toFixed(2)} s`
+    : last ? `Last observed · ${(last.media_us / 1e6).toFixed(2)} s` : 'Awaiting an observation';
+  const occupied = evidence && zones.filter(area =>
+    evidence.observation.tracks.some(({ point }) => insideSceneArea(area, point.u, point.v))).length;
   const cards = [
-    { label: 'Current count', value: exact?.count, detail: 'At this analyzed frame', tone: 'teal' },
-    { label: 'Tracked identities', value: exact?.observation.tracks.length, detail: 'Observed at this frame', tone: 'blue' },
+    { label: exact ? 'Current count' : 'Observed count', value: evidence?.count, detail, tone: 'teal' },
+    { label: 'Tracked identities', value: evidence?.observation.tracks.length, detail, tone: 'blue' },
     { label: 'Peak count', value: peak, detail: 'Saved analysis', tone: 'amber' },
-    zones.length ? { label: 'Occupied zones', value: occupied, detail: 'Schematic zone overlay', tone: 'plum' }
+    zones.length ? { label: 'Occupied scene areas', value: occupied, detail, tone: 'plum' }
       : { label: 'Analyzed frames', value: total, detail: 'Saved analysis', tone: 'plum' },
   ];
   return <div className="twin-metrics">
@@ -22,19 +24,23 @@ export function TwinMetrics({ exact, peak, total, zones }: {
   </div>;
 }
 
-export function TwinInspector({ exact, zones, selected }: {
-  exact?: SpatialFrame; zones: SceneArea[]; selected: { id: number; epoch: number; generation: number } | null;
+export function TwinInspector({ exact, last, motion, zones, selected }: {
+  exact?: SpatialFrame; last?: SpatialFrame; zones: SceneArea[]; selected: { id: number; epoch: number; generation: number } | null;
+  motion?: readonly [SpatialFrame, SpatialFrame];
 }) {
+  const evidence = exact ?? last;
   const found = exact?.observation.tracks.find(track => track.track_id === selected?.id);
+  const between = !exact && motion?.every(row => row.observation.tracks.some(track => track.track_id === selected?.id));
   return <div className="twin-inspector">
     <section aria-label="Schematic zone occupancy">
       <h3>Zone occupancy</h3>
-      <p>Observed tracks in schematic zones</p>
+      <p>{evidence ? `${exact ? 'Observed' : 'Last observed'} at ${(evidence.media_us / 1e6).toFixed(2)} s · schematic areas`
+        : 'Observed tracks in schematic areas'}</p>
       {!zones.length && <p>No schematic zones configured.</p>}
       {zones.map(area => {
-        const count = exact?.observation.tracks.filter(({ point }) => insideSceneArea(area, point.u, point.v)).length;
-        return <div className="twin-zone" key={area.zone}>
-          <span>{area.zone}</span><meter aria-label={area.zone} value={count ?? 0} max={Math.max(1, exact?.observation.tracks.length ?? 0)} />
+        const count = evidence?.observation.tracks.filter(({ point }) => insideSceneArea(area, point.u, point.v)).length;
+        return <div className="twin-zone" key={area.id}>
+          <span>{area.name}</span><meter aria-label={area.name} value={count ?? 0} max={Math.max(1, evidence?.observation.tracks.length ?? 0)} />
           <strong>{count ?? '—'}</strong>
         </div>;
       })}
@@ -43,46 +49,9 @@ export function TwinInspector({ exact, zones, selected }: {
       <h3>Selected track</h3>
       {selected ? <>
         <strong>Track {selected.id}</strong>
-        <p>{found ? `Observed at ${exact?.observation.seconds.toFixed(2)} s · Epoch ${selected.epoch}`
-          : 'No matching observation at this frame.'}</p>
+        <p>{found && exact ? `Observed at ${(exact.media_us / 1e6).toFixed(2)} s · Epoch ${selected.epoch}`
+          : between ? 'Animated between two matched observations.' : 'No matching observation at this frame.'}</p>
       </> : <p>Select a pedestrian or enter an observed track ID.</p>}
     </section>
   </div>;
-}
-
-export function TwinLayoutEditor({ preset, areas, setLayout }: {
-  preset: ScenePreset; areas: SceneArea[]; setLayout: (preset: ScenePreset, areas: SceneArea[]) => void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const [status, setStatus] = useState('');
-  const apply = (event: FormEvent) => {
-    event.preventDefault();
-    try {
-      setLayout(preset, readSceneLayout(draft ?? JSON.stringify(areas)));
-      setDraft(null);
-      setStatus('Schematic layout applied for this review.');
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Invalid scene layout.');
-    }
-  };
-  return <details className="twin-layout">
-    <summary>Scene layout</summary>
-    <form onSubmit={apply}>
-      <label>Environment <select value={preset} onChange={event => {
-        const next = event.target.value as ScenePreset;
-        setLayout(next, SCENE_PRESETS[next]);
-        setDraft(null);
-        setStatus('');
-      }}>
-        {Object.entries(presetLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>
-      <label>Scene geometry
-        <textarea rows={7} spellCheck={false} maxLength={24_000} value={draft ?? JSON.stringify(areas, null, 2)}
-          onChange={event => setDraft(event.target.value)} />
-      </label>
-      <p>Use image-normalized x and z coordinates, widths and depths. Optional angle is in radians. Zone names enable schematic occupancy.</p>
-      <button type="submit" className="btn btn-secondary">Apply scene geometry</button>
-      {status && <p role="status">{status}</p>}
-    </form>
-  </details>;
 }

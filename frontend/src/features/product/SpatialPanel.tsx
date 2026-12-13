@@ -1,7 +1,9 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { advanceSpatialView, type SpatialViewFrame } from './spatialScene';
-import type { SpatialSelection } from './spatialPlayback';
+import type { DecodedSpatialFrame, SpatialSelection } from './spatialPlayback';
 import type { TwinOptions } from './SpatialRenderer';
+import type { Artifact } from './operationalArchive';
+import { useSceneLayout } from './useSceneLayout';
 
 const SpatialRenderer = lazy(() => import('./SpatialRenderer'));
 
@@ -20,7 +22,7 @@ class RendererBoundary extends Component<{ children: ReactNode }, { failed: bool
 }
 
 /** Keep the existing playhead as the only producer for the optional spatial view. */
-export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin?: TwinOptions) {
+export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin?: TwinOptions, kind: Artifact['kind'] = 'job') {
   const [openId, setOpenId] = useState<string | null>(null);
   const [sample, setSample] = useState<{ id: string; frame: SpatialViewFrame } | null>(null);
   useEffect(() => {
@@ -28,15 +30,16 @@ export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin
     setSample(null);
   }, [artifactId]);
   const open = Boolean(artifactId && artifactId === openId);
+  const editor = useSceneLayout(artifactId ? { kind, id: artifactId } : undefined, open);
   const frame = sample?.id === artifactId ? sample?.frame ?? null : null;
-  const publish = (selection: SpatialSelection | null, generation: number) => {
+  const publish = (selection: SpatialSelection | null, generation: number, decoded?: DecodedSpatialFrame) => {
     // Keep only the latest authorized sample when the optional panel is closed.
     if (!artifactId) return;
     const at = performance.now();
     setSample(previous => ({
       id: artifactId,
       frame: advanceSpatialView(previous?.id === artifactId ? previous.frame : null,
-        selection, generation, maxGap, at, open),
+        selection, generation, maxGap, at, open, decoded),
     }));
   };
   const panel = <section key={artifactId} className="panel m98-spatial-panel" aria-label="Spatial view">
@@ -48,9 +51,9 @@ export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin
     }}>{open ? 'Close 3D view' : 'Open 3D view'}</button>
     {open && <RendererBoundary>
       <Suspense fallback={<p role="status">Loading spatial view…</p>}>
-        <SpatialRenderer frame={frame} twin={twin} />
+        <SpatialRenderer frame={frame} twin={twin && { ...twin, ...editor.layout }} />
       </Suspense>
     </RendererBoundary>}
   </section>;
-  return { panel, publish, open, frame };
+  return { panel, publish, open, frame, editor };
 }

@@ -30,7 +30,7 @@ export function SpatialPeople({ anchors, frame, height, selected, bounds, media,
     const limbs = body.current, faces = heads.current, shade = shadows.current;
     if (!limbs || !faces || !shade) return;
     const seconds = media?.current?.currentTime ?? (frame?.selection?.[0].media_us ?? 0) / 1_000_000;
-    const animate = playing && !media?.current?.seeking ? frame?.motion : undefined;
+    const animate = playing && !media?.current?.paused && !media?.current?.seeking ? frame?.motion : undefined;
     if (animate && seconds * 1_000_000 < animate[1].media_us) invalidate();
     const dense = anchors.length > 340;
     // Dense scenes share a bounded pose update rate even on a high refresh display.
@@ -45,15 +45,18 @@ export function SpatialPeople({ anchors, frame, height, selected, bounds, media,
       const index = ids.current.length;
       ids.current.push(id);
       const [x, , z] = position;
-      const dx = next ? next[0] - x : previous ? x - previous[0] : 0;
-      const dz = next ? next[2] - z : previous ? z - previous[2] : 0;
+      const dx = next ? next[0] - x : 0;
+      const dz = next ? next[2] - z : 0;
       const displacement = Math.hypot(dx, dz);
-      const moving = displacement > height * .025;
-      const walk = moving && next ? Math.sin((seconds * 1.65 + id * .137) * Math.PI * 2) : 0;
+      const moving = displacement > height * .03;
+      const headingX = moving ? dx : previous ? x - previous[0] : 0;
+      const headingZ = moving ? dz : previous ? z - previous[2] : 0;
+      const strength = moving ? Math.min(1, displacement / (height * .23)) : 0;
+      const walk = strength * Math.sin((seconds * 1.65 + id * .137) * Math.PI * 2);
       const picked = selected === id;
       root.position.set(x + (next ? dx * fraction : 0), .003 * height, z + (next ? dz * fraction : 0));
       root.scale.setScalar(height * (picked ? 1.13 : 1));
-      root.rotation.y = moving ? Math.atan2(dx, dz) : 0;
+      root.rotation.y = Math.atan2(headingX, headingZ);
       root.updateMatrix();
       const shirt = picked ? focus : topColors[id % topColors.length];
       const pants = picked ? focus : trousers[id % trousers.length];

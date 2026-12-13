@@ -4,8 +4,8 @@ import { useAuth } from '../../providers/AuthProvider';
 import { ObservationStage, type Observation } from './ObservationStage';
 import { loadSpatialWindow, useSpatialPlayback } from './spatialPlayback';
 import { useSpatialPanel } from './SpatialPanel';
-import { TwinInspector, TwinLayoutEditor, TwinMetrics } from './TwinWorkspace';
-import { SCENE_PRESETS, type ScenePreset } from './twinGeometry';
+import { TwinInspector, TwinMetrics } from './TwinWorkspace';
+import { SceneEditor, SceneFootageOverlay } from './SceneLayoutEditor';
 
 export function RecordedReview({ job, primary = false }: { job: JobResponse; primary?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -36,23 +36,23 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
   const [duration, setDuration] = useState(0);
   const [count, setCount] = useState<number | null>(null);
   const backingRef = useRef<HTMLCanvasElement | null>(null);
-  const initialPreset: ScenePreset = /mall|indoor|concourse|station/i.test(job.source_filename ?? '') ? 'concourse' : 'crossing';
-  const [layout, setLayout] = useState(() => ({ preset: initialPreset, areas: SCENE_PRESETS[initialPreset] }));
   const [selectedTrack, setSelectedTrack] = useState<{ id: number; epoch: number; generation: number } | null>(null);
-  const [speed, setSpeed] = useState(.5);
+  const [speed, setSpeed] = useState(1);
   const [peakStatus, setPeakStatus] = useState('');
   const [jumping, setJumping] = useState(false);
   const peakRequest = useRef<AbortController | null>(null);
   useEffect(() => () => peakRequest.current?.abort(), []);
   const spatial = useSpatialPanel(1.75 * step / meta.fps, job.job_id, {
-    ...layout, media: video, playing,
+    media: video, playing,
     onSelect: id => {
       const sample = spatial.frame?.selection?.[0] ?? spatial.frame?.motion?.[0];
       if (sample && spatial.frame) setSelectedTrack({ id, epoch: sample.observation.epoch, generation: spatial.frame.generation });
     },
   });
-  useSpatialPlayback(video, { kind: 'job', id: job.job_id }, (selected, media, generation) => {
-    spatial.publish(selected, generation);
+  const editor = spatial.editor;
+  useSpatialPlayback(video, { kind: 'job', id: job.job_id }, (selected, media, generation, decoded) => {
+    spatial.publish(selected, generation, decoded);
+    if (spatial.open && decoded) setTime(decoded.mediaUs / 1e6);
     setCount(selected?.[0].count ?? null);
     if (!selected) {
       setObservation(null);
@@ -61,6 +61,11 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
     const [frame, scene] = selected;
     const { width, height } = scene.image_size;
     if (media.videoWidth !== width || media.videoHeight !== height) {
+      setObservation(null);
+      return;
+    }
+    if (spatial.open) {
+      // The synchronized workspace keeps the native decoder visible under its SVG overlay.
       setObservation(null);
       return;
     }
@@ -83,10 +88,15 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
   });
 
   const exact = spatial.frame?.selection?.[0];
+  const last = spatial.frame?.lastObserved;
   const selected = selectedTrack && selectedTrack.generation === spatial.frame?.generation
-    && selectedTrack.epoch === (exact ?? spatial.frame?.motion?.[0])?.observation.epoch ? selectedTrack : null;
+    && selectedTrack.epoch === (exact ?? last)?.observation.epoch ? selectedTrack : null;
   const schematic = spatial.frame?.historyScene?.plane.mode !== 'ground_plane';
-  const zones = schematic ? layout.areas.filter(area => area.zone) : [];
+  const zones = schematic ? editor.layout.areas.filter(area => area.zone) : [];
+  const startEdit = () => {
+    video.current?.pause();
+    editor.begin();
+  };
   const peak = useMemo(() => {
     let best: { sequence: number; seconds: number; count: number } | undefined;
     for (const row of result.timeline) {
@@ -100,7 +110,7 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
     peakRequest.current?.abort();
     setJumping(false);
     setPeakStatus('');
-    if (video.current) video.current.currentTime = at;
+    if (video.current && Math.abs(video.current.currentTime - at) > 0.000002) video.current.currentTime = at;
   };
   const jump = async () => {
     if (!peak || !video.current) return;
@@ -138,11 +148,12 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
 
   return <section className={spatial.open ? 'm96-recorded-review twin-open' : 'm96-recorded-review'}
     aria-label="Recorded operational review">
-    {!spatial.open && <p>Saved geometry is measured across all analyzed frames. Play at half speed or seek to review the source evidence.</p>}
-    {spatial.open && <TwinMetrics exact={exact} peak={peak?.count} total={result.timeline.length} zones={zones} />}
+    {!spatial.open && <p>Saved geometry is measured across all analyzed frames. Play or seek to review the source evidence.</p>}
+    {spatial.open && <TwinMetrics exact={exact} last={last} peak={peak?.count} total={result.timeline.length} zones={zones} />}
     <div className="twin-grid">
       <div className="twin-camera">
-        <ObservationStage recorded synchronized={spatial.open} observation={observation} fresh={Boolean(observation)}
+        <ObservationStage recorded synchronized={spatial.open} observation={spatial.open ? null : observation}
+          fresh={!spatial.open && Boolean(observation)}
           artifact={{ kind: 'job', id: job.job_id }}
           kpis={[observation ? count : null, observation?.tracks.length, null]} recordOperations={account?.role !== 'viewer'}
           keepFallbackVideo fallbackVideo={<video ref={video} className="monitor-video-fallback"
@@ -151,8 +162,16 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
             onError={() => setError('The original video could not be played by this browser.')}
             onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
             onTimeUpdate={event => setTime(event.currentTarget.currentTime)} />}
-          videoActions={spatial.open ? undefined : <>{play}<label>Seek footage {scrub}</label><span>{time.toFixed(2)} s</span></>} />
-        {spatial.open && <TwinInspector exact={exact} zones={zones} selected={selected} />}
+          sourceOverlay={spatial.open ? tracking => <SceneFootageOverlay {...editor} editing={editor.editing && !editor.saving}
+            width={meta.width} height={meta.height} exact={exact} motion={spatial.frame?.motion} media={video}
+            trackId={tracking ? selected?.id : undefined} /> : undefined}
+          videoActions={spatial.open ? schematic && account?.role !== 'viewer' &&
+            <button className="btn btn-secondary" type="button" disabled={!editor.ready || editor.editing || !duration}
+              onClick={startEdit}>Edit scene layout</button>
+            : <>{play}<label>Seek footage {scrub}</label><span>{time.toFixed(2)} s</span></>} />
+        {spatial.open && editor.editing && <SceneEditor {...editor} busy={editor.saving} save={() => void editor.save()} />}
+        {spatial.open && editor.status && <p className="twin-layout-status" role="status">{editor.status}</p>}
+        {spatial.open && <TwinInspector exact={exact} last={last} motion={spatial.frame?.motion} zones={zones} selected={selected} />}
       </div>
       {spatial.panel}
     </div>
@@ -170,7 +189,6 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
           {jumping ? 'Locating peak…' : 'Jump to peak'}</button>
       </div>
       {peakStatus && <p role="status">{peakStatus}</p>}
-      {schematic && <TwinLayoutEditor {...layout} setLayout={(preset, areas) => setLayout({ preset, areas })} />}
     </>}
     {error && <p role="alert">{error}</p>}
   </section>;

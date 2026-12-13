@@ -18,6 +18,7 @@ from crowdflow_dna.api.operational_models import (
     GeometryChange,
     Incident,
     NoteChange,
+    SceneLayoutChange,
 )
 from crowdflow_dna.api.operational_runner import analyze_offline, heatmaps_from_job, heatmaps_from_recording
 from crowdflow_dna.api.operational_store import OperationalConflict
@@ -146,6 +147,23 @@ def revise(change: GeometryChange, scope: tuple[str, str, Identity] = Depends(_s
         if saved["shapes"]:
             analyze_offline(store, scope[1], saved, job.result, _resolved_mot_rows(job, manager))
         return saved
+    except OperationalConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except IntegrityError:
+        raise HTTPException(404, "Artifact not found.") from None
+
+
+@router.get("/{kind}/{artifact}/scene-layout")
+def scene_layout(scope: tuple[str, str, Identity] = Depends(_scope)) -> dict | None:
+    """Read the artifact's saved visual layout."""
+    return security_store().operations.scene_layout(*scope[:2])
+
+
+@router.put("/{kind}/{artifact}/scene-layout")
+def save_scene_layout(change: SceneLayoutChange, scope: tuple[str, str, Identity] = Depends(_scope)) -> dict:
+    """Save visual geometry independently of authoritative measurement geometry."""
+    try:
+        return security_store().operations.save_scene_layout(*scope[:2], change)
     except OperationalConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except IntegrityError:

@@ -1,90 +1,60 @@
-import { useLayoutEffect, useMemo, useRef } from 'react';
-import { Color, Object3D, type InstancedMesh } from 'three';
-import type { SceneArea } from './twinGeometry';
+import { useMemo } from 'react';
+import { Color, DoubleSide, ShapeUtils, Vector2 } from 'three';
+import { surfaceColors, type SceneArea, type ScenePoint } from './twinGeometry';
 
-type Solid = { x: number; y: number; z: number; w: number; h: number; d: number; color: string; angle?: number };
-
-function buildScene(areas: SceneArea[]): Solid[] {
-  const solids: Solid[] = [{ x: .5, y: -.026, z: .5, w: 1.018, h: .046, d: 1.018, color: '#929996' }];
-  for (const area of areas) {
-    const { kind, width, depth, angle = 0 } = area;
-    const add = (x: number, z: number, w: number, d: number, height: number, top: number, color: string) => {
-      solids.push({
-        x: area.x + Math.cos(angle) * x + Math.sin(angle) * z, y: top - height / 2,
-        z: area.z - Math.sin(angle) * x + Math.cos(angle) * z, w, h: height, d, angle, color,
-      });
-    };
-    switch (kind) {
-      case 'road':
-        add(0, 0, width, depth, .01, -.002, '#505a63');
-        for (const side of [-1, 1]) {
-          for (let i = 0; i < 3; i++) {
-            add(side * width * (.36 + i * .052), 0, width * .028, depth * .003, .001, -.001, '#c4a66c');
-            add(0, side * depth * (.37 + i * .052), width * .003, depth * .028, .001, -.001, '#c4a66c');
-          }
-        }
-        break;
-      case 'crossing': {
-        add(0, 0, width, depth, .003, .0002, '#58646d');
-        const stripes = Math.min(20, Math.max(4, Math.round(width * 47)));
-        for (let i = 0; i < stripes; i++) {
-          add(width * ((i + .5) / stripes - .5), 0, width * .57 / stripes, depth * .86, .001, .0015, '#f6edd6');
-        }
-        for (const side of [-1, 1]) add(0, side * depth * .47, width, .002, .001, .0016, '#dbd6bd');
-        break;
+function sceneMesh(areas: SceneArea[]) {
+  const points: number[] = [];
+  const colors: number[] = [];
+  const borders: number[] = [];
+  const vertex = (point: ScenePoint, height: number, color: Color) => {
+    points.push(point[0], height, point[1]);
+    colors.push(color.r, color.g, color.b);
+  };
+  const panel = (shape: ScenePoint[], height: number, color: Color, raised: boolean) => {
+    const vectors = shape.map(([x, z]) => new Vector2(x, z));
+    const wall = color.clone().multiplyScalar(.73);
+    for (const face of ShapeUtils.triangulateShape(vectors, [])) {
+      for (const index of face) {
+        const p = vectors[index];
+        vertex([p.x, p.y], height, color);
       }
-      case 'sidewalk':
-      case 'platform':
-        add(0, 0, width, depth, .016, -.0001, '#c3bbb0');
-        add(0, 0, width * .966, depth * .965, .013, .001, kind === 'platform' ? '#9baaa9' : '#a0aaa6');
-        for (let i = 1; i < 7; i++) {
-          add(width * (i / 7 - .5), 0, .0014, depth * .955, .001, .0016, '#87928e');
-          add(0, depth * (i / 7 - .5), width * .957, .0014, .001, .0016, '#87928e');
-        }
-        break;
-      case 'floor':
-        add(0, 0, width, depth, .007, area.zone ? .00025 : -.001, area.zone ? '#bdbbab' : '#d0c9b8');
-        if (area.zone) {
-          for (const side of [-1, 1]) add(side * width * .45, 0, .004, depth * .98, .001, .001, '#a48755');
-        } else for (let i = 1; i < 13; i++) {
-          add(width * (i / 13 - .5), 0, .0012, depth, .001, -.0002, '#aba89e');
-          add(0, depth * (i / 13 - .5), width, .0012, .001, -.0002, '#aba89e');
-        }
-        break;
-      case 'wall':
-        add(0, 0, width, depth, .052, .050, '#e3d9c8');
-        add(0, 0, width, depth, .005, .055, '#9aaba9');
-        break;
-      case 'boundary':
-        add(0, 0, width, depth, .008, .006, '#ba9259');
-        break;
     }
+    for (let i = 0; i < shape.length; i++) {
+      const a = shape[i], b = shape[(i + 1) % shape.length];
+      borders.push(a[0], height + .00035, a[1], b[0], height + .00035, b[1]);
+      if (!raised) continue;
+      vertex(a, height, wall); vertex(a, -.003, wall); vertex(b, height, wall);
+      vertex(b, height, wall); vertex(a, -.003, wall); vertex(b, -.003, wall);
+    }
+  };
+  for (const [index, area] of areas.entries()) {
+    const raised = area.kind === 'obstacle' || area.kind === 'wall';
+    panel(area.points, (raised ? area.kind === 'wall' ? .042 : .062 : .0003) + index * .00019,
+      new Color(surfaceColors[area.kind]), raised);
   }
-  return solids;
+  return { points: new Float32Array(points), colors: new Float32Array(colors), borders: new Float32Array(borders) };
 }
 
 export function SceneArchitecture({ areas }: { areas: SceneArea[] }) {
-  const solids = useMemo(() => buildScene(areas), [areas]);
-  const mesh = useRef<InstancedMesh>(null);
-  useLayoutEffect(() => {
-    const item = mesh.current;
-    if (!item) return;
-    const transform = new Object3D();
-    const color = new Color();
-    solids.forEach(({ x, y, z, w, h, d, angle, color: shade }, index) => {
-      transform.position.set(x, y, z);
-      transform.scale.set(w, h, d);
-      transform.rotation.y = angle ?? 0;
-      transform.updateMatrix();
-      item.setMatrixAt(index, transform.matrix);
-      item.setColorAt(index, color.set(shade));
-    });
-    item.instanceMatrix.needsUpdate = true;
-    if (item.instanceColor) item.instanceColor.needsUpdate = true;
-    item.computeBoundingSphere();
-  }, [solids]);
-  return <instancedMesh ref={mesh} args={[undefined, undefined, solids.length]}>
-    <boxGeometry />
-    <meshLambertMaterial />
-  </instancedMesh>;
+  const mesh = useMemo(() => sceneMesh(areas), [areas]);
+  return <>
+    <mesh position={[.5, -.016, .5]}>
+      <boxGeometry args={[1, .03, 1]} />
+      <meshLambertMaterial color="#9da7ab" />
+    </mesh>
+    {!areas.length && <gridHelper args={[1, 12, '#a5b6bc', '#a5b6bc']} position={[.5, 0, .5]} />}
+    {areas.length > 0 && <>
+      <mesh>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[mesh.points, 3]} />
+          <bufferAttribute attach="attributes-color" args={[mesh.colors, 3]} />
+        </bufferGeometry>
+        <meshBasicMaterial side={DoubleSide} vertexColors />
+      </mesh>
+      <lineSegments>
+        <bufferGeometry><bufferAttribute attach="attributes-position" args={[mesh.borders, 3]} /></bufferGeometry>
+        <lineBasicMaterial color="#f7f3db" transparent opacity={.48} />
+      </lineSegments>
+    </>}
+  </>;
 }

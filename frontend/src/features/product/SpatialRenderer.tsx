@@ -10,13 +10,13 @@ import { SceneArchitecture } from './SpatialArchitecture';
 import { SpatialConcentration } from './SpatialConcentration';
 import { SpatialPeople } from './SpatialPeople';
 import { personAnchors } from './spatialPeopleModel';
-import { presetLabels, SCENE_PRESETS, type SceneArea, type ScenePreset } from './twinGeometry';
+import { NEUTRAL_LAYOUT, type SceneArea } from './twinGeometry';
 import './spatialRenderer.css';
 
 type Command = 'top' | 'reset' | 'closer' | 'farther' | 'left' | 'right' | 'up' | 'down';
 export interface TwinOptions {
   areas?: SceneArea[];
-  preset?: ScenePreset;
+  title?: string;
   media: RefObject<HTMLVideoElement | null>;
   playing: boolean;
   onSelect?: (id: number) => void;
@@ -28,7 +28,7 @@ function CameraControls({ center, extent, pan, command }: {
   const { camera, gl, invalidate, size } = useThree();
   const controls = useRef<OrbitControls | null>(null);
   const handled = useRef<typeof command>(null);
-  const initialDistance = extent * Math.max(1.49, 1.42 * size.height / Math.max(1, size.width));
+  const initialDistance = extent * Math.max(1.34, 1.55 * size.height / Math.max(1, size.width));
   useEffect(() => {
     const item = new OrbitControls(camera, gl.domElement);
     controls.current = item;
@@ -57,8 +57,8 @@ function CameraControls({ center, extent, pan, command }: {
     perspective.near = extent / 1000;
     perspective.far = extent * 100;
     perspective.updateProjectionMatrix();
-    item.target.copy(center).add(new Vector3(.015, 0, .085).multiplyScalar(extent));
-    camera.position.copy(item.target).add(new Vector3(.36, 1.28, 1.12).setLength(initialDistance));
+    item.target.copy(center).add(new Vector3(.015, 0, .043).multiplyScalar(extent));
+    camera.position.copy(item.target).add(new Vector3(.27, 1.36, 1.1).setLength(initialDistance));
     item.update();
     item.saveState();
     invalidate();
@@ -72,7 +72,7 @@ function CameraControls({ center, extent, pan, command }: {
     if (action === 'reset') item.reset();
     else if (action === 'top') {
       item.target.copy(center);
-      camera.position.copy(center).add(new Vector3(0, initialDistance, 0));
+      camera.position.copy(center).add(new Vector3(0, initialDistance * 1.15, 0));
     } else if (action === 'closer' || action === 'farther') {
       camera.position.copy(item.target).add(offset.multiplyScalar(action === 'closer' ? .8 : 1.25));
     } else if (pan) {
@@ -95,7 +95,9 @@ function CameraControls({ center, extent, pan, command }: {
   return null;
 }
 
-function Lines({ vertices, color, capacity }: { vertices: Float32Array; color: string; capacity: number }) {
+function PathGeometry({ vertices, color, capacity, ribbon = false }: {
+  vertices: Float32Array; color: string; capacity: number; ribbon?: boolean;
+}) {
   const geometry = useRef<BufferGeometry>(null);
   const attribute = useRef<BufferAttribute>(null);
   const buffer = useMemo(() => new Float32Array(capacity), [capacity]);
@@ -106,12 +108,14 @@ function Lines({ vertices, color, capacity }: { vertices: Float32Array; color: s
     geometry.current?.setDrawRange(0, vertices.length / 3);
     invalidate();
   }, [buffer, vertices, invalidate]);
-  return <lineSegments frustumCulled={false}>
+  const geometryNode = (
     <bufferGeometry ref={geometry}>
       <bufferAttribute ref={attribute} attach="attributes-position" args={[buffer, 3]} usage={DynamicDrawUsage} />
     </bufferGeometry>
-    <lineBasicMaterial color={color} />
-  </lineSegments>;
+  );
+  return ribbon ? <mesh frustumCulled={false} renderOrder={2}>
+    {geometryNode}<meshBasicMaterial color={color} side={DoubleSide} />
+  </mesh> : <lineSegments frustumCulled={false}>{geometryNode}<lineBasicMaterial color={color} /></lineSegments>;
 }
 
 const footprintTriangles = new Uint16Array([0, 1, 2, 0, 2, 3]);
@@ -178,12 +182,12 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
     return () => document.removeEventListener('keydown', escape);
   }, [expanded]);
   const sample = frame?.selection?.[0];
-  const scope = `${scene?.artifact_id}:${plane?.key}:${frame?.generation}:${(sample ?? frame?.motion?.[0])?.observation.epoch}`;
+  const scope = `${scene?.artifact_id}:${plane?.key}:${frame?.generation}:${(sample ?? frame?.lastObserved)?.observation.epoch}`;
   const activeId = selected?.scope === scope ? selected.id : null;
   const anchors = sample?.observation.tracks;
   const markers = useMemo(() => personAnchors(frame, plane), [frame, plane]);
   const schematic = scene?.plane.mode === 'schematic';
-  const areas = twin?.areas ?? SCENE_PRESETS.crossing;
+  const areas = twin?.areas ?? NEUTRAL_LAYOUT.areas;
   const outlineJson = JSON.stringify(plane?.outline ?? [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]);
   const geometry = useMemo(() => {
     const outline: GroundPosition[] = JSON.parse(outlineJson);
@@ -200,15 +204,23 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   const trail = useMemo(() => trajectories && plane && selectedVisible && frame
     ? trackChords(frame.history, activeId, plane) : new Float32Array(), [plane, selectedVisible, frame, activeId, trajectories]);
   const directionalTrail = useMemo(() => {
-    if (trail.length < 6) return trail;
-    const [x0, , z0, x, , z] = trail.slice(-6);
-    const angle = Math.atan2(z - z0, x - x0);
-    const length = Math.min(geometry.extent * .025, Math.hypot(x - x0, z - z0) * .82);
-    const lift = geometry.extent * .008;
-    const result = Float32Array.from([...trail, x, 0, z, x - length * Math.cos(angle + .52), 0, z - length * Math.sin(angle + .52),
-      x, 0, z, x - length * Math.cos(angle - .52), 0, z - length * Math.sin(angle - .52)]);
-    for (let i = 1; i < result.length; i += 3) result[i] = lift;
-    return result;
+    const result: number[] = [];
+    const y = geometry.extent * .012;
+    for (let i = 0; i < trail.length; i += 6) {
+      const [a, , b, x, , z] = trail.subarray(i, i + 6);
+      const distance = Math.hypot(x - a, z - b);
+      if (distance < 1e-6) continue;
+      const sideX = (b - z) / distance * geometry.extent * .003,
+        sideZ = (x - a) / distance * geometry.extent * .003;
+      result.push(a + sideX, y, b + sideZ, a - sideX, y, b - sideZ, x + sideX, y, z + sideZ,
+        x + sideX, y, z + sideZ, a - sideX, y, b - sideZ, x - sideX, y, z - sideZ);
+      if (i === trail.length - 6) {
+        const inset = Math.min(.75, geometry.extent * .018 / distance);
+        const tx = x + (a - x) * inset, tz = z + (b - z) * inset;
+        result.push(x, y, z, tx + sideX * 2.4, y, tz + sideZ * 2.4, tx - sideX * 2.4, y, tz - sideZ * 2.4);
+      }
+    }
+    return new Float32Array(result);
   }, [trail, geometry.extent]);
   const select = (id: number) => {
     setSelected({ id, scope });
@@ -232,7 +244,7 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   };
   return <div className={expanded ? 'm98-renderer m98-expanded' : 'm98-renderer'} ref={renderer}>
     <div className="m98-scene-heading">
-      <div><h3>{schematic ? presetLabels[twin?.preset ?? 'crossing'] : 'Ground-plane view'}</h3>
+      <div><h3>{schematic ? twin?.title ?? NEUTRAL_LAYOUT.title : 'Ground-plane view'}</h3>
         <p className="m98-spatial-label">{plane?.label ?? (scene ? 'Calibration unavailable' : 'Waiting for synchronized footage')}</p></div>
       <div className="m98-spatial-tools" aria-label="Camera controls">
         <button className="btn btn-secondary" type="button" onClick={() => { setPan(false); move('reset'); }}>Orbit 3D</button>
@@ -256,10 +268,10 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
       <Canvas dpr={[1, 1.5]} frameloop="demand" fallback={noWebGL} camera={{ fov: 43 }} flat
         gl={{ antialias: true, powerPreference: 'high-performance' }}>
         <CameraControls center={geometry.center} extent={geometry.extent} pan={pan} command={command} />
-        <color attach="background" args={['#829298']} />
-        <ambientLight intensity={1.35} />
-        <directionalLight position={[-.6, 2, .55]} intensity={2.05} color="#fff1da" />
-        <directionalLight position={[.9, .65, -.7]} intensity={.45} color="#bfdcff" />
+        <color attach="background" args={['#7d929d']} />
+        <hemisphereLight color="#f7f4ea" groundColor="#596471" intensity={1.6} />
+        <directionalLight position={[-.6, 2, .55]} intensity={1.75} color="#fff1da" />
+        <directionalLight position={[.9, .65, -.7]} intensity={.65} color="#bfdcff" />
         {plane && schematic && <SceneArchitecture areas={geometryVisible ? areas : []} />}
         {plane && !schematic && <>
           <mesh position-y={-geometry.extent / 8000}>
@@ -269,16 +281,19 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
             </bufferGeometry>
             <meshBasicMaterial color="#628cbb" side={DoubleSide} transparent opacity={.14} depthWrite={false} />
           </mesh>
-          <Lines vertices={geometry.outline} color="#5a83ad" capacity={24} />
+          <PathGeometry vertices={geometry.outline} color="#5a83ad" capacity={24} />
         </>}
-        <Lines vertices={directionalTrail} color="#f4b452" capacity={6 * (TRAIL_LIMIT + 1)} />
+        <PathGeometry vertices={directionalTrail} color="#fff2a6" capacity={18 * TRAIL_LIMIT + 9} ribbon />
         {heatmap && schematic && plane && <SpatialConcentration sample={sample} plane={plane} />}
         <SpatialPeople anchors={people ? markers : []} selected={activeId} frame={frame}
-          height={geometry.extent * .062} bounds={geometry.pickBounds} media={twin?.media} playing={twin?.playing} select={select} />
+          height={geometry.extent * .068} bounds={geometry.pickBounds} media={twin?.media} playing={twin?.playing} select={select} />
         <Presentation frame={frame} chords={trail.length / 6} contextStatus={setLost} />
       </Canvas>
       {lost && <p className="m98-spatial-message" role="status">3D context lost. Source footage and 2D review are still available.</p>}
-      {!lost && !sample && !frame?.motion && <p className="m98-spatial-message">No observation for this frame</p>}
+      {!lost && <span className="m98-presentation-state" data-presentation={frame?.status ?? 'loading'}>
+        {frame?.status === 'exact' ? 'Analyzed frame' : frame?.status === 'between' ? 'Between observations'
+          : frame?.status === 'missing' ? 'No supported observation' : 'Loading observations'}
+      </span>}
       <div className="m98-camera-zoom">
         <button className="btn btn-secondary" type="button" aria-label="Zoom out" onClick={() => move('farther')}>−</button>
         <button className="btn btn-secondary" type="button" aria-label="Zoom in" onClick={() => move('closer')}>+</button>
@@ -299,7 +314,7 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
       <form onSubmit={event => { event.preventDefault(); select(Number(entry)); }}>
         <label>Track ID <input type="number" min="1" value={entry} onChange={event => setEntry(event.target.value)} /></label>
         <button className="btn btn-secondary" type="submit"
-          disabled={!sample || !markers.some(marker => marker.id === Number(entry))}>Select track</button>
+          disabled={!markers.some(marker => marker.id === Number(entry) && (sample || marker.next))}>Select track</button>
       </form>
     </div>
     <p className="m98-spatial-disclosure">Human dimensions are symbolic. Animation is for visual review.</p>

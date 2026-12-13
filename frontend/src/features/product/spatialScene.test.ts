@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SpatialFrame, SpatialScene, SpatialSelection } from './spatialPlayback';
 import { advanceSpatialView, makeSpatialPlane, trackChords } from './spatialScene';
 import { personAnchors, presentationProgress } from './spatialPeopleModel';
-import { insideSceneArea, readSceneLayout, SCENE_PRESETS } from './twinGeometry';
+import { insideSceneArea, NEUTRAL_LAYOUT, type SceneArea } from './twinGeometry';
 
 const basic: SpatialScene = {
   schema_version: 1, artifact_id: 'example', artifact_kind: 'job',
@@ -64,12 +64,17 @@ describe('spatial renderer evidence', () => {
     const [next] = sample(4);
     const plane = makeSpatialPlane(scene)!;
     const exact = advanceSpatialView(null, [start, scene, next], 0, .2, 0);
-    const intermediate = advanceSpatialView(exact, null, 0, .2, 1);
+    const intermediate = advanceSpatialView(exact, null, 0, .2, 1, true, { mediaUs: 100_000,
+      interval: [start, scene, next], waiting: false });
+    expect(intermediate.status).toBe('between');
+    expect(intermediate.selection).toBeNull();
+    expect(intermediate.lastObserved).toBe(start);
     expect(presentationProgress(intermediate, .1, true)).toBeCloseTo(.5);
     expect(personAnchors(intermediate, plane)[0]?.next).toEqual([.04, 0, .4]);
     expect(presentationProgress(exact, .1, false)).toBe(0);
     expect(presentationProgress(intermediate, .16, true)).toBeNull();
     expect(advanceSpatialView(exact, null, 1, .2, 1).motion).toBeUndefined();
+    expect(advanceSpatialView(exact, null, 1, .2, 1).lastObserved).toBeUndefined();
     const [absent] = sample(4, basic, 1, false);
     expect(personAnchors(advanceSpatialView(null, [start, scene, absent], 0, .2, 0), plane)[0]?.next).toBeUndefined();
   });
@@ -83,13 +88,22 @@ describe('spatial renderer evidence', () => {
     }
   });
 
-  it('validates bounded schematic geometry and applies rotated zone extents', () => {
-    expect(readSceneLayout(JSON.stringify(SCENE_PRESETS.crossing))).toEqual(SCENE_PRESETS.crossing);
-    const zone = { kind: 'platform' as const, x: .5, z: .5, width: .6, depth: .1, angle: Math.PI / 2, zone: 'Platform' };
-    expect(insideSceneArea(zone, .5, .74)).toBe(true);
-    expect(insideSceneArea(zone, .74, .5)).toBe(false);
-    expect(() => readSceneLayout(JSON.stringify([zone, zone]))).toThrow('unique');
-    expect(() => readSceneLayout(JSON.stringify([{ ...zone, width: -1 }]))).toThrow('normalized');
-    expect(() => readSceneLayout(JSON.stringify(Array(33).fill(zone)))).toThrow('32');
+  it('keeps historical metrics timestamped while dropping unsupported poses', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(7);
+    const exact = advanceSpatialView(null, [start, scene], 0, .2, 0);
+    const missing = advanceSpatialView(exact, null, 0, .2, 1, true, { mediaUs: 100_000,
+      interval: [start, scene, next], waiting: false });
+    expect(missing.status).toBe('missing');
+    expect(missing.motion).toBeUndefined();
+    expect(missing.lastObserved?.media_us).toBe(40_000);
+  });
+
+  it('uses the edited polygon footprint and starts unknown views with neutral geometry', () => {
+    const zone: SceneArea = { id: 'example', name: 'Concourse', kind: 'platform', zone: true,
+      points: [[.2, .2], [.8, .2], [.8, .4], [.4, .4], [.4, .8], [.2, .8]] };
+    expect(insideSceneArea(zone, .3, .7)).toBe(true);
+    expect(insideSceneArea(zone, .65, .65)).toBe(false);
+    expect(NEUTRAL_LAYOUT.areas).toEqual([]);
   });
 });

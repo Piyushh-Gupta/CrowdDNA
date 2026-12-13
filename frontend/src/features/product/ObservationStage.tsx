@@ -63,7 +63,7 @@ function saveScreenshot(canvas: HTMLCanvasElement) {
 const layers = ['Tracking', 'Zones', 'Heatmap', 'Dwell heatmap', 'Trajectories', 'Direction'] as const;
 type Layer = typeof layers[number];
 
-export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false, synchronized = false }: {
+export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false, synchronized = false, sourceOverlay }: {
   observation: Observation | null;
   fresh: boolean;
   artifact?: Artifact;
@@ -80,6 +80,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   fallbackVideo?: ReactNode;
   keepFallbackVideo?: boolean;
   synchronized?: boolean;
+  sourceOverlay?: (trackingVisible: boolean) => ReactNode;
 }) {
   const [visible, setVisible] = useState<Layer[]>(['Tracking', 'Zones']);
   const [paused, setPaused] = useState(false);
@@ -465,6 +466,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
           <canvas ref={videoOverlay} width={heatLayer.width} height={heatLayer.height}
             className="monitor-video-heatmap" data-painted-layers={visible.join(',')} aria-hidden="true" />
         )}
+        {sourceOverlay?.(visible.includes('Tracking'))}
       </div>
     </div>
     <div className="m96-tools control-bar">
@@ -475,7 +477,18 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
         setPaused(!paused);
       }}>{paused ? 'Resume preview' : 'Pause preview'}</button>}
       <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg && !fallbackVideo} onClick={() => void fullscreen()}>Fullscreen</button>
-      <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg} onClick={() => { if (canvas.current) saveScreenshot(canvas.current); }}>Screenshot</button>
+      <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg && !synchronized} onClick={() => {
+        if (frame?.jpeg && canvas.current) saveScreenshot(canvas.current);
+        else {
+          const video = viewport.current?.querySelector('video');
+          if (!video?.videoWidth || video.readyState < 2) return;
+          const screenshot = document.createElement('canvas');
+          screenshot.width = video.videoWidth;
+          screenshot.height = video.videoHeight;
+          screenshot.getContext('2d')?.drawImage(video, 0, 0);
+          saveScreenshot(screenshot);
+        }
+      }}>Screenshot</button>
       <button type="button" className="btn btn-secondary btn-sm" aria-pressed={!visible.length} onClick={() => setVisible(visible.length ? [] : ['Tracking', 'Zones'])}>Clean video</button>
       {frame && <small>{frame.timestamp_s.toFixed(2)} s {live ? 'session time' : 'source time'}</small>}
     </div>

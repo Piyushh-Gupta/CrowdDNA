@@ -53,4 +53,21 @@ describe('spatial playback', () => {
     expect(controller.frameAt(2)).toBeNull();
     expect(starts).toEqual([0, 1_000_000, 2_000_000, 0]);
   });
+
+  it('prefetches the next window and resolves a bracket across its boundary', async () => {
+    const starts: number[] = [];
+    const controller = new SpatialPlayback(async start => {
+      starts.push(start);
+      return page(start, start === 0 ? [0, 940_000] : [1_060_000]);
+    }, () => {}, 250_000);
+    controller.frameAt(0);
+    await Promise.resolve();
+    expect(controller.frameAt(940_000)?.[0].media_us).toBe(940_000);
+    await Promise.resolve();
+    expect(starts).toEqual([0, 1_000_000]);
+    expect(controller.frameAt(1_020_000)).toBeNull();
+    const interval = controller.intervalAt(1_020_000);
+    expect([interval?.[0].media_us, interval?.[2].media_us]).toEqual([940_000, 1_060_000]);
+    expect(controller.frameAt(940_000)?.[2]?.media_us).toBe(1_060_000);
+  });
 });

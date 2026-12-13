@@ -36,3 +36,8 @@
 .m98-renderer.m98-expanded { position: fixed; inset: 0; margin: 0; z-index: 1000; overscroll-behavior: none; }
 .m98-renderer:is(:fullscreen, .m98-expanded) .m98-spatial-viewport { height: auto; min-height: 0; }
 @media (max-width: 560px) { .m98-renderer .m98-spatial-viewport { height: 19rem; } }
+.m98-presentation-state {
+  position: absolute; inset: .65rem auto auto .65rem; border-radius: .4rem; padding: .38rem .6rem;
+  color: #fff; background: #172a38e8; font-size: .76rem; pointer-events: none;
+}
+.m98-presentation-state[data-presentation=missing] { background: #4f3b2aef; }

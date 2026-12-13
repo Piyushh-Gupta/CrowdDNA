@@ -1,4 +1,4 @@
-import type { ImageAnchor, SpatialFrame, SpatialScene, SpatialSelection } from './spatialPlayback';
+import type { DecodedSpatialFrame, ImageAnchor, SpatialFrame, SpatialScene, SpatialSelection } from './spatialPlayback';
 
 export const MARKER_LIMIT = 1000;
 export const TRAIL_LIMIT = 20;
@@ -96,6 +96,8 @@ export interface SpatialViewFrame {
   history: SpatialFrame[];
   historyScene?: SpatialScene;
   motion?: readonly [SpatialFrame, SpatialFrame];
+  status?: 'exact' | 'between' | 'missing' | 'loading';
+  lastObserved?: SpatialFrame;
   presentedAt: number;
 }
 
@@ -111,20 +113,29 @@ export function consecutiveSpatialRows(first: SpatialFrame, next: SpatialFrame |
 /** Maintain a bounded trail window only where consecutive observed ordinals prove continuity. */
 export function advanceSpatialView(
   previous: SpatialViewFrame | null, selection: SpatialSelection | null,
-  generation: number, maxGap: number, presentedAt: number, collect = true,
+  generation: number, maxGap: number, presentedAt: number, collect = true, decoded?: DecodedSpatialFrame,
 ): SpatialViewFrame {
+  const prior = previous?.generation === generation ? previous : null;
+  const interval = decoded?.interval;
+  if (!selection && interval && consecutiveSpatialRows(interval[0], interval[2], maxGap)) {
+    const [first, scene, next] = interval;
+    const observed = advanceSpatialView(prior, [first, scene, next], generation, maxGap, presentedAt, collect);
+    return { ...observed, selection: null, status: 'between' };
+  }
   if (!selection) return { selection, generation, presentedAt,
-    history: previous?.generation === generation ? previous.history : [],
-    motion: collect && previous?.generation === generation ? previous.motion : undefined,
+    status: decoded?.waiting ? 'loading' : 'missing',
+    history: prior?.history ?? [],
+    motion: !decoded && collect ? prior?.motion : undefined,
+    lastObserved: prior?.lastObserved,
     historyScene: previous?.historyScene };
   const [frame, scene, next] = selection;
   const last = previous?.history.at(-1);
   const priorScene = previous?.historyScene;
-  const carry = collect && previous?.generation === generation && priorScene === scene && last
-    && consecutiveSpatialRows(last, frame, maxGap);
-  return { selection, generation, presentedAt, historyScene: scene,
+  const carry = collect && prior && priorScene === scene && last
+    && (last === frame || consecutiveSpatialRows(last, frame, maxGap));
+  return { selection, generation, presentedAt, historyScene: scene, status: 'exact', lastObserved: frame,
     motion: consecutiveSpatialRows(frame, next, maxGap) ? [frame, next] : undefined,
-    history: [...(carry ? previous.history.slice(1 - TRAIL_LIMIT) : []), frame] };
+    history: carry && last === frame ? prior.history : [...(carry ? prior.history.slice(1 - TRAIL_LIMIT) : []), frame] };
 }
 
 /** Return only consecutive projected observations for the selected track. */

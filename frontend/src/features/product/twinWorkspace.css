@@ -41,11 +41,7 @@
 .twin-playback select, .twin-layout :is(select, textarea) {
   color: inherit; background: var(--surface); border: 1px solid var(--twin-border); border-radius: .4rem; padding: .3rem;
 }
-.twin-layout { margin: .6rem 0; font-size: .84rem; }
-.twin-layout form { display: grid; gap: .55rem; justify-items: start; margin-block: .55rem; }
-.twin-layout label:has(textarea) { display: grid; width: min(100%, 45rem); }
-.twin-layout textarea { width: 100%; font-family: monospace; }
-.twin-layout p { margin: 0; }
+.twin-open .twin-grid:has(.twin-editor) { align-items: start; }
 @media (max-width: 900px) {
   .twin-open .twin-grid { grid-template-columns: minmax(0, 1fr); }
   .twin-open .twin-camera { grid-column: 1; grid-row: 2; }
@@ -70,3 +66,18 @@
 }
 .scms .twin-open .twin-camera .control-bar .btn-secondary[aria-pressed=true] { border-color: var(--primary); }
 .twin-open { --twin-border: var(--line); --twin-muted: var(--muted); }
+.twin-source-overlay { position: absolute; inset: 0; pointer-events: none; }
+.twin-source-overlay svg { width: 100%; height: 100%; display: block; }
+.twin-source-overlay.is-editing { pointer-events: auto; touch-action: none; cursor: crosshair; }
+.twin-source-overlay circle { cursor: grab; }
+.twin-source-overlay circle:focus-visible { stroke: #fff; stroke-width: 5; }
+.twin-editor {
+  display: grid; gap: .5rem; margin: .6rem .7rem; min-inline-size: 0; padding: .65rem; font-size: .8rem;
+  border: 1px solid var(--line); border-radius: .5rem;
+}
+.twin-editor label, .twin-edit-tools { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; min-width: 0; }
+.twin-editor input:not([type=checkbox]), .twin-editor select {
+  min-width: 0; max-width: 100%; color: var(--text); background: var(--surface-soft);
+  border: 1px solid var(--line); border-radius: .4rem; padding: .25rem;
+}
+.twin-editor p, .twin-layout-status { font-size: .8rem; margin: .25rem .7rem; }
