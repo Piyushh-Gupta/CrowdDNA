@@ -171,3 +171,23 @@ class Bookmark(BaseModel):
     frame: Annotated[int, Field(ge=1, le=1_000_000_000)]
     time: Seconds
     epoch: Counter = 0
+
+
+class PassageGateChange(BaseModel):
+    """Assign entry, midpoint, and exit passage roles to shapes in an active revision."""
+
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=1)
+    entry_ids: list[UUID] = Field(default_factory=list, max_length=12)
+    midpoint_ids: list[UUID] = Field(default_factory=list, max_length=12)
+    exit_ids: list[UUID] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def distinct_roles(self) -> "PassageGateChange":
+        """Ensure gate roles contain unique shapes with no cross-role collisions."""
+        roles = [self.entry_ids, self.midpoint_ids, self.exit_ids]
+        combined = [shape_id for group in roles for shape_id in group]
+        if len(set(combined)) != len(combined):
+            raise ValueError("Each gate or zone can be assigned to at most one passage role.")
+        return self
+

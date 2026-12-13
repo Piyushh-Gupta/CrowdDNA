@@ -14,9 +14,10 @@ interface DraftProps {
 }
 
 export function SceneFootageOverlay({ layout, selectedArea, setLayout, selectArea, editing, width, height, exact, motion,
-  media, trackId }: DraftProps & {
-  editing: boolean; width: number; height: number; exact?: SpatialFrame; trackId?: number;
+  media, trackId, showTracks = true, onSelectTrack }: DraftProps & {
+  editing: boolean; width: number; height: number; exact?: SpatialFrame; trackId?: number; showTracks?: boolean;
   media?: RefObject<HTMLVideoElement | null>; motion?: readonly [SpatialFrame, SpatialFrame];
+  onSelectTrack?: (id: number) => void;
 }) {
   const svg = useRef<SVGGElement>(null);
   const motionMarker = useRef<SVGCircleElement>(null);
@@ -102,9 +103,22 @@ export function SceneFootageOverlay({ layout, selectedArea, setLayout, selectAre
             drag.current = { id: selected.id, index: i, pointer: event.pointerId };
           }} />
       ))}
+      {!editing && exact && (showTracks || onSelectTrack) && exact.boxes.map(item => {
+        const isSelected = item.track_id === trackId;
+        if (isSelected) return null;
+        return <rect key={item.track_id} data-track-id={item.track_id}
+          x={item.x / width * 1000} y={item.y / height * 1000}
+          width={item.w / width * 1000} height={item.h / height * 1000}
+          fill="transparent" stroke={showTracks ? 'rgba(116, 232, 128, 0.55)' : 'transparent'}
+          strokeWidth={1.25} vectorEffect="non-scaling-stroke"
+          style={onSelectTrack ? { cursor: 'pointer', pointerEvents: 'all' } : undefined}
+          role={onSelectTrack ? 'button' : undefined}
+          aria-label={onSelectTrack ? `Select identity #${item.track_id}` : undefined}
+          onClick={onSelectTrack ? event => { event.stopPropagation(); onSelectTrack(item.track_id); } : undefined} />;
+      })}
       {box && !editing && <rect x={box.x / width * 1000} y={box.y / height * 1000}
-        width={box.w / width * 1000} height={box.h / height * 1000} fill="none" stroke="#ffd177"
-        strokeWidth={3} vectorEffect="non-scaling-stroke" />}
+        width={box.w / width * 1000} height={box.h / height * 1000} fill="rgba(255, 209, 119, 0.08)" stroke="#ffd177"
+        strokeWidth={3} vectorEffect="non-scaling-stroke" data-selected-track-id={box.track_id} />}
       {!editing && trackId !== undefined && <circle ref={motionMarker} r={16} fill="none" stroke="#ffd177"
         strokeWidth={2.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" visibility="hidden">
         <title>Selected identity between observations</title>

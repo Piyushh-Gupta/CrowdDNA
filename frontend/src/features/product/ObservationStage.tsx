@@ -63,7 +63,7 @@ function saveScreenshot(canvas: HTMLCanvasElement) {
 const layers = ['Tracking', 'Zones', 'Heatmap', 'Dwell heatmap', 'Trajectories', 'Direction'] as const;
 type Layer = typeof layers[number];
 
-export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false, synchronized = false, sourceOverlay }: {
+export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false, synchronized = false, sourceOverlay, onTelemetryChange }: {
   observation: Observation | null;
   fresh: boolean;
   artifact?: Artifact;
@@ -81,6 +81,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   keepFallbackVideo?: boolean;
   synchronized?: boolean;
   sourceOverlay?: (trackingVisible: boolean) => ReactNode;
+  onTelemetryChange?: (telemetry: OperationalTelemetry) => void;
 }) {
   const [visible, setVisible] = useState<Layer[]>(['Tracking', 'Zones']);
   const [paused, setPaused] = useState(false);
@@ -94,6 +95,9 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const [restricted, setRestricted] = useState(false);
   const [message, setMessage] = useState('');
   const [telemetry, setTelemetry] = useState<OperationalTelemetry>({});
+  useEffect(() => {
+    onTelemetryChange?.(telemetry);
+  }, [telemetry, onTelemetryChange]);
   const [readVersion, setReadVersion] = useState(0);
   const revisionFloor = useRef(0);
   const [revision, setRevision] = useState<GeometryRevision | null>(null);

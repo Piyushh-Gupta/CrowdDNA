@@ -7,9 +7,13 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { makeSpatialPlane, MARKER_LIMIT, trackChords, TRAIL_LIMIT, type GroundPosition, type SpatialViewFrame } from './spatialScene';
 import { SceneArchitecture } from './SpatialArchitecture';
-import { SpatialConcentration } from './SpatialConcentration';
+import { SpatialConcentration, type HeatmapLayerMode } from './SpatialConcentration';
+import { SpatialOperationalOverlays } from './SpatialOperationalOverlays';
 import { SpatialPeople } from './SpatialPeople';
 import { personAnchors } from './spatialPeopleModel';
+import type { HeatmapGrids, Incident } from './operationalArchive';
+import type { Shape } from './operations';
+import type { PassageGateConfig } from './passageAnalytics';
 import { NEUTRAL_LAYOUT, type SceneArea } from './twinGeometry';
 import './spatialRenderer.css';
 
@@ -19,6 +23,13 @@ export interface TwinOptions {
   title?: string;
   media: RefObject<HTMLVideoElement | null>;
   onSelect?: (id: number) => void;
+  selectedTrack?: number | null;
+  shapes?: Shape[];
+  gates?: PassageGateConfig | null;
+  heatmaps?: HeatmapGrids | null;
+  incidents?: Incident[];
+  telemetryRevision?: number | null;
+  currentSeconds?: number;
 }
 
 function CameraControls({ center, extent, pan, command }: {
@@ -165,7 +176,9 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   const [people, setPeople] = useState(true);
   const [geometryVisible, setGeometryVisible] = useState(true);
   const [trajectories, setTrajectories] = useState(true);
-  const [heatmap, setHeatmap] = useState(false);
+  const [heatmapMode, setHeatmapMode] = useState<HeatmapLayerMode>('off');
+  const [opsGeometryVisible, setOpsGeometryVisible] = useState(true);
+  const [incidentsVisible, setIncidentsVisible] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const renderer = useRef<HTMLDivElement>(null);
@@ -183,7 +196,7 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   }, [expanded]);
   const sample = frame?.selection?.[0];
   const scope = `${scene?.artifact_id}:${plane?.key}:${frame?.generation}:${(sample ?? frame?.lastObserved)?.observation.epoch}`;
-  const activeId = selected?.scope === scope ? selected.id : null;
+  const activeId = twin?.selectedTrack !== undefined ? twin.selectedTrack : (selected?.scope === scope ? selected.id : null);
   const anchors = sample?.observation.tracks;
   const first = sample ?? frame?.motion?.[0];
   const next = frame?.motion?.[1];
@@ -288,7 +301,21 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
           <PathGeometry vertices={geometry.outline} color="#5a83ad" capacity={24} />
         </>}
         <PathGeometry vertices={directionalTrail} color="#fff2a6" capacity={18 * TRAIL_LIMIT + 9} ribbon />
-        {heatmap && schematic && plane && <SpatialConcentration sample={sample} plane={plane} />}
+        {heatmapMode !== 'off' && plane && (
+          <SpatialConcentration sample={sample} plane={plane} heatmaps={twin?.heatmaps} mode={heatmapMode} />
+        )}
+        {plane && ((twin?.shapes?.length ?? 0) > 0 || (twin?.incidents?.length ?? 0) > 0) && (
+          <SpatialOperationalOverlays
+            shapes={twin?.shapes ?? []}
+            gates={twin?.gates}
+            incidents={twin?.incidents}
+            revision={twin?.telemetryRevision}
+            currentSeconds={twin?.currentSeconds ?? (sample ?? frame?.lastObserved)?.observation.seconds ?? 0}
+            plane={plane}
+            showGeometry={opsGeometryVisible}
+            showIncidents={incidentsVisible}
+          />
+        )}
         <SpatialPeople anchors={people ? markers : []} selected={activeId} frame={frame}
           height={geometry.extent * .068} bounds={geometry.pickBounds} media={twin?.media} counts={figureCounts} select={select} />
         <Presentation frame={frame} chords={trail.length / 6} contextStatus={setLost} />
@@ -308,9 +335,20 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
       <label><input type="checkbox" checked={people} onChange={event => setPeople(event.target.checked)} /> Pedestrians</label>
       <label><input type="checkbox" checked={trajectories} onChange={event => setTrajectories(event.target.checked)} /> Trajectories</label>
       <label><input type="checkbox" checked={geometryVisible} disabled={!schematic}
-        onChange={event => setGeometryVisible(event.target.checked)} /> Geometry</label>
-      <label><input type="checkbox" checked={heatmap} disabled={!schematic}
-        onChange={event => setHeatmap(event.target.checked)} /> Concentration heatmap</label>
+        onChange={event => setGeometryVisible(event.target.checked)} /> Scene areas</label>
+      <label><input type="checkbox" checked={opsGeometryVisible} disabled={!twin?.shapes?.length}
+        onChange={event => setOpsGeometryVisible(event.target.checked)} /> Lines &amp; zones</label>
+      <label><input type="checkbox" checked={incidentsVisible} disabled={!twin?.incidents?.length}
+        onChange={event => setIncidentsVisible(event.target.checked)} /> Incidents</label>
+      <label>Heatmap
+        <select aria-label="Heatmap mode" value={heatmapMode}
+          disabled={!twin?.heatmaps && !schematic}
+          onChange={event => setHeatmapMode(event.target.value as HeatmapLayerMode)}>
+          <option value="off">Off</option>
+          <option value="concentration">Concentration (footpoints/cell)</option>
+          <option value="dwell" disabled={!twin?.heatmaps?.dwell?.some(v => v > 0)}>Dwell (person-s/cell)</option>
+        </select>
+      </label>
     </div>
     <div className="m98-spatial-tools m98-track-bar">
       <p>{selectedVisible ? `Track ${activeId} selected` : 'Click a pedestrian to inspect its observed path'}
@@ -321,7 +359,11 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
           disabled={!people || !markers.some(marker => marker.id === Number(entry))}>Select track</button>
       </form>
     </div>
-    <p className="m98-spatial-disclosure"><span ref={figureCounts} /></p>
+    <p className="m98-spatial-disclosure"><span ref={figureCounts} />{heatmapMode === 'concentration'
+      ? ' · Heatmap: artifact-wide observed footpoints per 24×14 grid cell'
+      : heatmapMode === 'dwell'
+        ? ' · Heatmap: artifact-wide observed person-seconds per 24×14 grid cell'
+        : ''}</p>
     <p className="m98-spatial-disclosure">Muted figures hold their last-observed positions. Human dimensions are symbolic.</p>
   </div>;
 }

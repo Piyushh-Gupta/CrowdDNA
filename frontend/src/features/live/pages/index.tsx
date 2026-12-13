@@ -8,6 +8,9 @@ import { MetricCard } from '../../../components/ui/MetricCard';
 import { endpoint, loadLiveSessions, sessionPath, type LiveSnapshot, type LiveSource, type Measurement } from '../api';
 import { LiveRecordingList } from '../components/LiveRecordingList';
 import { ObservationStage } from '../../product/ObservationStage';
+import type { OperationalTelemetry } from '../../product/operationalArchive';
+import type { PassageGateConfig } from '../../product/passageAnalytics';
+import { PassageWorkspace } from '../../product/PassageWorkspace';
 import { useSpatialPlayback, type SpatialFrame } from '../../product/spatialPlayback';
 import { useSpatialPanel } from '../../product/SpatialPanel';
 import { SceneEditor, SceneFootageOverlay } from '../../product/SceneLayoutEditor';
@@ -187,11 +190,25 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   const archivedPlayback = Boolean(archivedId && current?.id === archivedId && current.recording.exports_ready);
   const archiveVideo = useRef<HTMLVideoElement>(null);
   const [archiveFrame, setArchiveFrame] = useState<{ id: string; frame: SpatialFrame } | null>(null);
+  const [archiveTime, setArchiveTime] = useState(0);
+  const [archiveTrack, setArchiveTrack] = useState<{ id: number; epoch?: number } | null>(null);
+  const [archiveTelemetry, setArchiveTelemetry] = useState<OperationalTelemetry>({});
+  const [archiveGates, setArchiveGates] = useState<PassageGateConfig | null>(null);
   const archiveSpatial = useSpatialPanel(
     current?.metadata.source_fps && current.config.interval
       ? 1.75 * current.config.interval / current.metadata.source_fps : 0,
     archivedPlayback ? archivedId : undefined,
-    { media: archiveVideo },
+    {
+      media: archiveVideo,
+      selectedTrack: archiveTrack?.id ?? null,
+      shapes: archiveTelemetry.active?.shapes,
+      gates: archiveGates,
+      heatmaps: archiveTelemetry.heatmaps,
+      incidents: archiveTelemetry.incidents,
+      telemetryRevision: archiveTelemetry.active?.revision,
+      currentSeconds: archiveTime,
+      onSelect: id => setArchiveTrack({ id }),
+    },
     'live',
   );
   const archiveEditor = archiveSpatial.editor;
@@ -202,6 +219,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
     (selected, _media, generation, decoded) => {
       setArchiveFrame(selected && current ? { id: current.id, frame: selected[0] } : null);
       archiveSpatial.publish(selected, generation, decoded);
+      if (archiveSpatial.open && decoded) setArchiveTime(decoded.mediaUs / 1e6);
     });
   const archivedSelection = archiveFrame?.id === current?.id ? archiveFrame?.frame : undefined;
 
@@ -366,13 +384,17 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
       {!sourcePicker && measurements}
         <ObservationStage key={`${current?.id ?? 'idle'}:${archivedPlayback}`} live={!archivedPlayback} recorded={archivedPlayback}
           synchronized={archivedPlayback && archiveSpatial.open}
+          onTelemetryChange={archivedPlayback ? setArchiveTelemetry : undefined}
           operationalLayout={Boolean(sourcePicker)} fresh={fresh} showBoxes={showBoxes} recordOperations={!viewer}
           artifact={current ? { kind: 'live', id: current.id } : undefined} observation={archivedPlayback ? null : preview}
           fallbackVideo={archivedPlayback && current ? <video ref={archiveVideo} className="monitor-video-fallback" controls preload="none"
-            src={buildUrl(sessionPath(current.id) + '/export/mp4')} aria-label="Archived live recording" /> : undefined}
-          sourceOverlay={editableArchive && archiveSize ? () => <SceneFootageOverlay {...archiveEditor}
-            editing={archiveEditor.editing && !archiveEditor.saving} width={archiveSize.width}
-            height={archiveSize.height} /> : undefined}
+            src={buildUrl(sessionPath(current.id) + '/export/mp4')} aria-label="Archived live recording"
+            onTimeUpdate={event => setArchiveTime(event.currentTarget.currentTime)} /> : undefined}
+          sourceOverlay={archivedPlayback && archiveSpatial.open && archiveSize ? tracking => <SceneFootageOverlay {...archiveEditor}
+            editing={editableArchive && archiveEditor.editing && !archiveEditor.saving} width={archiveSize.width}
+            height={archiveSize.height} exact={archivedSelection} motion={archiveSpatial.frame?.motion}
+            media={archiveVideo} trackId={tracking ? archiveTrack?.id : undefined} showTracks={tracking}
+            onSelectTrack={id => setArchiveTrack({ id, epoch: archivedSelection?.observation.epoch })} /> : undefined}
           videoActions={<>{sourcePicker && streamActions}
             {editableArchive && !viewer && <button type="button" className="btn btn-secondary btn-sm"
               disabled={!archiveEditor.ready || archiveEditor.editing} onClick={() => {
@@ -386,6 +408,20 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
       {editableArchive && archiveEditor.editing && <SceneEditor {...archiveEditor} busy={archiveEditor.saving}
         save={() => void archiveEditor.save()} />}
       {editableArchive && archiveEditor.status && <p role="status">{archiveEditor.status}</p>}
+      {archivedPlayback && archiveSpatial.open && current && (
+        <PassageWorkspace
+          artifact={{ kind: 'live', id: current.id }}
+          shapes={archiveTelemetry.active?.shapes ?? []}
+          revision={archiveTelemetry.active?.revision}
+          canEdit={!viewer}
+          currentTime={archiveTime}
+          selectedTrackId={archiveTrack?.id ?? null}
+          incidents={archiveTelemetry.incidents}
+          onSelectTrack={(id, epoch) => setArchiveTrack(id === null ? null : { id, epoch })}
+          onSeek={sec => { if (archiveVideo.current) archiveVideo.current.currentTime = sec; }}
+          onGatesSaved={setArchiveGates}
+        />
+      )}
       <div className={sourcePicker ? undefined : "live-pair"}>
         {!sourcePicker && outlook}
         <details className="surface-panel live-panel m96-disclosure" open={!sourcePicker || undefined}><summary>Experimental crowd observations</summary>

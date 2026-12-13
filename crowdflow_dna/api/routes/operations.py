@@ -3,6 +3,7 @@
 import io
 from pathlib import Path
 from sqlite3 import IntegrityError
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -18,16 +19,35 @@ from crowdflow_dna.api.operational_models import (
     GeometryChange,
     Incident,
     NoteChange,
+    PassageGateChange,
     SceneLayoutChange,
+    Shape,
 )
-from crowdflow_dna.api.operational_runner import analyze_offline, heatmaps_from_job, heatmaps_from_recording
+from crowdflow_dna.api.operational_runner import (
+    analyze_offline,
+    heatmaps_from_job,
+    heatmaps_from_recording,
+)
 from crowdflow_dna.api.operational_store import OperationalConflict
+from crowdflow_dna.api.passage_intelligence import (
+    evaluate_passage_intelligence,
+    filter_passage_tracks,
+    job_passage_observations,
+    passage_to_csv,
+    recording_passage_observations,
+)
 from crowdflow_dna.api.routes.inference import _completed_job, _resolved_mot_rows
 from crowdflow_dna.api.routes.live import _recording, _require_local
 from crowdflow_dna.api.schemas.inference import JobStatusEnum
 from crowdflow_dna.api.security import Identity, security_store
 from crowdflow_dna.api.spatial_archive import (
-    WINDOW_US, ArchiveUnavailable, encode_window, media_index, recording_frames, signature, upload_frames,
+    WINDOW_US,
+    ArchiveUnavailable,
+    encode_window,
+    media_index,
+    recording_frames,
+    signature,
+    upload_frames,
 )
 from crowdflow_dna.api.storage import artifact_id
 
@@ -248,3 +268,145 @@ def evidence(incident: UUID, scope: tuple[str, str, Identity] = Depends(_scope))
     if image is None:
         raise HTTPException(404, "Evidence not found.")
     return Response(image, media_type="image/jpeg")
+
+
+def _passage_report(
+    kind: str,
+    artifact: str,
+    request: Request,
+    *,
+    zone_id: str | None = None,
+    direction: str | None = None,
+    trip_status: str | None = None,
+    track_id: int | None = None,
+    max_tracks: int = 2000,
+) -> dict:
+    store = security_store().operations
+    active = store.latest(kind, artifact)
+    shapes = [Shape.model_validate(item) for item in active["shapes"]] if active else []
+    revision = active["revision"] if active else None
+    gates = store.passage_gates(kind, artifact, revision) if revision is not None else None
+
+    try:
+        if kind == "job":
+            manager = get_job_manager()
+            job = _completed_job(artifact, manager)
+            result = job.result
+            if result is None or not result.timeline:
+                raise HTTPException(409, "Completed analyzed observations are required.")
+            media = None
+            storage = manager._storage_dir
+            if result.source_video_path and storage is not None:
+                path = Path(result.source_video_path).absolute()
+                if path.parent == storage.resolve() / artifact and path.name.lower() in {"source.mp4", "source.avi"}:
+                    try:
+                        media = media_index(path, signature(path), upload=True)
+                    except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
+                        media = None
+            frames, clock = job_passage_observations(result, _resolved_mot_rows(job, manager), media)
+        else:
+            _require_local(request)
+            root = _recording(UUID(artifact))
+            if not (root / "session.json").is_file() or not (root / "observations.jsonl").is_file():
+                raise HTTPException(404, "Recording is unavailable.")
+            media = None
+            recording_mp4 = root / "recording.mp4"
+            if recording_mp4.is_file():
+                try:
+                    media = media_index(recording_mp4, signature(recording_mp4), upload=False)
+                except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
+                    media = None
+            frames, clock = recording_passage_observations(root, media)
+        report = evaluate_passage_intelligence(
+            shapes=shapes,
+            gates=gates,
+            frames=frames,
+            revision=revision,
+            clock=clock,
+            max_tracks=max_tracks,
+        )
+    except OperationalConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (OSError, KeyError, TypeError, ValueError):
+        raise HTTPException(409, "Passage intelligence could not be evaluated.") from None
+
+    return filter_passage_tracks(
+        report,
+        zone_id=zone_id,
+        direction=direction,
+        trip_status=trip_status,
+        track_id=track_id,
+    )
+
+
+@router.get("/{kind}/{artifact}/passage")
+def passage(
+    request: Request,
+    zone_id: str | None = Query(default=None),
+    direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
+    trip_status: Literal["complete", "partial"] | None = Query(default=None),
+    track_id: int | None = Query(default=None, ge=0),
+    scope: tuple[str, str, Identity] = Depends(_scope),
+) -> dict:
+    """Evaluate authoritative passage KPIs, time series, and track journeys for an owned artifact."""
+    kind, artifact, _ = scope
+    return _passage_report(
+        kind,
+        artifact,
+        request,
+        zone_id=zone_id,
+        direction=direction,
+        trip_status=trip_status,
+        track_id=track_id,
+    )
+
+
+@router.put("/{kind}/{artifact}/passage-gates")
+def save_passage_gates(
+    change: PassageGateChange,
+    request: Request,
+    scope: tuple[str, str, Identity] = Depends(_scope),
+) -> dict:
+    """Bind entry, midpoint, and exit passage gate roles to the active geometry revision."""
+    kind, artifact, identity = scope
+    if kind == "live":
+        _require_local(request)
+    try:
+        return security_store().operations.save_passage_gates(kind, artifact, identity.username, change)
+    except OperationalConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/{kind}/{artifact}/passage.csv")
+def export_passage_csv(
+    request: Request,
+    zone_id: str | None = Query(default=None),
+    direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
+    trip_status: Literal["complete", "partial"] | None = Query(default=None),
+    track_id: int | None = Query(default=None, ge=0),
+    scope: tuple[str, str, Identity] = Depends(_scope),
+) -> Response:
+    """Export filtered authoritative track passage rows and provenance metadata as CSV."""
+    kind, artifact, _ = scope
+    report = _passage_report(
+        kind,
+        artifact,
+        request,
+        zone_id=zone_id,
+        direction=direction,
+        trip_status=trip_status,
+        track_id=track_id,
+        max_tracks=20_000,
+    )
+    csv_body = passage_to_csv(report, kind=kind, artifact=artifact)
+    return Response(
+        csv_body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="crowddna-{kind}-{artifact}-passage.csv"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+

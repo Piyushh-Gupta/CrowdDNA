@@ -1,0 +1,209 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiClient } from '../src/api/client';
+import { PassageWorkspace } from '../src/features/product/PassageWorkspace';
+import { SceneFootageOverlay } from '../src/features/product/SceneLayoutEditor';
+import type { Shape } from '../src/features/product/operations';
+import type { PassageReport } from '../src/features/product/passageAnalytics';
+
+const entryLine: Shape = { id: '11111111-1111-1111-1111-111111111111', name: 'Entry Gate', kind: 'line', points: [[0.2, 0.2], [0.2, 0.8]] };
+const midLine: Shape = { id: '22222222-2222-2222-2222-222222222222', name: 'Mid Gate', kind: 'line', points: [[0.5, 0.2], [0.5, 0.8]] };
+const exitLine: Shape = { id: '33333333-3333-3333-3333-333333333333', name: 'Exit Gate', kind: 'line', points: [[0.8, 0.2], [0.8, 0.8]] };
+const concourse: Shape = {
+  id: '44444444-4444-4444-4444-444444444444',
+  name: 'Concourse',
+  kind: 'zone',
+  points: [[0.15, 0.15], [0.85, 0.15], [0.85, 0.85], [0.15, 0.85]],
+  capacity: 12,
+  restricted: false,
+};
+
+function mockReport(): PassageReport {
+  return {
+    summary: {
+      revision: 1,
+      clock: 'media_pts',
+      gate_mode: 'configured',
+      configured_roles: ['entry', 'midpoint', 'exit'],
+      mean_occupancy: 6.5,
+      peak_occupancy: 9,
+      peak_occupancy_time_s: 1.5,
+      peak_occupancy_media_us: 1_500_000,
+      total_midpoint_passages: 4,
+      peak_passage_time_s: 1.0,
+      peak_passage_media_us: 1_000_000,
+      peak_passage_count: 2,
+      passage_rate_per_min: 12.0,
+      complete_trips: 3,
+      partial_trips: 1,
+      forward_passages: 3,
+      reverse_passages: 1,
+      directional_balance: 0.5,
+      observed_duration_s: 20.0,
+      analyzed_observations: 4,
+      valid_observations: 3,
+      valid_coverage_pct: 75.0,
+    },
+    gates: {
+      revision: 1,
+      entry_ids: [entryLine.id],
+      midpoint_ids: [midLine.id],
+      exit_ids: [exitLine.id],
+    },
+    zones: [
+      { id: concourse.id, name: 'Concourse', role: null, occupancy: 4, peak_occupancy: 9, peak_time_s: 1.5, entries: 5, exits: 1, person_seconds: 18.4 },
+    ],
+    lines: [
+      { id: entryLine.id, name: 'Entry Gate', role: 'entry', forward: 3, reverse: 1, total: 4 },
+      { id: midLine.id, name: 'Mid Gate', role: 'midpoint', forward: 3, reverse: 1, total: 4 },
+      { id: exitLine.id, name: 'Exit Gate', role: 'exit', forward: 3, reverse: 0, total: 3 },
+    ],
+    series: [
+      { ordinal: 1, epoch: 0, seconds: 0.0, media_us: 0, valid: true, contiguous: false, occupancy: 4, midpoint_passages: 0, cumulative_passages: 0, a_to_b: 0, b_to_a: 0, zone_occupancy: {} },
+      { ordinal: 2, epoch: 0, seconds: 1.0, media_us: 1_000_000, valid: true, contiguous: true, occupancy: 7, midpoint_passages: 2, cumulative_passages: 2, a_to_b: 2, b_to_a: 0, zone_occupancy: {} },
+      { ordinal: 3, epoch: 0, seconds: 1.5, media_us: 1_500_000, valid: false, contiguous: false, occupancy: null, midpoint_passages: 0, cumulative_passages: 2, a_to_b: 0, b_to_a: 0, zone_occupancy: {} },
+      { ordinal: 4, epoch: 0, seconds: 2.0, media_us: 2_000_000, valid: true, contiguous: false, occupancy: 9, midpoint_passages: 2, cumulative_passages: 4, a_to_b: 1, b_to_a: 1, zone_occupancy: {} },
+    ],
+    tracks: [
+      {
+        track_id: 14,
+        epoch: 0,
+        segment_index: 0,
+        trip_status: 'complete',
+        direction: 'A → B',
+        entry_time_s: 0.2,
+        midpoint_time_s: 1.0,
+        exit_time_s: 1.8,
+        first_time_s: 0.0,
+        last_time_s: 2.0,
+        duration_s: 2.0,
+        first_media_us: 0,
+        last_media_us: 2_000_000,
+        peak_media_us: 1_000_000,
+        observed_samples: 3,
+        gap_interrupted: false,
+        zones_visited: ['Concourse'],
+        zone_ids_visited: [concourse.id],
+        gates_crossed: ['Entry Gate', 'Mid Gate', 'Exit Gate'],
+      },
+      {
+        track_id: 22,
+        epoch: 0,
+        segment_index: 0,
+        trip_status: 'partial',
+        direction: 'B → A',
+        entry_time_s: null,
+        midpoint_time_s: 2.0,
+        exit_time_s: 1.2,
+        first_time_s: 1.0,
+        last_time_s: 2.0,
+        duration_s: 1.0,
+        first_media_us: 1_000_000,
+        last_media_us: 2_000_000,
+        peak_media_us: 2_000_000,
+        observed_samples: 2,
+        gap_interrupted: true,
+        zones_visited: [],
+        zone_ids_visited: [],
+        gates_crossed: ['Exit Gate', 'Mid Gate'],
+      },
+    ],
+    truncated: false,
+  };
+}
+
+describe('M9.8D Spatial & Passage Intelligence workspace', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('renders KPI cards, synchronized charts, track selection, filters, and CSV export link', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValue(mockReport());
+    const onSelectTrack = vi.fn();
+    const onSeek = vi.fn();
+
+    render(
+      <PassageWorkspace
+        artifact={{ kind: 'job', id: 'job-98d-01' }}
+        shapes={[entryLine, midLine, exitLine, concourse]}
+        revision={1}
+        canEdit={true}
+        currentTime={1.0}
+        selectedTrackId={14}
+        onSelectTrack={onSelectTrack}
+        onSeek={onSeek}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText('6.5 avg · 9 peak')).toBeInTheDocument());
+    expect(screen.getByText('12.0 / min')).toBeInTheDocument();
+    expect(screen.getByText('3 complete · 1 partial')).toBeInTheDocument();
+    expect(screen.getByTestId('selected-track-passage-detail')).toHaveTextContent('Inspecting Track #14');
+
+    // CSV export reflects artifact endpoint
+    const csvLink = screen.getByRole('link', { name: /Export Passage CSV/i });
+    expect(csvLink).toHaveAttribute('href', expect.stringContaining('/api/operations/job/job-98d-01/passage.csv'));
+
+    // Peak jump triggers seek
+    fireEvent.click(screen.getByRole('button', { name: /Peak occupancy/i }));
+    expect(onSeek).toHaveBeenCalledWith(1.5);
+
+    // Track row selection updates selected track
+    fireEvent.click(screen.getByText('#22'));
+    expect(onSelectTrack).toHaveBeenCalledWith(22, 0);
+
+    // Filtering triggers clean query parameter request
+    fireEvent.change(screen.getByLabelText('Filter by trip status'), { target: { value: 'complete' } });
+    await waitFor(() => expect(getSpy).toHaveBeenCalledWith(expect.stringContaining('trip_status=complete'), expect.any(AbortSignal)));
+  });
+
+  it('disables gate editing for viewer accounts', async () => {
+    vi.spyOn(apiClient, 'get').mockResolvedValue(mockReport());
+    render(
+      <PassageWorkspace
+        artifact={{ kind: 'live', id: 'live-98d-01' }}
+        shapes={[entryLine, midLine, exitLine]}
+        revision={1}
+        canEdit={false}
+        currentTime={0}
+        onSelectTrack={vi.fn()}
+        onSeek={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByLabelText('Gate role for Entry Gate')).toBeDisabled());
+    expect(screen.queryByRole('button', { name: /Save gate roles/i })).not.toBeInTheDocument();
+  });
+
+  it('selects tracks bidirectionally when clicking bounding boxes on 2D footage overlay', () => {
+    const onSelectTrack = vi.fn();
+    render(
+      <SceneFootageOverlay
+        layout={{ title: 'Scene', areas: [] }}
+        selectedArea={null}
+        setLayout={vi.fn()}
+        selectArea={vi.fn()}
+        editing={false}
+        width={1000}
+        height={500}
+        trackId={14}
+        showTracks={true}
+        onSelectTrack={onSelectTrack}
+        exact={{
+          media_us: 0,
+          sequence: 1,
+          analysis_seconds: 0,
+          count: 2,
+          observation: { ordinal: 1, epoch: 0, seconds: 0, sample_step: 1, valid: true, tracks: [] },
+          boxes: [
+            { track_id: 14, x: 100, y: 100, w: 40, h: 80 },
+            { track_id: 22, x: 300, y: 120, w: 45, h: 85 },
+          ],
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select identity #22' }));
+    expect(onSelectTrack).toHaveBeenCalledWith(22);
+  });
+});

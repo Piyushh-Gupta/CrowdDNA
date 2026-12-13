@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, type JobResponse } from '../../api/client';
 import { useAuth } from '../../providers/AuthProvider';
 import { ObservationStage, type Observation } from './ObservationStage';
+import type { OperationalTelemetry } from './operationalArchive';
+import type { PassageGateConfig } from './passageAnalytics';
+import { PassageWorkspace } from './PassageWorkspace';
 import { loadSpatialWindow, useSpatialPlayback } from './spatialPlayback';
 import { useSpatialPanel } from './SpatialPanel';
 import { TwinInspector, TwinMetrics } from './TwinWorkspace';
@@ -36,18 +39,31 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
   const [duration, setDuration] = useState(0);
   const [count, setCount] = useState<number | null>(null);
   const backingRef = useRef<HTMLCanvasElement | null>(null);
-  const [selectedTrack, setSelectedTrack] = useState<{ id: number; epoch: number; generation: number } | null>(null);
+  const [selectedTrack, setSelectedTrack] = useState<{ id: number; epoch?: number; generation?: number } | null>(null);
+  const [opsTelemetry, setOpsTelemetry] = useState<OperationalTelemetry>({});
+  const [gates, setGates] = useState<PassageGateConfig | null>(null);
   const [speed, setSpeed] = useState(1);
   const [peakStatus, setPeakStatus] = useState('');
   const [jumping, setJumping] = useState(false);
   const peakRequest = useRef<AbortController | null>(null);
   useEffect(() => () => peakRequest.current?.abort(), []);
+  const handleSelectTrack = useCallback((id: number | null, epoch?: number) => {
+    if (id === null) {
+      setSelectedTrack(null);
+      return;
+    }
+    setSelectedTrack({ id, epoch });
+  }, []);
   const spatial = useSpatialPanel(1.75 * step / meta.fps, job.job_id, {
     media: video,
-    onSelect: id => {
-      const sample = spatial.frame?.selection?.[0] ?? spatial.frame?.motion?.[0];
-      if (sample && spatial.frame) setSelectedTrack({ id, epoch: sample.observation.epoch, generation: spatial.frame.generation });
-    },
+    selectedTrack: selectedTrack?.id ?? null,
+    shapes: opsTelemetry.active?.shapes,
+    gates,
+    heatmaps: opsTelemetry.heatmaps,
+    incidents: opsTelemetry.incidents,
+    telemetryRevision: opsTelemetry.active?.revision,
+    currentSeconds: time,
+    onSelect: id => handleSelectTrack(id),
   });
   const editor = spatial.editor;
   useSpatialPlayback(video, { kind: 'job', id: job.job_id }, (selected, media, generation, decoded) => {
@@ -89,8 +105,11 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
 
   const exact = spatial.frame?.selection?.[0];
   const last = spatial.frame?.lastObserved;
-  const selected = selectedTrack && selectedTrack.generation === spatial.frame?.generation
-    && selectedTrack.epoch === (exact ?? last)?.observation.epoch ? selectedTrack : null;
+  const activeEpoch = (exact ?? last)?.observation.epoch;
+  const activeGeneration = spatial.frame?.generation ?? 0;
+  const selected = selectedTrack && (selectedTrack.epoch === undefined || activeEpoch === undefined || selectedTrack.epoch === activeEpoch)
+    ? { id: selectedTrack.id, epoch: selectedTrack.epoch ?? activeEpoch ?? 0, generation: selectedTrack.generation ?? activeGeneration }
+    : null;
   const schematic = spatial.frame?.historyScene?.plane.mode !== 'ground_plane';
   const zones = schematic ? editor.layout.areas.filter(area => area.zone) : [];
   const startEdit = () => {
@@ -155,6 +174,7 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
         <ObservationStage recorded synchronized={spatial.open} observation={spatial.open ? null : observation}
           fresh={!spatial.open && Boolean(observation)}
           artifact={{ kind: 'job', id: job.job_id }}
+          onTelemetryChange={setOpsTelemetry}
           kpis={[observation ? count : null, observation?.tracks.length, null]} recordOperations={account?.role !== 'viewer'}
           keepFallbackVideo fallbackVideo={<video ref={video} className="monitor-video-fallback"
             src={apiClient.getSourceVideoUrl(job.job_id)} muted playsInline preload="auto" aria-label="Original source recording"
@@ -164,7 +184,7 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
             onTimeUpdate={event => setTime(event.currentTarget.currentTime)} />}
           sourceOverlay={spatial.open ? tracking => <SceneFootageOverlay {...editor} editing={editor.editing && !editor.saving}
             width={meta.width} height={meta.height} exact={exact} motion={spatial.frame?.motion} media={video}
-            trackId={tracking ? selected?.id : undefined} /> : undefined}
+            trackId={tracking ? selected?.id : undefined} showTracks={tracking} onSelectTrack={id => handleSelectTrack(id, activeEpoch)} /> : undefined}
           videoActions={spatial.open ? schematic && account?.role !== 'viewer' &&
             <button className="btn btn-secondary" type="button" disabled={!editor.ready || editor.editing || !duration}
               onClick={startEdit}>Edit scene layout</button>
@@ -189,6 +209,18 @@ function RecordedPlayer({ job }: { job: JobResponse }) {
           {jumping ? 'Locating peak…' : 'Jump to peak'}</button>
       </div>
       {peakStatus && <p role="status">{peakStatus}</p>}
+      <PassageWorkspace
+        artifact={{ kind: 'job', id: job.job_id }}
+        shapes={opsTelemetry.active?.shapes ?? []}
+        revision={opsTelemetry.active?.revision}
+        canEdit={account?.role !== 'viewer'}
+        currentTime={time}
+        selectedTrackId={selectedTrack?.id ?? null}
+        incidents={opsTelemetry.incidents}
+        onSelectTrack={(id, epoch) => handleSelectTrack(id, epoch)}
+        onSeek={seek}
+        onGatesSaved={setGates}
+      />
     </>}
     {error && <p role="alert">{error}</p>}
   </section>;
