@@ -1,0 +1,131 @@
+import { useFrame, useThree } from '@react-three/fiber';
+import { useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { Color, Matrix4, Object3D, type InstancedMesh, type Sphere } from 'three';
+import { MARKER_LIMIT, type SpatialViewFrame } from './spatialScene';
+import { presentationProgress, type PersonAnchor } from './spatialPeopleModel';
+
+const topColors = ['#238c86', '#b96954', '#4281a9', '#8f7297', '#e1ac57', '#6f9a74', '#5c687f'].map(value => new Color(value));
+const trousers = ['#343f53', '#434955', '#2d535c'].map(value => new Color(value));
+const skinColors = ['#dfaa7c', '#956449', '#ecc5a4', '#b6805a'].map(value => new Color(value));
+const focus = new Color('#ffd16c');
+const parts = 5;
+
+export function SpatialPeople({ anchors, frame, height, selected, bounds, media, playing, select }: {
+  anchors: PersonAnchor[]; frame: SpatialViewFrame | null; height: number; selected: number | null; bounds: Sphere;
+  media?: RefObject<HTMLVideoElement | null>; playing?: boolean; select: (id: number) => void;
+}) {
+  const body = useRef<InstancedMesh>(null);
+  const heads = useRef<InstancedMesh>(null);
+  const shadows = useRef<InstancedMesh>(null);
+  const ids = useRef<number[]>([]);
+  const matrices = useMemo(() => ({ root: new Object3D(), part: new Object3D(), combined: new Matrix4() }), []);
+  const invalidate = useThree(state => state.invalidate);
+  const last = useRef(-Infinity);
+  const dirty = useRef(true);
+  useLayoutEffect(() => {
+    dirty.current = true;
+    invalidate();
+  }, [anchors, frame, height, selected, playing, invalidate]);
+  useFrame(({ gl }, delta) => {
+    const limbs = body.current, faces = heads.current, shade = shadows.current;
+    if (!limbs || !faces || !shade) return;
+    const seconds = media?.current?.currentTime ?? (frame?.selection?.[0].media_us ?? 0) / 1_000_000;
+    const animate = playing && !media?.current?.seeking ? frame?.motion : undefined;
+    if (animate && seconds * 1_000_000 < animate[1].media_us) invalidate();
+    const dense = anchors.length > 340;
+    // Dense scenes share a bounded pose update rate even on a high refresh display.
+    if (!dirty.current && (!animate || (dense && Math.abs(last.current - seconds) < Math.max(delta, 1 / 30)))) return;
+    dirty.current = false;
+    last.current = seconds;
+    const fraction = media?.current?.seeking ? null : presentationProgress(frame, seconds, Boolean(playing));
+    const { root, part, combined } = matrices;
+    ids.current.length = 0;
+    if (fraction !== null) for (const { id, position, next, previous } of anchors) {
+      if ((fraction > 0 || !frame?.selection) && !next) continue;
+      const index = ids.current.length;
+      ids.current.push(id);
+      const [x, , z] = position;
+      const dx = next ? next[0] - x : previous ? x - previous[0] : 0;
+      const dz = next ? next[2] - z : previous ? z - previous[2] : 0;
+      const displacement = Math.hypot(dx, dz);
+      const moving = displacement > height * .025;
+      const walk = moving && next ? Math.sin((seconds * 1.65 + id * .137) * Math.PI * 2) : 0;
+      const picked = selected === id;
+      root.position.set(x + (next ? dx * fraction : 0), .003 * height, z + (next ? dz * fraction : 0));
+      root.scale.setScalar(height * (picked ? 1.13 : 1));
+      root.rotation.y = moving ? Math.atan2(dx, dz) : 0;
+      root.updateMatrix();
+      const shirt = picked ? focus : topColors[id % topColors.length];
+      const pants = picked ? focus : trousers[id % trousers.length];
+      const piece = (slot: number, px: number, py: number, pz: number, sx: number, sy: number, sz: number,
+        swing: number, color: Color) => {
+        part.position.set(px, py, pz);
+        part.rotation.set(swing, 0, 0);
+        part.scale.set(sx, sy, sz);
+        part.updateMatrix();
+        const i = index * parts + slot;
+        limbs.setMatrixAt(i, combined.multiplyMatrices(root.matrix, part.matrix));
+        limbs.setColorAt(i, color);
+      };
+      piece(0, 0, .605, 0, .28, .32, .16, 0, shirt);
+      for (const side of [-1, 1]) {
+        const leg = side * walk * .49;
+        const arm = -side * walk * .39;
+        piece(side < 0 ? 1 : 2, side * .077, .43 - .212 * Math.cos(leg), -.21 * Math.sin(leg),
+          .107, .43, .115, leg, pants);
+        piece(side < 0 ? 3 : 4, side * .179, .72 - .14 * Math.cos(arm), -.14 * Math.sin(arm),
+          .071, .29, .079, arm, shirt);
+      }
+      part.position.set(0, .878, 0);
+      part.scale.set(.118, .125, .109);
+      part.rotation.set(0, 0, 0);
+      part.updateMatrix();
+      faces.setMatrixAt(index, combined.multiplyMatrices(root.matrix, part.matrix));
+      faces.setColorAt(index, picked ? focus : skinColors[id % skinColors.length]);
+      if (!dense || picked) {
+        part.position.set(root.position.x + height * .077, height * .055, root.position.z - height * .05);
+        part.scale.set(height * .21, height * .14, 1);
+        part.rotation.x = -Math.PI / 2;
+        part.updateMatrix();
+        shade.setMatrixAt(dense ? 0 : index, part.matrix);
+      }
+    }
+    limbs.count = ids.current.length * parts;
+    faces.count = ids.current.length;
+    shade.count = dense ? Number(selected !== null && ids.current.includes(selected)) : ids.current.length;
+    for (const item of [limbs, faces, shade]) {
+      item.instanceMatrix.needsUpdate = true;
+      if (item.instanceColor) item.instanceColor.needsUpdate = true;
+    }
+    gl.domElement.dataset.spatialMarkers = String(ids.current.length);
+    gl.domElement.dataset.spatialPose = String(fraction ?? '');
+  });
+  return <>
+    <instancedMesh ref={shadows} args={[undefined, undefined, MARKER_LIMIT]} frustumCulled={false} boundingSphere={bounds}>
+      <circleGeometry args={[1, 7]} />
+      <meshBasicMaterial color="#263443" transparent opacity={.24} depthWrite={false} />
+    </instancedMesh>
+    <instancedMesh ref={body} args={[undefined, undefined, MARKER_LIMIT * parts]} frustumCulled={false} boundingSphere={bounds}
+      onClick={event => {
+        if (event.delta > 4 || event.instanceId === undefined) return;
+        const id = ids.current[Math.floor(event.instanceId / parts)];
+        if (id === undefined) return;
+        event.stopPropagation();
+        select(id);
+      }}>
+      <boxGeometry />
+      <meshLambertMaterial />
+    </instancedMesh>
+    <instancedMesh ref={heads} args={[undefined, undefined, MARKER_LIMIT]} frustumCulled={false} boundingSphere={bounds}
+      onClick={event => {
+        if (event.delta > 4 || event.instanceId === undefined) return;
+        const id = ids.current[event.instanceId];
+        if (id === undefined) return;
+        event.stopPropagation();
+        select(id);
+      }}>
+      <icosahedronGeometry args={[1, 0]} />
+      <meshLambertMaterial />
+    </instancedMesh>
+  </>;
+}

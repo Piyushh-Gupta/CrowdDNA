@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SpatialFrame, SpatialScene, SpatialSelection } from './spatialPlayback';
 import { advanceSpatialView, makeSpatialPlane, trackChords } from './spatialScene';
+import { personAnchors, presentationProgress } from './spatialPeopleModel';
+import { insideSceneArea, readSceneLayout, SCENE_PRESETS } from './twinGeometry';
 
 const basic: SpatialScene = {
   schema_version: 1, artifact_id: 'example', artifact_kind: 'job',
@@ -55,5 +57,39 @@ describe('spatial renderer evidence', () => {
     expect(view.history).toHaveLength(1);
     view = advanceSpatialView(view, sample(25, basic, 2), 1, .21, 8);
     expect(view.history).toHaveLength(1);
+  });
+
+  it('presents movement only within a continuous source-clock interval for the same identity', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(4);
+    const plane = makeSpatialPlane(scene)!;
+    const exact = advanceSpatialView(null, [start, scene, next], 0, .2, 0);
+    const intermediate = advanceSpatialView(exact, null, 0, .2, 1);
+    expect(presentationProgress(intermediate, .1, true)).toBeCloseTo(.5);
+    expect(personAnchors(intermediate, plane)[0]?.next).toEqual([.04, 0, .4]);
+    expect(presentationProgress(exact, .1, false)).toBe(0);
+    expect(presentationProgress(intermediate, .16, true)).toBeNull();
+    expect(advanceSpatialView(exact, null, 1, .2, 1).motion).toBeUndefined();
+    const [absent] = sample(4, basic, 1, false);
+    expect(personAnchors(advanceSpatialView(null, [start, scene, absent], 0, .2, 0), plane)[0]?.next).toBeUndefined();
+  });
+
+  it('breaks animation across an invalid row, changed epoch, source ordinal gap, or overlong interval', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(4);
+    for (const end of [sample(7)[0], sample(4, basic, 2)[0], { ...next, media_us: 500_000 },
+      { ...next, observation: { ...next.observation, valid: false } }]) {
+      expect(advanceSpatialView(null, [start, scene, end], 0, .2, 0).motion).toBeUndefined();
+    }
+  });
+
+  it('validates bounded schematic geometry and applies rotated zone extents', () => {
+    expect(readSceneLayout(JSON.stringify(SCENE_PRESETS.crossing))).toEqual(SCENE_PRESETS.crossing);
+    const zone = { kind: 'platform' as const, x: .5, z: .5, width: .6, depth: .1, angle: Math.PI / 2, zone: 'Platform' };
+    expect(insideSceneArea(zone, .5, .74)).toBe(true);
+    expect(insideSceneArea(zone, .74, .5)).toBe(false);
+    expect(() => readSceneLayout(JSON.stringify([zone, zone]))).toThrow('unique');
+    expect(() => readSceneLayout(JSON.stringify([{ ...zone, width: -1 }]))).toThrow('normalized');
+    expect(() => readSceneLayout(JSON.stringify(Array(33).fill(zone)))).toThrow('32');
   });
 });

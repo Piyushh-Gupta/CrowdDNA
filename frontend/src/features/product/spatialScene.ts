@@ -95,7 +95,17 @@ export interface SpatialViewFrame {
   generation: number;
   history: SpatialFrame[];
   historyScene?: SpatialScene;
+  motion?: readonly [SpatialFrame, SpatialFrame];
   presentedAt: number;
+}
+
+export function consecutiveSpatialRows(first: SpatialFrame, next: SpatialFrame | undefined, maxGap: number): next is SpatialFrame {
+  if (!next) return false;
+  const a = first.observation;
+  const b = next.observation;
+  return a.valid && b.valid && a.epoch === b.epoch && a.sample_step > 0 && a.sample_step === b.sample_step
+    && a.ordinal + a.sample_step === b.ordinal && b.seconds > a.seconds && b.seconds - a.seconds <= maxGap
+    && next.media_us > first.media_us && (next.media_us - first.media_us) / 1_000_000 <= maxGap;
 }
 
 /** Maintain a bounded trail window only where consecutive observed ordinals prove continuity. */
@@ -105,16 +115,15 @@ export function advanceSpatialView(
 ): SpatialViewFrame {
   if (!selection) return { selection, generation, presentedAt,
     history: previous?.generation === generation ? previous.history : [],
+    motion: collect && previous?.generation === generation ? previous.motion : undefined,
     historyScene: previous?.historyScene };
-  const [frame, scene] = selection;
+  const [frame, scene, next] = selection;
   const last = previous?.history.at(-1);
   const priorScene = previous?.historyScene;
-  const a = last?.observation;
-  const b = frame.observation;
-  const carry = collect && previous?.generation === generation && priorScene === scene && a
-    && a.epoch === b.epoch && a.sample_step === b.sample_step && a.ordinal + b.sample_step === b.ordinal
-    && b.seconds > a.seconds && b.seconds - a.seconds <= maxGap;
+  const carry = collect && previous?.generation === generation && priorScene === scene && last
+    && consecutiveSpatialRows(last, frame, maxGap);
   return { selection, generation, presentedAt, historyScene: scene,
+    motion: consecutiveSpatialRows(frame, next, maxGap) ? [frame, next] : undefined,
     history: [...(carry ? previous.history.slice(1 - TRAIL_LIMIT) : []), frame] };
 }
 

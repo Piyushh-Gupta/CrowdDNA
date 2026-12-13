@@ -44,8 +44,21 @@ export interface SpatialWindow {
 }
 
 type LoadWindow = (start: number, signal: AbortSignal) => Promise<SpatialWindow>;
-export type SpatialSelection = readonly [SpatialFrame, SpatialScene];
+export type SpatialSelection = readonly [SpatialFrame, SpatialScene, SpatialFrame?];
 const timestampToleranceUs = 2;
+
+export async function loadSpatialWindow({ kind, id }: Artifact, start: number, signal: AbortSignal) {
+  const response = await fetch(
+    buildUrl(`/api/operations/${kind}/${encodeURIComponent(id)}/spatial?start_us=${start}`),
+    requestInterceptor({ method: 'GET', signal }),
+  );
+  signal.throwIfAborted();
+  const result = await responseInterceptor<SpatialWindow>(response);
+  if (result.scene.schema_version !== 1 || result.scene.artifact_id !== id || result.scene.artifact_kind !== kind) {
+    throw new Error('Spatial window does not belong to this playback.');
+  }
+  return result;
+}
 
 /** Resolve only exact presentation timestamps with one request and at most two cached windows. */
 export class SpatialPlayback {
@@ -72,8 +85,11 @@ export class SpatialPlayback {
     if (!Number.isSafeInteger(mediaUs) || mediaUs < 0) return null;
     const start = Math.max(0, mediaUs - timestampToleranceUs);
     for (const window of this.windows) {
-      const frame = window.frames.find(item => Math.abs(item.media_us - mediaUs) <= timestampToleranceUs);
-      if (frame) return frame.observation.valid ? [frame, window.scene] : null;
+      const index = window.frames.findIndex(item => Math.abs(item.media_us - mediaUs) <= timestampToleranceUs);
+      if (index >= 0) {
+        const frame = window.frames[index];
+        return frame.observation.valid ? [frame, window.scene, window.frames[index + 1]] : null;
+      }
       if (window.start_us <= start && mediaUs + timestampToleranceUs < window.end_us) return null;
     }
     if (this.request || this.failed === Math.floor(mediaUs / 1_000_000)) return null;
@@ -131,18 +147,7 @@ export function useSpatialPlayback(
       }
       current.current(selected, media, generation);
     };
-    const controller = new SpatialPlayback(async (start, signal) => {
-      const response = await fetch(
-        buildUrl(`/api/operations/${kind}/${encodeURIComponent(id)}/spatial?start_us=${start}`),
-        requestInterceptor({ method: 'GET', signal }),
-      );
-      signal.throwIfAborted();
-      const result = await responseInterceptor<SpatialWindow>(response);
-      if (result.scene.schema_version !== 1 || result.scene.artifact_id !== id || result.scene.artifact_kind !== kind) {
-        throw new Error('Spatial window does not belong to this playback.');
-      }
-      return result;
-    }, () => {
+    const controller = new SpatialPlayback((start, signal) => loadSpatialWindow({ kind, id }, start, signal), () => {
       if (!disposed && media.paused && !media.seeking && last !== undefined) paint(last);
     });
     const schedule = () => {

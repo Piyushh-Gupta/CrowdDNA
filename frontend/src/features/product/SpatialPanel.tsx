@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { advanceSpatialView, type SpatialViewFrame } from './spatialScene';
 import type { SpatialSelection } from './spatialPlayback';
+import type { TwinOptions } from './SpatialRenderer';
 
 const SpatialRenderer = lazy(() => import('./SpatialRenderer'));
 
@@ -19,7 +20,7 @@ class RendererBoundary extends Component<{ children: ReactNode }, { failed: bool
 }
 
 /** Keep the existing playhead as the only producer for the optional spatial view. */
-export function useSpatialPanel(maxGap: number, artifactId?: string | null) {
+export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin?: TwinOptions) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [sample, setSample] = useState<{ id: string; frame: SpatialViewFrame } | null>(null);
   useEffect(() => {
@@ -47,9 +48,9 @@ export function useSpatialPanel(maxGap: number, artifactId?: string | null) {
     }}>{open ? 'Close 3D view' : 'Open 3D view'}</button>
     {open && <RendererBoundary>
       <Suspense fallback={<p role="status">Loading spatial view…</p>}>
-        <SpatialRenderer frame={frame} />
+        <SpatialRenderer frame={frame} twin={twin} />
       </Suspense>
     </RendererBoundary>}
   </section>;
-  return { panel, publish };
+  return { panel, publish, open, frame };
 }
