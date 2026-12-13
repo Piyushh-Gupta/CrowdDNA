@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SpatialFrame, SpatialScene, SpatialSelection } from './spatialPlayback';
 import { advanceSpatialView, makeSpatialPlane, trackChords } from './spatialScene';
+import { personAnchors, personPose, presentationProgress } from './spatialPeopleModel';
+import { insideSceneArea, NEUTRAL_LAYOUT, type SceneArea } from './twinGeometry';
 
 const basic: SpatialScene = {
   schema_version: 1, artifact_id: 'example', artifact_kind: 'job',
@@ -55,5 +57,84 @@ describe('spatial renderer evidence', () => {
     expect(view.history).toHaveLength(1);
     view = advanceSpatialView(view, sample(25, basic, 2), 1, .21, 8);
     expect(view.history).toHaveLength(1);
+  });
+
+  it('presents movement only within a continuous source-clock interval for the same identity', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(4);
+    const plane = makeSpatialPlane(scene)!;
+    const exact = advanceSpatialView(null, [start, scene, next], 0, .2, 0);
+    const intermediate = advanceSpatialView(exact, null, 0, .2, 1, true, { mediaUs: 100_000,
+      interval: [start, scene, next], waiting: false });
+    expect(intermediate.status).toBe('between');
+    expect(intermediate.selection).toBeNull();
+    expect(intermediate.lastObserved).toBe(start);
+    expect(presentationProgress(intermediate)).toBeCloseTo(.5);
+    expect(personAnchors(start, next, undefined, plane)[0]?.next).toEqual([.04, 0, .4]);
+    expect(presentationProgress(exact)).toBe(0);
+    expect(presentationProgress({ ...intermediate, decodedMediaUs: 160_000 })).toBeNull();
+    expect(advanceSpatialView(exact, null, 1, .2, 1).motion).toBeUndefined();
+    expect(advanceSpatialView(exact, null, 1, .2, 1).lastObserved).toBeUndefined();
+  });
+
+  it('keeps unmatched identities at the first endpoint and animates only matched identities', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(4);
+    start.observation.tracks.push({ track_id: 8, point: { u: .3, v: .4 } });
+    next.observation.tracks.push({ track_id: 9, point: { u: .8, v: .4 } });
+    const anchors = personAnchors(start, next, undefined, makeSpatialPlane(scene));
+    expect(anchors.map(anchor => anchor.id)).toEqual([7, 8]);
+    for (const [mediaUs, expected] of [[80_000, .02], [120_000, .03]]) {
+      const frame = advanceSpatialView(null, null, 0, .2, 0, true, { mediaUs,
+        interval: [start, scene, next], waiting: false });
+      const progress = presentationProgress(frame)!;
+      expect(personPose(anchors[0], progress).x).toBeCloseTo(expected);
+      expect(personPose(anchors[0], progress).animated).toBe(true);
+      expect(personPose(anchors[1], progress)).toEqual({ x: .3, z: .4, dx: 0, dz: 0, animated: false, snapshot: true });
+    }
+    expect(personPose(anchors[1], 0).snapshot).toBe(false);
+  });
+
+  it('clears previously rendered poses on seek or when the decoded time no longer has a valid bracket', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(4);
+    const supported = advanceSpatialView(null, null, 0, .2, 0, true, {
+      mediaUs: 80_000, interval: [start, scene, next], waiting: false,
+    });
+    const seeking = advanceSpatialView(supported, null, 1, .2, 1, true, {
+      mediaUs: 90_000, interval: null, waiting: true,
+    });
+    expect(seeking.lastObserved).toBeUndefined();
+    expect(presentationProgress(seeking)).toBeNull();
+    expect(presentationProgress({ ...supported, decodedMediaUs: 170_000 })).toBeNull();
+  });
+
+  it('breaks animation across an invalid row, changed epoch, source ordinal gap, or overlong interval', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(4);
+    for (const end of [sample(7)[0], sample(4, basic, 2)[0], { ...next, media_us: 500_000 },
+      { ...next, observation: { ...next.observation, valid: false } }]) {
+      expect(advanceSpatialView(null, [start, scene, end], 0, .2, 0).motion).toBeUndefined();
+    }
+  });
+
+  it('keeps historical metrics timestamped while dropping unsupported poses', () => {
+    const [start, scene] = sample(1);
+    const [next] = sample(7);
+    const exact = advanceSpatialView(null, [start, scene], 0, .2, 0);
+    const missing = advanceSpatialView(exact, null, 0, .2, 1, true, { mediaUs: 100_000,
+      interval: [start, scene, next], waiting: false });
+    expect(missing.status).toBe('missing');
+    expect(missing.motion).toBeUndefined();
+    expect(missing.lastObserved?.media_us).toBe(40_000);
+    expect(presentationProgress(missing)).toBeNull();
+  });
+
+  it('uses the edited polygon footprint and starts unknown views with neutral geometry', () => {
+    const zone: SceneArea = { id: 'example', name: 'Concourse', kind: 'platform', zone: true,
+      points: [[.2, .2], [.8, .2], [.8, .4], [.4, .4], [.4, .8], [.2, .8]] };
+    expect(insideSceneArea(zone, .3, .7)).toBe(true);
+    expect(insideSceneArea(zone, .65, .65)).toBe(false);
+    expect(NEUTRAL_LAYOUT.areas).toEqual([]);
   });
 });

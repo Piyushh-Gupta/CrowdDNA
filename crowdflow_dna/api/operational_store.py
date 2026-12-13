@@ -9,7 +9,7 @@ from hashlib import sha256
 from time import time
 from typing import Any
 
-from crowdflow_dna.api.operational_models import Checkpoint, GeometryChange
+from crowdflow_dna.api.operational_models import Checkpoint, GeometryChange, SceneLayoutChange
 
 MAX_OPERATIONAL_INCIDENTS = 5000
 
@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS ops_run_grids (
 );
 CREATE TABLE IF NOT EXISTS ops_artifact_heatmaps (
     kind TEXT NOT NULL, artifact TEXT NOT NULL, grids TEXT NOT NULL,
+    PRIMARY KEY (kind, artifact),
+    FOREIGN KEY (kind, artifact) REFERENCES ownership ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS ops_scene_layouts (
+    kind TEXT NOT NULL, artifact TEXT NOT NULL, revision INTEGER NOT NULL, layout TEXT NOT NULL,
     PRIMARY KEY (kind, artifact),
     FOREIGN KEY (kind, artifact) REFERENCES ownership ON DELETE CASCADE
 );
@@ -108,6 +113,37 @@ class OperationalStore:
         with self.connect() as db:
             row = self._latest(db, kind, artifact)
             return self._revision(row) if row else None
+
+    @staticmethod
+    def _scene_layout(db: sqlite3.Connection, kind: str, artifact: str) -> dict[str, Any] | None:
+        row = db.execute(
+            "SELECT revision,layout FROM ops_scene_layouts WHERE kind=? AND artifact=?", (kind, artifact),
+        ).fetchone()
+        return {"revision": row[0], **json.loads(row[1])} if row else None
+
+    def scene_layout(self, kind: str, artifact: str) -> dict[str, Any] | None:
+        """Load the currently saved schematic presentation."""
+        with self.connect() as db:
+            return self._scene_layout(db, kind, artifact)
+
+    def save_scene_layout(self, kind: str, artifact: str, change: SceneLayoutChange) -> dict[str, Any]:
+        """Replace the bounded presentation without altering operational geometry."""
+        layout = change.model_dump(mode="json", exclude={"expected_revision"})
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self._scene_layout(db, kind, artifact)
+            previous = current["revision"] if current else None
+            if current == {"revision": previous, **layout}:
+                return current
+            if previous != change.expected_revision:
+                raise OperationalConflict("Scene layout changed in another view. Reload before editing.")
+            revision = (previous or 0) + 1
+            db.execute(
+                "INSERT INTO ops_scene_layouts VALUES (?,?,?,?) ON CONFLICT(kind,artifact) "
+                "DO UPDATE SET revision=excluded.revision, layout=excluded.layout",
+                (kind, artifact, revision, json.dumps(layout)),
+            )
+            return {"revision": revision, **layout}
 
     def checkpoint(
         self, kind: str, artifact: str, author: str, update: Checkpoint, *,

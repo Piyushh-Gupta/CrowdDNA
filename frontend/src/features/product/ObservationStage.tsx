@@ -63,7 +63,7 @@ function saveScreenshot(canvas: HTMLCanvasElement) {
 const layers = ['Tracking', 'Zones', 'Heatmap', 'Dwell heatmap', 'Trajectories', 'Direction'] as const;
 type Layer = typeof layers[number];
 
-export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false }: {
+export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false, synchronized = false, sourceOverlay }: {
   observation: Observation | null;
   fresh: boolean;
   artifact?: Artifact;
@@ -79,6 +79,8 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   sidebar?: ReactNode;
   fallbackVideo?: ReactNode;
   keepFallbackVideo?: boolean;
+  synchronized?: boolean;
+  sourceOverlay?: (trackingVisible: boolean) => ReactNode;
 }) {
   const [visible, setVisible] = useState<Layer[]>(['Tracking', 'Zones']);
   const [paused, setPaused] = useState(false);
@@ -111,10 +113,11 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const bitmap = useRef<{ jpeg: string; image: HTMLImageElement } | null>(null);
   const trails = useRef(new Map<number, Point[]>());
   const previousTime = useRef<number | null>(null);
-  const frame = paused ? held : observation;
+  const displayPaused = paused && !synchronized;
+  const frame = displayPaused ? held : observation;
   const path = artifact ? operationalPath(artifact) : '';
   const canEdit = Boolean(path && recordOperations);
-  const heatmaps = paused ? heldHeatmaps : observation?.heatmaps ?? telemetry.heatmaps;
+  const heatmaps = displayPaused ? heldHeatmaps : observation?.heatmaps ?? telemetry.heatmaps;
   const concentration = heatmaps?.concentration;
   const dwell = heatmaps?.dwell;
   const hasConcentration = Boolean(concentration?.some(Boolean));
@@ -229,7 +232,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
         const px = (point: Point): [number, number] => [point[0] * w, point[1] * h];
         context.drawImage(image, 0, 0);
         node.dataset.paintedLayers = visible.join(',');
-        if (!fresh && !paused) return;
+        if (!fresh && !displayPaused) return;
         if (heatLayer) context.drawImage(heatLayer, 0, 0, w, h);
         if (visible.includes('Tracking') && showBoxes) {
           const dense = frame.tracks.length > 25;
@@ -267,7 +270,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
           context.fillText(chipText, 18, 25);
           context.restore();
         }
-        if (!paused && (visible.includes('Trajectories') || visible.includes('Direction'))) {
+        if (!displayPaused && (visible.includes('Trajectories') || visible.includes('Direction'))) {
           for (const tail of trails.current.values()) {
             if (tail.length < 2) continue;
             context.strokeStyle = '#70e8c6';
@@ -311,7 +314,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
             context.fillRect(p[0] * w - 3, p[1] * h - 3, 6, 6);
           }
         }
-        if (live && frame.captured_at && !paused) {
+        if (live && frame.captured_at && !displayPaused) {
           node.dataset.displayMs = String(Math.max(0, Date.now() - frame.captured_at * 1000));
           node.dataset.observation = String(frame.sequence);
         }
@@ -327,7 +330,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
       image.src = `data:image/jpeg;base64,${jpeg}`;
     }
     return () => { active = false; window.cancelAnimationFrame(paint); };
-  }, [frame, visible, drawing, draft, shapes, showBoxes, fresh, paused, live, heatLayer]);
+  }, [frame, visible, drawing, draft, shapes, showBoxes, fresh, displayPaused, live, heatLayer]);
 
   async function revise(next: Shape[]) {
     setSaving(true);
@@ -445,10 +448,10 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
     </div>}
     <div className={operationalLayout ? 'video-panel' : undefined}>
     <div className="m96-stage-heading"><div><strong>{recorded ? 'Recorded footage' : live ? 'Stream preview' : 'Processing preview'}</strong>
-      <span role="status">{paused ? 'Display paused' : recorded ? 'Source playback' : live ? fresh ? 'Live / fresh' : frame ? 'STALE' : 'Awaiting first observation' : 'Provisional'}</span></div>
+      <span role="status">{displayPaused ? 'Display paused' : recorded ? 'Source playback' : live ? fresh ? 'Live / fresh' : frame ? 'STALE' : 'Awaiting first observation' : 'Provisional'}</span></div>
       {operationalLayout && <div className="video-switch" aria-label="Video mode">
         <button type="button" className="video-mode" aria-pressed={!heatmap}
-          onClick={() => setVisible(prior => prior.filter(layer => !layer.endsWith('eatmap')))}>Live</button>
+          onClick={() => setVisible(prior => prior.filter(layer => !layer.endsWith('eatmap')))}>{synchronized ? 'Video' : 'Live'}</button>
         <button type="button" className="video-mode" aria-pressed={visible.includes('Heatmap')} disabled={!hasConcentration}
           onClick={() => setVisible(prior => [...prior.filter(layer => !layer.endsWith('eatmap')), 'Heatmap'])}>Heatmap</button>
       </div>}
@@ -463,17 +466,29 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
           <canvas ref={videoOverlay} width={heatLayer.width} height={heatLayer.height}
             className="monitor-video-heatmap" data-painted-layers={visible.join(',')} aria-hidden="true" />
         )}
+        {sourceOverlay?.(visible.includes('Tracking'))}
       </div>
     </div>
     <div className="m96-tools control-bar">
       {videoActions}
-      <button type="button" className={`btn btn-secondary btn-sm ${paused ? 'monitor-resume' : 'monitor-pause'}`} disabled={!frame?.jpeg} onClick={() => {
+      {!synchronized && <button type="button" className={`btn btn-secondary btn-sm ${paused ? 'monitor-resume' : 'monitor-pause'}`} disabled={!frame?.jpeg} onClick={() => {
         setHeld(paused ? null : observation);
         setHeldHeatmaps(paused ? undefined : heatmaps);
         setPaused(!paused);
-      }}>{paused ? 'Resume preview' : 'Pause preview'}</button>
+      }}>{paused ? 'Resume preview' : 'Pause preview'}</button>}
       <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg && !fallbackVideo} onClick={() => void fullscreen()}>Fullscreen</button>
-      <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg} onClick={() => { if (canvas.current) saveScreenshot(canvas.current); }}>Screenshot</button>
+      <button type="button" className="btn btn-secondary btn-sm" disabled={!frame?.jpeg && !synchronized} onClick={() => {
+        if (frame?.jpeg && canvas.current) saveScreenshot(canvas.current);
+        else {
+          const video = viewport.current?.querySelector('video');
+          if (!video?.videoWidth || video.readyState < 2) return;
+          const screenshot = document.createElement('canvas');
+          screenshot.width = video.videoWidth;
+          screenshot.height = video.videoHeight;
+          screenshot.getContext('2d')?.drawImage(video, 0, 0);
+          saveScreenshot(screenshot);
+        }
+      }}>Screenshot</button>
       <button type="button" className="btn btn-secondary btn-sm" aria-pressed={!visible.length} onClick={() => setVisible(visible.length ? [] : ['Tracking', 'Zones'])}>Clean video</button>
       {frame && <small>{frame.timestamp_s.toFixed(2)} s {live ? 'session time' : 'source time'}</small>}
     </div>

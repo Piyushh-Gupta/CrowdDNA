@@ -1,15 +1,25 @@
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
-  Color, DoubleSide, DynamicDrawUsage, MOUSE, Object3D, Spherical, TOUCH, Vector3,
-  type BufferAttribute, type BufferGeometry, type InstancedMesh, type PerspectiveCamera,
+  DoubleSide, DynamicDrawUsage, MOUSE, Sphere, Spherical, TOUCH, Vector3,
+  type BufferAttribute, type BufferGeometry, type PerspectiveCamera,
 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { makeSpatialPlane, MARKER_LIMIT, trackChords, TRAIL_LIMIT, type GroundPosition, type SpatialViewFrame } from './spatialScene';
+import { SceneArchitecture } from './SpatialArchitecture';
+import { SpatialConcentration } from './SpatialConcentration';
+import { SpatialPeople } from './SpatialPeople';
+import { personAnchors } from './spatialPeopleModel';
+import { NEUTRAL_LAYOUT, type SceneArea } from './twinGeometry';
 import './spatialRenderer.css';
 
 type Command = 'top' | 'reset' | 'closer' | 'farther' | 'left' | 'right' | 'up' | 'down';
-type Marker = { id: number; position: GroundPosition };
+export interface TwinOptions {
+  areas?: SceneArea[];
+  title?: string;
+  media: RefObject<HTMLVideoElement | null>;
+  onSelect?: (id: number) => void;
+}
 
 function CameraControls({ center, extent, pan, command }: {
   center: Vector3; extent: number; pan: boolean; command: { action: Command } | null;
@@ -17,7 +27,7 @@ function CameraControls({ center, extent, pan, command }: {
   const { camera, gl, invalidate, size } = useThree();
   const controls = useRef<OrbitControls | null>(null);
   const handled = useRef<typeof command>(null);
-  const initialDistance = extent * Math.max(2.35, 1.75 * size.height / Math.max(1, size.width));
+  const initialDistance = extent * Math.max(1.34, 1.55 * size.height / Math.max(1, size.width));
   useEffect(() => {
     const item = new OrbitControls(camera, gl.domElement);
     controls.current = item;
@@ -46,8 +56,8 @@ function CameraControls({ center, extent, pan, command }: {
     perspective.near = extent / 1000;
     perspective.far = extent * 100;
     perspective.updateProjectionMatrix();
-    item.target.copy(center);
-    camera.position.copy(center).add(new Vector3(1, 1.15, 1.2).setLength(initialDistance));
+    item.target.copy(center).add(new Vector3(.015, 0, .043).multiplyScalar(extent));
+    camera.position.copy(item.target).add(new Vector3(.27, 1.36, 1.1).setLength(initialDistance));
     item.update();
     item.saveState();
     invalidate();
@@ -61,7 +71,7 @@ function CameraControls({ center, extent, pan, command }: {
     if (action === 'reset') item.reset();
     else if (action === 'top') {
       item.target.copy(center);
-      camera.position.copy(center).add(new Vector3(0, initialDistance, 0));
+      camera.position.copy(center).add(new Vector3(0, initialDistance * 1.15, 0));
     } else if (action === 'closer' || action === 'farther') {
       camera.position.copy(item.target).add(offset.multiplyScalar(action === 'closer' ? .8 : 1.25));
     } else if (pan) {
@@ -84,43 +94,9 @@ function CameraControls({ center, extent, pan, command }: {
   return null;
 }
 
-function Markers({ markers, selected, radius, select }: {
-  markers: Marker[]; selected: number | null; radius: number; select: (id: number) => void;
+function PathGeometry({ vertices, color, capacity, ribbon = false }: {
+  vertices: Float32Array; color: string; capacity: number; ribbon?: boolean;
 }) {
-  const mesh = useRef<InstancedMesh>(null);
-  const body = useMemo(() => new Object3D(), []);
-  const invalidate = useThree(state => state.invalidate);
-  useLayoutEffect(() => {
-    const instance = mesh.current;
-    if (!instance) return;
-    body.rotation.x = -Math.PI / 2;
-    instance.count = markers.length;
-    const normal = new Color('#2588cf');
-    const picked = new Color('#d98524');
-    markers.forEach(({ id, position }, index) => {
-      body.position.set(...position);
-      body.scale.setScalar(id === selected ? radius * 1.5 : radius);
-      body.updateMatrix();
-      instance.setMatrixAt(index, body.matrix);
-      instance.setColorAt(index, id === selected ? picked : normal);
-    });
-    instance.instanceMatrix.needsUpdate = true;
-    if (instance.instanceColor) instance.instanceColor.needsUpdate = true;
-    instance.computeBoundingSphere();
-    invalidate();
-  }, [body, markers, radius, selected, invalidate]);
-  return <instancedMesh ref={mesh} args={[undefined, undefined, MARKER_LIMIT]}
-    onClick={event => {
-      if (event.delta > 4 || event.instanceId === undefined || !markers[event.instanceId]) return;
-      event.stopPropagation();
-      select(markers[event.instanceId].id);
-    }}>
-    <circleGeometry args={[1, 10]} />
-    <meshBasicMaterial />
-  </instancedMesh>;
-}
-
-function Lines({ vertices, color, capacity }: { vertices: Float32Array; color: string; capacity: number }) {
   const geometry = useRef<BufferGeometry>(null);
   const attribute = useRef<BufferAttribute>(null);
   const buffer = useMemo(() => new Float32Array(capacity), [capacity]);
@@ -131,18 +107,20 @@ function Lines({ vertices, color, capacity }: { vertices: Float32Array; color: s
     geometry.current?.setDrawRange(0, vertices.length / 3);
     invalidate();
   }, [buffer, vertices, invalidate]);
-  return <lineSegments frustumCulled={false}>
+  const geometryNode = (
     <bufferGeometry ref={geometry}>
       <bufferAttribute ref={attribute} attach="attributes-position" args={[buffer, 3]} usage={DynamicDrawUsage} />
     </bufferGeometry>
-    <lineBasicMaterial color={color} />
-  </lineSegments>;
+  );
+  return ribbon ? <mesh frustumCulled={false} renderOrder={2}>
+    {geometryNode}<meshBasicMaterial color={color} side={DoubleSide} />
+  </mesh> : <lineSegments frustumCulled={false}>{geometryNode}<lineBasicMaterial color={color} /></lineSegments>;
 }
 
 const footprintTriangles = new Uint16Array([0, 1, 2, 0, 2, 3]);
 
-function Presentation({ frame, markerCount, chords, contextStatus }: {
-  frame: SpatialViewFrame | null; markerCount: number; chords: number;
+function Presentation({ frame, chords, contextStatus }: {
+  frame: SpatialViewFrame | null; chords: number;
   contextStatus: (lost: boolean) => void;
 }) {
   const { gl, invalidate } = useThree();
@@ -165,7 +143,6 @@ function Presentation({ frame, markerCount, chords, contextStatus }: {
     dataset.renderMs = String(performance.now() - start);
     dataset.drawCalls = String(gl.info.render.calls);
     dataset.geometries = String(gl.info.memory.geometries);
-    dataset.spatialMarkers = String(markerCount);
     dataset.spatialChords = String(chords);
     dataset.spatialMediaUs = String(frame?.selection?.[0].media_us ?? '');
     dataset.spatialEpoch = String(frame?.selection?.[0].observation.epoch ?? '');
@@ -177,7 +154,7 @@ function Presentation({ frame, markerCount, chords, contextStatus }: {
 
 const noWebGL = <p role="status">WebGL 2 is unavailable. Use the source footage and 2D review.</p>;
 
-export default function SpatialRenderer({ frame }: { frame: SpatialViewFrame | null }) {
+export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFrame | null; twin?: TwinOptions }) {
   const scene = frame?.historyScene;
   const plane = useMemo(() => scene ? makeSpatialPlane(scene) : null, [scene]);
   const [lost, setLost] = useState(false);
@@ -185,17 +162,35 @@ export default function SpatialRenderer({ frame }: { frame: SpatialViewFrame | n
   const [command, setCommand] = useState<{ action: Command } | null>(null);
   const [selected, setSelected] = useState<{ id: number; scope: string } | null>(null);
   const [entry, setEntry] = useState('');
+  const [people, setPeople] = useState(true);
+  const [geometryVisible, setGeometryVisible] = useState(true);
+  const [trajectories, setTrajectories] = useState(true);
+  const [heatmap, setHeatmap] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const renderer = useRef<HTMLDivElement>(null);
+  const figureCounts = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const update = () => setFullscreen(document.fullscreenElement === renderer.current);
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
+  useEffect(() => {
+    if (!expanded) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setExpanded(false); };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [expanded]);
   const sample = frame?.selection?.[0];
-  const scope = `${scene?.artifact_id}:${plane?.key}:${frame?.generation}:${sample?.observation.epoch}`;
+  const scope = `${scene?.artifact_id}:${plane?.key}:${frame?.generation}:${(sample ?? frame?.lastObserved)?.observation.epoch}`;
   const activeId = selected?.scope === scope ? selected.id : null;
   const anchors = sample?.observation.tracks;
-  const markers = useMemo(() => {
-    if (!anchors || !plane) return [];
-    return anchors.slice(0, MARKER_LIMIT).flatMap(({ track_id: id, point }) => {
-      const position = plane.project(point);
-      return position ? [{ id, position }] : [];
-    });
-  }, [anchors, plane]);
+  const first = sample ?? frame?.motion?.[0];
+  const next = frame?.motion?.[1];
+  const prior = frame?.history.at(-2);
+  const markers = useMemo(() => personAnchors(first, next, prior, plane), [first, next, prior, plane]);
+  const schematic = scene?.plane.mode === 'schematic';
+  const areas = twin?.areas ?? NEUTRAL_LAYOUT.areas;
   const outlineJson = JSON.stringify(plane?.outline ?? [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]);
   const geometry = useMemo(() => {
     const outline: GroundPosition[] = JSON.parse(outlineJson);
@@ -203,33 +198,67 @@ export default function SpatialRenderer({ frame }: { frame: SpatialViewFrame | n
     const center = new Vector3((Math.min(...xs) + Math.max(...xs)) / 2, 0, (Math.min(...zs) + Math.max(...zs)) / 2);
     return {
       center, extent: Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)),
+      pickBounds: new Sphere(center, Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs))),
       outline: new Float32Array(outline.flatMap((point, i) => [...point, ...outline[(i + 1) % outline.length]])),
       footprint: new Float32Array(outline.flat()),
     };
   }, [outlineJson]);
   const selectedVisible = markers.some(marker => marker.id === activeId);
-  const trail = useMemo(() => plane && selectedVisible && frame
-    ? trackChords(frame.history, activeId, plane) : new Float32Array(), [plane, selectedVisible, frame, activeId]);
+  const history = frame?.history;
+  const trail = useMemo(() => trajectories && plane && selectedVisible && history
+    ? trackChords(history, activeId, plane) : new Float32Array(), [plane, selectedVisible, history, activeId, trajectories]);
+  const directionalTrail = useMemo(() => {
+    const result: number[] = [];
+    const y = geometry.extent * .012;
+    for (let i = 0; i < trail.length; i += 6) {
+      const [a, , b, x, , z] = trail.subarray(i, i + 6);
+      const distance = Math.hypot(x - a, z - b);
+      if (distance < 1e-6) continue;
+      const sideX = (b - z) / distance * geometry.extent * .003,
+        sideZ = (x - a) / distance * geometry.extent * .003;
+      result.push(a + sideX, y, b + sideZ, a - sideX, y, b - sideZ, x + sideX, y, z + sideZ,
+        x + sideX, y, z + sideZ, a - sideX, y, b - sideZ, x - sideX, y, z - sideZ);
+      if (i === trail.length - 6) {
+        const inset = Math.min(.75, geometry.extent * .018 / distance);
+        const tx = x + (a - x) * inset, tz = z + (b - z) * inset;
+        result.push(x, y, z, tx + sideX * 2.4, y, tz + sideZ * 2.4, tx - sideX * 2.4, y, tz - sideZ * 2.4);
+      }
+    }
+    return new Float32Array(result);
+  }, [trail, geometry.extent]);
   const select = (id: number) => {
     setSelected({ id, scope });
     setEntry(String(id));
+    twin?.onSelect?.(id);
   };
   const move = (action: Command) => setCommand({ action });
-  return <div className="m98-renderer">
-    <p className="m98-spatial-label">{plane?.label ?? (scene ? 'Calibration unavailable' : 'Waiting for a synchronized observation')}</p>
-    <div className="m98-spatial-tools">
-      <button className="btn btn-secondary" type="button" onClick={() => setPan(!pan)} aria-pressed={pan}>Pan mode</button>
-      <button className="btn btn-secondary" type="button" onClick={() => move('top')}>Top down</button>
-      <button className="btn btn-secondary" type="button" onClick={() => move('reset')}>Reset view</button>
-      <button className="btn btn-secondary" type="button" aria-label="Zoom in" onClick={() => move('closer')}>+</button>
-      <button className="btn btn-secondary" type="button" aria-label="Zoom out" onClick={() => move('farther')}>−</button>
-      <form onSubmit={event => { event.preventDefault(); select(Number(entry)); }}>
-        <label>Track ID <input type="number" min="1" value={entry} onChange={event => setEntry(event.target.value)} /></label>
-        <button className="btn btn-secondary" type="submit"
-          disabled={!markers.some(marker => marker.id === Number(entry))}>Select track</button>
-      </form>
+  const toggleFullscreen = async () => {
+    const viewport = renderer.current;
+    if (!viewport) return;
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
+    try {
+      if (document.fullscreenElement === viewport) await document.exitFullscreen();
+      else await viewport.requestFullscreen();
+    } catch {
+      if (!fullscreen) setExpanded(true);
+    }
+  };
+  return <div className={expanded ? 'm98-renderer m98-expanded' : 'm98-renderer'} ref={renderer}>
+    <div className="m98-scene-heading">
+      <div><h3>{schematic ? twin?.title ?? NEUTRAL_LAYOUT.title : 'Ground-plane view'}</h3>
+        <p className="m98-spatial-label">{plane?.label ?? (scene ? 'Calibration unavailable' : 'Waiting for synchronized footage')}</p></div>
+      <div className="m98-spatial-tools" aria-label="Camera controls">
+        <button className="btn btn-secondary" type="button" onClick={() => { setPan(false); move('reset'); }}>Orbit 3D</button>
+        <button className="btn btn-secondary" type="button" onClick={() => move('top')}>Top down</button>
+        <button className="btn btn-secondary" type="button" onClick={() => setPan(!pan)} aria-pressed={pan}>Pan mode</button>
+        <button className="btn btn-secondary" type="button" onClick={() => void toggleFullscreen()}>
+          {fullscreen || expanded ? 'Exit fullscreen' : '3D fullscreen'}</button>
+      </div>
     </div>
-    <p id="m98-camera-help">Drag to orbit or pan. Use arrow keys in the viewport, + or − to zoom, T for top down and Home to reset.</p>
+    <p className="m98-visually-hidden" id="m98-camera-help">Drag to orbit or pan. Use arrow keys in the viewport, + or − to zoom, T for top down and Home to reset.</p>
     <div className="m98-spatial-viewport" tabIndex={0} role="group" aria-label="Interactive spatial viewport"
       aria-describedby="m98-camera-help" onKeyDown={event => {
         const keys: Record<string, Command> = {
@@ -243,7 +272,12 @@ export default function SpatialRenderer({ frame }: { frame: SpatialViewFrame | n
       <Canvas dpr={[1, 1.5]} frameloop="demand" fallback={noWebGL} camera={{ fov: 43 }} flat
         gl={{ antialias: true, powerPreference: 'high-performance' }}>
         <CameraControls center={geometry.center} extent={geometry.extent} pan={pan} command={command} />
-        {plane && <>
+        <color attach="background" args={['#7d929d']} />
+        <hemisphereLight color="#f7f4ea" groundColor="#596471" intensity={1.6} />
+        <directionalLight position={[-.6, 2, .55]} intensity={1.75} color="#fff1da" />
+        <directionalLight position={[.9, .65, -.7]} intensity={.65} color="#bfdcff" />
+        {plane && schematic && <SceneArchitecture areas={geometryVisible ? areas : []} />}
+        {plane && !schematic && <>
           <mesh position-y={-geometry.extent / 8000}>
             <bufferGeometry>
               <bufferAttribute attach="attributes-position" args={[geometry.footprint, 3]} />
@@ -251,16 +285,43 @@ export default function SpatialRenderer({ frame }: { frame: SpatialViewFrame | n
             </bufferGeometry>
             <meshBasicMaterial color="#628cbb" side={DoubleSide} transparent opacity={.14} depthWrite={false} />
           </mesh>
-          <Lines vertices={geometry.outline} color="#5a83ad" capacity={24} />
+          <PathGeometry vertices={geometry.outline} color="#5a83ad" capacity={24} />
         </>}
-        <Lines vertices={trail} color="#f4b452" capacity={6 * (TRAIL_LIMIT - 1)} />
-        <Markers markers={markers} selected={activeId} radius={geometry.extent / 112} select={select} />
-        <Presentation frame={frame} markerCount={markers.length} chords={trail.length / 6} contextStatus={setLost} />
+        <PathGeometry vertices={directionalTrail} color="#fff2a6" capacity={18 * TRAIL_LIMIT + 9} ribbon />
+        {heatmap && schematic && plane && <SpatialConcentration sample={sample} plane={plane} />}
+        <SpatialPeople anchors={people ? markers : []} selected={activeId} frame={frame}
+          height={geometry.extent * .068} bounds={geometry.pickBounds} media={twin?.media} counts={figureCounts} select={select} />
+        <Presentation frame={frame} chords={trail.length / 6} contextStatus={setLost} />
       </Canvas>
       {lost && <p className="m98-spatial-message" role="status">3D context lost. Source footage and 2D review are still available.</p>}
-      {!lost && !sample && <p className="m98-spatial-message">No observation for this frame</p>}
+      {!lost && <span className="m98-presentation-state" data-presentation={frame?.status ?? 'loading'}>
+        {frame?.status === 'exact' ? 'Analyzed frame' : frame?.status === 'between' ? 'Between observations'
+          : frame?.status === 'missing' ? 'No supported observation' : 'Loading observations'}
+      </span>}
+      <div className="m98-camera-zoom">
+        <button className="btn btn-secondary" type="button" aria-label="Zoom out" onClick={() => move('farther')}>−</button>
+        <button className="btn btn-secondary" type="button" aria-label="Zoom in" onClick={() => move('closer')}>+</button>
+        <button className="btn btn-secondary" type="button" onClick={() => move('reset')}>Reset view</button>
+      </div>
     </div>
-    <p>{markers.length.toLocaleString()} observed markers{(anchors?.length ?? 0) > MARKER_LIMIT ? ' · display limited to 1,000' : ''}
-      {selectedVisible ? ` · Track ${activeId}` : ''}</p>
+    <div className="m98-spatial-tools m98-layer-bar" aria-label="Spatial layers">
+      <label><input type="checkbox" checked={people} onChange={event => setPeople(event.target.checked)} /> Pedestrians</label>
+      <label><input type="checkbox" checked={trajectories} onChange={event => setTrajectories(event.target.checked)} /> Trajectories</label>
+      <label><input type="checkbox" checked={geometryVisible} disabled={!schematic}
+        onChange={event => setGeometryVisible(event.target.checked)} /> Geometry</label>
+      <label><input type="checkbox" checked={heatmap} disabled={!schematic}
+        onChange={event => setHeatmap(event.target.checked)} /> Concentration heatmap</label>
+    </div>
+    <div className="m98-spatial-tools m98-track-bar">
+      <p>{selectedVisible ? `Track ${activeId} selected` : 'Click a pedestrian to inspect its observed path'}
+        {(anchors?.length ?? 0) > MARKER_LIMIT ? ' · display limited to 1,000' : ''}.</p>
+      <form onSubmit={event => { event.preventDefault(); select(Number(entry)); }}>
+        <label>Track ID <input type="number" min="1" value={entry} onChange={event => setEntry(event.target.value)} /></label>
+        <button className="btn btn-secondary" type="submit"
+          disabled={!people || !markers.some(marker => marker.id === Number(entry))}>Select track</button>
+      </form>
+    </div>
+    <p className="m98-spatial-disclosure"><span ref={figureCounts} /></p>
+    <p className="m98-spatial-disclosure">Muted figures hold their last-observed positions. Human dimensions are symbolic.</p>
   </div>;
 }

@@ -111,6 +111,40 @@ def test_spatial_recording_requires_ownership_and_retained_evidence(
     assert secured.get(url).status_code == 404
 
 
+def test_scene_layout_persists_under_artifact_access_without_measurement_changes(secured: TestClient) -> None:
+    """Protect visual geometry with the artifact lifecycle, role and revision checks."""
+    artifact = str(uuid4())
+    store = security_store()
+    store.claim("job", artifact, "operator-a")
+    url = f"/api/operations/job/{artifact}/scene-layout"
+    assert secured.get(url).status_code == 401
+    _login(secured, "operator-b")
+    assert secured.get(url).status_code == 404
+    auth = _login(secured, "operator-a")
+    assert secured.get(url).json() is None
+    area = {
+        "id": str(uuid4()), "name": "Walkway", "kind": "path", "zone": True,
+        "points": [[.1, .2], [.8, .2], [.7, .8], [.2, .8]],
+    }
+    change = {"expected_revision": None, "title": "Concourse", "areas": [area]}
+    assert secured.put(url, json=change).status_code == 403
+    response = secured.put(url, headers=auth, json=change)
+    assert response.status_code == 200
+    assert response.json()["revision"] == 1
+    assert secured.put(url, headers=auth, json=change).json() == response.json()
+    assert secured.put(url, headers=auth, json=change | {"title": "Stale revision"}).status_code == 409
+    invalid = area | {"points": [[.1, .2], [.7, .8], [.8, .2], [.2, .8]]}
+    assert secured.put(url, headers=auth, json=change | {"areas": [invalid]}).status_code == 422
+    assert SecurityStore(store.path).operations.scene_layout("job", artifact) == response.json()
+    assert store.operations.latest("job", artifact) is None
+    viewer_artifact = str(uuid4())
+    store.claim("job", viewer_artifact, "viewer-test")
+    viewer = _login(secured, "viewer-test")
+    assert secured.put(f"/api/operations/job/{viewer_artifact}/scene-layout", headers=viewer, json=change).status_code == 403
+    store.remove_artifact("job", artifact, "operator-a", "test_purge")
+    assert store.operations.scene_layout("job", artifact) is None
+
+
 def test_real_session_role_ownership_and_revocation(secured: TestClient) -> None:
     """Require identity and CSRF on HTTP and ownership on HTTP and WebSockets."""
     assert secured.get("/api/live/sessions").status_code == 401

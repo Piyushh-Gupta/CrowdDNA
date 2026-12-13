@@ -1,0 +1,83 @@
+.twin-open { --twin-muted: var(--text-secondary, #637583); --twin-border: var(--border, #d4dae0); }
+.twin-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; margin: .15rem 0 .9rem; }
+.twin-metric { position: relative; display: grid; gap: .15rem; overflow: hidden; padding: .8rem .95rem !important; }
+.twin-metric::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--tone); }
+.twin-metric[data-tone=teal] { --tone: #279c85; }
+.twin-metric[data-tone=blue] { --tone: #5487c1; }
+.twin-metric[data-tone=amber] { --tone: #c9954c; }
+.twin-metric[data-tone=plum] { --tone: #9673b2; }
+.twin-metric small { font-size: .77rem; font-weight: 700; }
+.twin-metric strong { font-size: clamp(1.35rem, 2.5vw, 2rem); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.twin-metric span { font-size: .75rem; color: var(--twin-muted); }
+.twin-open .twin-grid { display: grid; grid-template-columns: minmax(0, 1.82fr) minmax(0, 1fr); gap: .9rem; align-items: stretch; }
+.twin-open .twin-grid > .m98-spatial-panel { grid-column: 1; grid-row: 1; margin: 0; padding: .7rem; }
+.twin-open .twin-camera {
+  grid-column: 2; grid-row: 1; min-width: 0; overflow: hidden; border: 1px solid var(--twin-border); border-radius: .75rem;
+  background: var(--surface);
+}
+.twin-open .twin-camera .m96-stage { display: block; }
+.twin-open .twin-camera .m96-stage > :is(.monitor-kpi-area, .live-side, .m96-geometry, .live-capacity-alert) { display: none; }
+.twin-open .twin-camera .video-panel { border: 0; border-radius: 0; padding: 0; min-width: 0; }
+.twin-open .twin-camera .m96-stage-heading { padding: .7rem; }
+.twin-open .twin-camera .m96-viewport { margin: 0; max-height: none; border-radius: 0; }
+.twin-open .twin-camera .m96-frame { background: #162530; }
+.twin-open .twin-camera .m96-frame :is(video, canvas:not(.monitor-video-heatmap)) {
+  aspect-ratio: 16 / 9; width: 100%; height: auto; object-fit: contain;
+}
+.twin-open .twin-camera :is(.control-bar, .overlay-disclosure) { margin: .45rem .7rem; }
+.twin-inspector { display: grid; gap: .85rem; padding: .75rem .85rem; border-top: 1px solid var(--twin-border); }
+.twin-inspector h3 { margin: 0 0 .25rem; font-size: .95rem; }
+.twin-inspector p { margin: .15rem 0 .45rem; color: var(--twin-muted); font-size: .79rem; }
+.twin-zone { display: grid; grid-template-columns: minmax(6rem, 1fr) 1.2fr 2rem; gap: .45rem; align-items: center; margin-bottom: .3rem; font-size: .77rem; }
+.twin-zone meter { inline-size: 100%; accent-color: #279c85; }
+.twin-zone strong { text-align: end; font-variant-numeric: tabular-nums; }
+.twin-playback {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; padding: .7rem .8rem; margin-block: .85rem .45rem;
+  background: var(--surface-soft, var(--surface)); border: 1px solid var(--twin-border); border-radius: .7rem;
+}
+.twin-playback output { font-size: .84rem; font-variant-numeric: tabular-nums; }
+.twin-playback input[type=range] { flex: 1; min-width: 8rem; accent-color: #279c85; }
+.twin-playback label, .twin-layout label { display: flex; gap: .45rem; align-items: center; font-size: .82rem; }
+.twin-playback select, .twin-layout :is(select, textarea) {
+  color: inherit; background: var(--surface); border: 1px solid var(--twin-border); border-radius: .4rem; padding: .3rem;
+}
+.twin-open .twin-grid:has(.twin-editor) { align-items: start; }
+@media (max-width: 900px) {
+  .twin-open .twin-grid { grid-template-columns: minmax(0, 1fr); }
+  .twin-open .twin-camera { grid-column: 1; grid-row: 2; }
+}
+@media (max-width: 560px) {
+  .twin-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .twin-playback input[type=range] { order: 1; flex-basis: 100%; }
+}
+.m96-recorded-review:not(.twin-open) .twin-grid { display: flex; flex-direction: column; }
+.m96-recorded-review:not(.twin-open) .twin-grid > .m98-spatial-panel { order: -1; align-self: flex-start; }
+.scms .twin-open .twin-camera .video-panel { background: var(--surface); box-shadow: none; }
+.scms .twin-open .twin-camera .m96-stage-heading { min-height: 0; background: var(--surface); color: var(--text); }
+.scms .twin-open .twin-camera .m96-stage-heading span { color: var(--muted); }
+.scms .twin-open .twin-camera .video-switch { background: var(--surface-soft); }
+.scms .twin-open .twin-camera .video-mode[aria-pressed=false] { color: var(--text); }
+.scms .twin-open .twin-camera :is(.control-bar, .overlay-disclosure) {
+  padding: .35rem 0; background: var(--surface); color: var(--muted);
+}
+.scms .twin-open .twin-camera .control-bar small { color: var(--muted); }
+.scms .twin-open .twin-camera .control-bar .btn-secondary {
+  color: var(--text); background: var(--surface-soft); border-color: var(--line);
+}
+.scms .twin-open .twin-camera .control-bar .btn-secondary[aria-pressed=true] { border-color: var(--primary); }
+.twin-open { --twin-border: var(--line); --twin-muted: var(--muted); }
+.twin-source-overlay { position: absolute; inset: 0; pointer-events: none; }
+.twin-source-overlay svg { width: 100%; height: 100%; display: block; }
+.twin-source-overlay.is-editing { pointer-events: auto; touch-action: none; cursor: crosshair; }
+.twin-source-overlay circle { cursor: grab; }
+.twin-source-overlay circle:focus-visible { stroke: #fff; stroke-width: 5; }
+.twin-editor {
+  display: grid; gap: .5rem; margin: .6rem .7rem; min-inline-size: 0; padding: .65rem; font-size: .8rem;
+  border: 1px solid var(--line); border-radius: .5rem;
+}
+.twin-editor label, .twin-edit-tools { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; min-width: 0; }
+.twin-editor input:not([type=checkbox]), .twin-editor select {
+  min-width: 0; max-width: 100%; color: var(--text); background: var(--surface-soft);
+  border: 1px solid var(--line); border-radius: .4rem; padding: .25rem;
+}
+.twin-editor p, .twin-layout-status { font-size: .8rem; margin: .25rem .7rem; }

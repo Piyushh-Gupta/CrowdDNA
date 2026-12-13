@@ -19,6 +19,23 @@ def _cross(a: Point, b: Point, c: Point) -> float:
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
 
+def _validate_polygon(points: list[Point]) -> None:
+    edges = list(zip(points, points[1:] + points[:1]))
+    area = sum(a[0] * b[1] - b[0] * a[1] for a, b in edges)
+    if len(edges) < 3 or abs(area) <= 0.0002:
+        raise ValueError("A zone needs a nondegenerate polygon.")
+    for i, (a, b) in enumerate(edges):
+        if hypot(a[0] - b[0], a[1] - b[1]) < 0.008:
+            raise ValueError("Zone vertices must be distinct.")
+        for j, (c, d) in enumerate(edges[i + 2:], i + 2):
+            if i == 0 and j == len(edges) - 1:
+                continue
+            overlaps = all(max(min(a[k], b[k]), min(c[k], d[k])) <= min(max(a[k], b[k]), max(c[k], d[k]))
+                           for k in (0, 1))
+            if overlaps and _cross(a, b, c) * _cross(a, b, d) <= 0 and _cross(c, d, a) * _cross(c, d, b) <= 0:
+                raise ValueError("Zone edges must not intersect.")
+
+
 class Shape(BaseModel):
     """One normalized finite line or simple polygon."""
 
@@ -39,20 +56,40 @@ class Shape(BaseModel):
             ) < 0.016:
                 raise ValueError("A line needs two distinct endpoints and no zone controls.")
             return self
-        edges = list(zip(self.points, self.points[1:] + self.points[:1]))
-        area = sum(a[0] * b[1] - b[0] * a[1] for a, b in edges)
-        if len(edges) < 3 or abs(area) <= 0.0002:
-            raise ValueError("A zone needs a nondegenerate polygon.")
-        for i, (a, b) in enumerate(edges):
-            if hypot(a[0] - b[0], a[1] - b[1]) < 0.008:
-                raise ValueError("Zone vertices must be distinct.")
-            for j, (c, d) in enumerate(edges[i + 2:], i + 2):
-                if i == 0 and j == len(edges) - 1:
-                    continue
-                overlaps = all(max(min(a[k], b[k]), min(c[k], d[k])) <= min(max(a[k], b[k]), max(c[k], d[k]))
-                               for k in (0, 1))
-                if overlaps and _cross(a, b, c) * _cross(a, b, d) <= 0 and _cross(c, d, a) * _cross(c, d, b) <= 0:
-                    raise ValueError("Zone edges must not intersect.")
+        _validate_polygon(self.points)
+        return self
+
+
+class SceneArea(BaseModel):
+    """An image-normalized visual surface, with optional schematic occupancy."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    id: UUID
+    name: str = Field(min_length=1, max_length=48)
+    kind: Literal["road", "crossing", "sidewalk", "platform", "floor", "wall", "boundary", "grass", "path", "obstacle"]
+    points: list[Point] = Field(min_length=3, max_length=12)
+    zone: bool = False
+
+    @model_validator(mode="after")
+    def validate_area(self) -> "SceneArea":
+        """Validate the visual footprint without creating measurement geometry."""
+        _validate_polygon(self.points)
+        return self
+
+
+class SceneLayoutChange(BaseModel):
+    """Replace the presentation layout using an optimistic revision."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    expected_revision: int | None = Field(ge=1)
+    title: str = Field(min_length=1, max_length=64)
+    areas: list[SceneArea] = Field(max_length=24)
+
+    @model_validator(mode="after")
+    def unique_areas(self) -> "SceneLayoutChange":
+        """Keep editor selections unambiguous across updates."""
+        if len({area.id for area in self.areas}) != len(self.areas):
+            raise ValueError("Scene area identifiers must be unique.")
         return self
 
 
