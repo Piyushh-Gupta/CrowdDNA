@@ -9,7 +9,12 @@ from hashlib import sha256
 from time import time
 from typing import Any
 
-from crowdflow_dna.api.operational_models import Checkpoint, GeometryChange, SceneLayoutChange
+from crowdflow_dna.api.operational_models import (
+    Checkpoint,
+    GeometryChange,
+    PassageGateChange,
+    SceneLayoutChange,
+)
 
 MAX_OPERATIONAL_INCIDENTS = 5000
 
@@ -55,6 +60,18 @@ CREATE TABLE IF NOT EXISTS ops_scene_layouts (
     kind TEXT NOT NULL, artifact TEXT NOT NULL, revision INTEGER NOT NULL, layout TEXT NOT NULL,
     PRIMARY KEY (kind, artifact),
     FOREIGN KEY (kind, artifact) REFERENCES ownership ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS ops_passage_gates (
+    kind TEXT NOT NULL, artifact TEXT NOT NULL, revision INTEGER NOT NULL,
+    updated_at REAL NOT NULL, author TEXT NOT NULL, gates TEXT NOT NULL,
+    PRIMARY KEY (kind, artifact, revision),
+    FOREIGN KEY (kind, artifact, revision) REFERENCES ops_revisions ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS ops_passage_gate_history (
+    kind TEXT NOT NULL, artifact TEXT NOT NULL, revision INTEGER NOT NULL, gate_revision INTEGER NOT NULL,
+    created_at REAL NOT NULL, author TEXT NOT NULL, gates TEXT NOT NULL,
+    PRIMARY KEY (kind, artifact, revision, gate_revision),
+    FOREIGN KEY (kind, artifact, revision) REFERENCES ops_revisions ON DELETE CASCADE
 );
 """
 
@@ -144,6 +161,103 @@ class OperationalStore:
                 (kind, artifact, revision, json.dumps(layout)),
             )
             return {"revision": revision, **layout}
+
+    @staticmethod
+    def _ensure_gate_history(db: sqlite3.Connection, kind: str, artifact: str, revision: int) -> list[tuple[Any, ...]]:
+        rows = db.execute(
+            "SELECT gate_revision, created_at, author, gates FROM ops_passage_gate_history "
+            "WHERE kind=? AND artifact=? AND revision=? ORDER BY gate_revision ASC",
+            (kind, artifact, revision),
+        ).fetchall()
+        if not rows:
+            legacy = db.execute(
+                "SELECT updated_at, author, gates FROM ops_passage_gates "
+                "WHERE kind=? AND artifact=? AND revision=?",
+                (kind, artifact, revision),
+            ).fetchone()
+            if legacy is not None:
+                db.execute(
+                    "INSERT INTO ops_passage_gate_history VALUES (?,?,?,?,?,?,?)",
+                    (kind, artifact, revision, 1, legacy[0], legacy[1], legacy[2]),
+                )
+                rows = [(1, legacy[0], legacy[1], legacy[2])]
+        return rows
+
+    @staticmethod
+    def _gate_entry(revision: int, row: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "revision": revision,
+            "gate_revision": row[0],
+            "updated_at": row[1],
+            "author": row[2],
+            **json.loads(row[3]),
+        }
+
+    def passage_gates(self, kind: str, artifact: str, revision: int | None = None) -> dict[str, Any] | None:
+        """Load the latest immutable entry, midpoint, and exit gate configuration for a revision."""
+        with self.connect() as db:
+            target = revision
+            if target is None:
+                latest = self._latest(db, kind, artifact)
+                if latest is None:
+                    return None
+                target = latest[0]
+            rows = self._ensure_gate_history(db, kind, artifact, target)
+            return self._gate_entry(target, rows[-1]) if rows else None
+
+    def passage_gate_history(self, kind: str, artifact: str, revision: int | None = None) -> list[dict[str, Any]]:
+        """List all immutable gate configurations recorded for a geometry revision."""
+        with self.connect() as db:
+            target = revision
+            if target is None:
+                latest = self._latest(db, kind, artifact)
+                if latest is None:
+                    return []
+                target = latest[0]
+            return [self._gate_entry(target, row) for row in self._ensure_gate_history(db, kind, artifact, target)]
+
+    def save_passage_gates(self, kind: str, artifact: str, author: str, change: PassageGateChange) -> dict[str, Any]:
+        """Append an immutable entry, midpoint, and exit gate configuration to a geometry revision."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            latest = self._latest(db, kind, artifact)
+            if latest is None:
+                raise OperationalConflict("Save geometry shapes before configuring passage gates.")
+            if latest[0] != change.expected_revision:
+                raise OperationalConflict("Geometry revision changed. Reload before configuring passage gates.")
+            shape_ids = {row["id"] for row in json.loads(latest[3])}
+            payload = {
+                "entry_ids": [str(item) for item in change.entry_ids],
+                "midpoint_ids": [str(item) for item in change.midpoint_ids],
+                "exit_ids": [str(item) for item in change.exit_ids],
+            }
+            assigned = {item for group in payload.values() for item in group}
+            if not assigned.issubset(shape_ids):
+                raise ValueError("All passage gate identifiers must belong to the active geometry revision.")
+
+            history = self._ensure_gate_history(db, kind, artifact, latest[0])
+            current_gate_rev = history[-1][0] if history else None
+            if history and json.loads(history[-1][3]) == payload:
+                return self._gate_entry(latest[0], history[-1])
+            if change.expected_gate_revision is not None and current_gate_rev != change.expected_gate_revision:
+                raise OperationalConflict("Gate configuration changed in another view. Reload before editing.")
+            next_gate_rev = (current_gate_rev or 0) + 1
+            if next_gate_rev > 120:
+                raise OperationalConflict("This revision has reached its gate configuration history limit.")
+
+            updated = time()
+            encoded = json.dumps(payload)
+            db.execute(
+                "INSERT INTO ops_passage_gate_history VALUES (?,?,?,?,?,?,?)",
+                (kind, artifact, latest[0], next_gate_rev, updated, author, encoded),
+            )
+            db.execute(
+                "INSERT INTO ops_passage_gates VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(kind,artifact,revision) DO UPDATE "
+                "SET updated_at=excluded.updated_at, author=excluded.author, gates=excluded.gates",
+                (kind, artifact, latest[0], updated, author, encoded),
+            )
+            return {"revision": latest[0], "gate_revision": next_gate_rev, "updated_at": updated, "author": author, **payload}
 
     def checkpoint(
         self, kind: str, artifact: str, author: str, update: Checkpoint, *,

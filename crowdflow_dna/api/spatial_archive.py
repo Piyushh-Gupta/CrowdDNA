@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
@@ -11,7 +12,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Event, Lock
 from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import UUID
@@ -24,6 +25,10 @@ MAX_BYTES = 512 * 1024
 WINDOW_US = 1_000_000
 MAX_FRAMES = 216_001  # 30 minutes at the existing 120 FPS ceiling, plus a guard frame.
 _probe_slots = BoundedSemaphore(2)
+_MEDIA_CACHE_LIMIT = 16
+_media_cache: OrderedDict[tuple[Path, tuple[int, int, int], bool], "MediaIndex"] = OrderedDict()
+_media_inflight: dict[tuple[Path, tuple[int, int, int], bool], tuple[Event, dict[str, Any]]] = {}
+_media_lock = Lock()
 
 
 class ArchiveUnavailable(ValueError):
@@ -78,11 +83,47 @@ def _vfr_ingest_ordinals(path: Path, demuxer: str, ticks: tuple[int, ...]) -> tu
     return tuple(ordinals)
 
 
-@lru_cache(maxsize=4)
+def _clear_media_cache() -> None:
+    """Clear bounded media index entries deterministically."""
+    with _media_lock:
+        _media_cache.clear()
+
+
 def media_index(path: Path, _signature: tuple[int, int, int], *, upload: bool) -> MediaIndex:
-    """Probe immutable media with bounded runtime and verify VFR ingest alignment."""
-    if not _probe_slots.acquire(blocking=False):
-        raise ArchiveUnavailable("Media timing is busy. Try playback again.")
+    """Probe immutable media with bounded single-flight deduplication and VFR alignment."""
+    key = (path.resolve(), _signature, upload)
+    leader = False
+    while True:
+        with _media_lock:
+            cached = _media_cache.get(key)
+            if cached is not None:
+                _media_cache.move_to_end(key)
+                return cached
+            flight = _media_inflight.get(key)
+            if flight is None:
+                event = Event()
+                holder: dict[str, Any] = {}
+                _media_inflight[key] = (event, holder)
+                leader = True
+                break
+        flight[0].wait(timeout=35)
+        result = flight[1]
+        if "index" in result:
+            return result["index"]
+        if "error" in result:
+            raise result["error"]
+        # Fallback retry if leader cleared abnormally.
+        continue
+
+    assert leader
+    acquired = _probe_slots.acquire(blocking=False)
+    if not acquired:
+        err = ArchiveUnavailable("Media timing is busy. Try playback again.")
+        with _media_lock:
+            holder["error"] = err
+            _media_inflight.pop(key, None)
+        event.set()
+        raise err
     try:
         demuxer = "avi" if path.suffix.lower() == ".avi" else "mov"
         result = subprocess.run(
@@ -109,13 +150,30 @@ def media_index(path: Path, _signature: tuple[int, int, int], *, upload: bool) -
         ordinals = _vfr_ingest_ordinals(path, demuxer, ticks) if (
             upload and len({b - a for a, b in zip(pts, pts[1:])}) > 1
         ) else None
-        return MediaIndex(size, ticks, ordinals)
+        built = MediaIndex(size, ticks, ordinals)
+        with _media_lock:
+            _media_cache[key] = built
+            _media_cache.move_to_end(key)
+            while len(_media_cache) > _MEDIA_CACHE_LIMIT:
+                _media_cache.popitem(last=False)
+            holder["index"] = built
+            _media_inflight.pop(key, None)
+        event.set()
+        return built
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        wrapped = exc if isinstance(exc, ArchiveUnavailable) else ArchiveUnavailable("Exact media timestamps are unavailable.")
+        with _media_lock:
+            holder["error"] = wrapped
+            _media_inflight.pop(key, None)
+        event.set()
         if isinstance(exc, ArchiveUnavailable):
             raise
-        raise ArchiveUnavailable("Exact media timestamps are unavailable.") from exc
+        raise wrapped from exc
     finally:
         _probe_slots.release()
+
+
+media_index.cache_clear = _clear_media_cache  # type: ignore[attr-defined]
 
 
 @lru_cache(maxsize=4)

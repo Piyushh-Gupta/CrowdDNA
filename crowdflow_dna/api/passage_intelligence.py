@@ -1,0 +1,1016 @@
+"""Authoritative spatial passage intelligence, trip classification, and CSV exports."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from math import hypot
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid5
+
+from crowdflow_dna.api.operational_measurement import (
+    OperationalEvaluator,
+    Point,
+    _continuous_elapsed,
+    _zone_side,
+    footpoints,
+)
+from crowdflow_dna.api.operational_models import Incident, PassageGateChange, Shape, _cross
+from crowdflow_dna.api.operational_runner import OperationalConflict, _job_frames
+from crowdflow_dna.api.schemas.inference import InferenceResultDTO
+from crowdflow_dna.api.spatial_archive import (
+    MAX_BYTES,
+    ArchiveUnavailable,
+    MediaIndex,
+    recording_frames,
+    upload_frames,
+)
+
+MAX_JSON_TRACKS = 2000
+MAX_JSON_SERIES = 1200
+_PASSAGE_RUN_NS = uuid5(UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8"), "crowddna:m98d:passage")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+@dataclass(frozen=True)
+class PassageObservation:
+    """One analyzed frame observation anchored to explicit epoch and clock metadata."""
+
+    ordinal: int
+    epoch: int
+    seconds: float
+    media_us: int | None
+    step: int
+    max_gap: float
+    points: Mapping[int, Point]
+    valid: bool = True
+
+
+@dataclass(frozen=True)
+class _GateHit:
+    """One timestamped gate crossing or zone entry with optional spatial disambiguation."""
+
+    role: str
+    shape_id: UUID
+    shape_name: str
+    shape_kind: str
+    time_s: float
+    ordinal: int
+    line_direction: str | None
+    segment_pos: float | None
+    hit_point: Point
+    move_vec: Point | None
+
+
+@dataclass
+class _TrackSegment:
+    """Mutable builder for one contiguous same-epoch track observation segment."""
+
+    track_id: int
+    epoch: int
+    segment_index: int
+    first_time_s: float
+    last_time_s: float
+    first_media_us: int | None
+    last_media_us: int | None
+    peak_media_us: int | None
+    observed_samples: int = 1
+    gap_interrupted: bool = False
+    ambiguous_ordering: bool = False
+    last_point: Point | None = None
+    entry_time_s: float | None = None
+    midpoint_time_s: float | None = None
+    exit_time_s: float | None = None
+    zones_visited: list[str] = field(default_factory=list)
+    zone_ids_visited: set[str] = field(default_factory=set)
+    gates_crossed: list[str] = field(default_factory=list)
+    gate_roles: list[str] = field(default_factory=list)
+    gate_hits: list[_GateHit] = field(default_factory=list)
+    line_directions: list[str] = field(default_factory=list)
+
+
+def _safe_csv_cell(value: Any) -> str:
+    """Prevent spreadsheet formula execution on exported string cells."""
+    if value is None:
+        return ""
+    text = str(value)
+    if text.startswith(_FORMULA_PREFIXES):
+        return "'" + text
+    return text
+
+
+def _resolve_roles(
+    shapes: Sequence[Shape],
+    gates: PassageGateChange | Mapping[str, Any] | None,
+) -> tuple[dict[str, set[UUID]], dict[UUID, str], str]:
+    """Resolve effective role mappings and report whether gates are user-configured."""
+    by_id = {shape.id: shape for shape in shapes}
+    if gates is not None:
+        raw_entry = gates.entry_ids if isinstance(gates, PassageGateChange) else gates.get("entry_ids", [])
+        raw_mid = gates.midpoint_ids if isinstance(gates, PassageGateChange) else gates.get("midpoint_ids", [])
+        raw_exit = gates.exit_ids if isinstance(gates, PassageGateChange) else gates.get("exit_ids", [])
+        role_sets = {
+            "entry": {UUID(str(item)) for item in raw_entry if UUID(str(item)) in by_id},
+            "midpoint": {UUID(str(item)) for item in raw_mid if UUID(str(item)) in by_id},
+            "exit": {UUID(str(item)) for item in raw_exit if UUID(str(item)) in by_id},
+        }
+        has_any = any(role_sets.values())
+        if has_any:
+            shape_role = {sid: role for role, ids in role_sets.items() for sid in ids}
+            return role_sets, shape_role, "configured"
+
+    line_ids = {shape.id for shape in shapes if shape.kind == "line"}
+    if line_ids:
+        role_sets = {"entry": set(), "midpoint": line_ids, "exit": set()}
+        shape_role = {sid: "midpoint" for sid in line_ids}
+        return role_sets, shape_role, "implicit_lines"
+
+    return {"entry": set(), "midpoint": set(), "exit": set()}, {}, "no_gates"
+
+
+def _segment_direction(directions: Sequence[str]) -> str:
+    """Classify overall observed line-crossing direction without guessing unobserved motion."""
+    has_fwd = "A → B" in directions
+    has_rev = "B → A" in directions
+    if has_fwd and has_rev:
+        return "mixed"
+    if has_fwd:
+        return "A → B"
+    if has_rev:
+        return "B → A"
+    return "none"
+
+
+def _line_crossing_fraction(
+    a: Point, b: Point, prev_point: Point, curr_point: Point,
+) -> float | None:
+    """Return segment intersection fraction s in [0, 1] along prev->curr when strictly established."""
+    d0 = _cross(a, b, prev_point)
+    d1 = _cross(a, b, curr_point)
+    if not ((d0 > 0.0 and d1 < 0.0) or (d0 < 0.0 and d1 > 0.0)):
+        return None
+    denom = d0 - d1
+    if denom == 0.0:
+        return None
+    s = d0 / denom
+    if not (0.0 <= s <= 1.0):
+        return None
+    x = prev_point[0] + s * (curr_point[0] - prev_point[0])
+    y = prev_point[1] + s * (curr_point[1] - prev_point[1])
+    if (
+        min(a[0], b[0]) - 1e-12 <= x <= max(a[0], b[0]) + 1e-12
+        and min(a[1], b[1]) - 1e-12 <= y <= max(a[1], b[1]) + 1e-12
+    ):
+        return s
+    return None
+
+
+def _has_supported_direction(seg: _TrackSegment) -> bool:
+    """Verify crossed line directions agree coherently with observed gate-to-gate progression."""
+    if _segment_direction(seg.line_directions) == "mixed":
+        return False
+    line_hits = [hit for hit in seg.gate_hits if hit.line_direction is not None]
+    if len(line_hits) >= 2:
+        first_hit, last_hit = line_hits[0], line_hits[-1]
+        cdx = last_hit.hit_point[0] - first_hit.hit_point[0]
+        cdy = last_hit.hit_point[1] - first_hit.hit_point[1]
+        c_len = hypot(cdx, cdy)
+        if c_len > 1e-6:
+            for hit in (first_hit, last_hit):
+                if hit.move_vec is None:
+                    continue
+                v_len = hypot(hit.move_vec[0], hit.move_vec[1])
+                if v_len > 1e-9:
+                    cos_align = (hit.move_vec[0] * cdx + hit.move_vec[1] * cdy) / (v_len * c_len)
+                    if cos_align < -0.5:
+                        return False
+    return True
+
+
+def _classify_trip(
+    seg: _TrackSegment,
+    *,
+    has_entry_and_exit: bool,
+    expected_order: tuple[str, ...],
+) -> tuple[str, str | None]:
+    """Distinguish forward/reverse complete trips, partial fragments, ambiguous hits, and unavailable states."""
+    if not has_entry_and_exit or seg.observed_samples < 2:
+        return "unavailable", None
+    if seg.ambiguous_ordering or not _has_supported_direction(seg):
+        return "ambiguous", None
+    roles = [hit.role for hit in seg.gate_hits]
+    if not roles:
+        return "partial", None
+    if len(roles) != len(set(roles)):
+        return "ambiguous", None
+
+    reverse_order = tuple(reversed(expected_order))
+    fwd_ranks = [expected_order.index(role) for role in roles if role in expected_order]
+    is_fwd_mono = len(fwd_ranks) == len(roles) and all(curr > prev for prev, curr in zip(fwd_ranks, fwd_ranks[1:]))
+    rev_ranks = [reverse_order.index(role) for role in roles if role in reverse_order]
+    is_rev_mono = len(rev_ranks) == len(roles) and all(curr > prev for prev, curr in zip(rev_ranks, rev_ranks[1:]))
+
+    if tuple(roles) == expected_order:
+        return "complete", "forward"
+    if tuple(roles) == reverse_order:
+        return "complete", "reverse"
+    if is_fwd_mono or is_rev_mono:
+        return "partial", None
+    return "ambiguous", None
+
+
+def _finalize_segment(
+    seg: _TrackSegment,
+    *,
+    has_entry_and_exit: bool,
+    expected_order: tuple[str, ...],
+) -> dict[str, Any]:
+    """Produce a serializable, scientifically bounded track journey summary."""
+    status, trip_direction = _classify_trip(
+        seg,
+        has_entry_and_exit=has_entry_and_exit,
+        expected_order=expected_order,
+    )
+    return {
+        "trip_id": f"e{seg.epoch}-t{seg.track_id}-s{seg.segment_index}",
+        "track_id": seg.track_id,
+        "epoch": seg.epoch,
+        "segment_index": seg.segment_index,
+        "trip_status": status,
+        "trip_direction": trip_direction,
+        "direction": _segment_direction(seg.line_directions),
+        "entry_time_s": round(seg.entry_time_s, 4) if seg.entry_time_s is not None else None,
+        "midpoint_time_s": round(seg.midpoint_time_s, 4) if seg.midpoint_time_s is not None else None,
+        "exit_time_s": round(seg.exit_time_s, 4) if seg.exit_time_s is not None else None,
+        "first_time_s": round(seg.first_time_s, 4),
+        "last_time_s": round(seg.last_time_s, 4),
+        "duration_s": round(max(0.0, seg.last_time_s - seg.first_time_s), 4),
+        "first_media_us": seg.first_media_us,
+        "last_media_us": seg.last_media_us,
+        "peak_media_us": seg.peak_media_us,
+        "observed_samples": seg.observed_samples,
+        "gap_interrupted": seg.gap_interrupted,
+        "zones_visited": list(seg.zones_visited),
+        "zone_ids_visited": sorted(seg.zone_ids_visited),
+        "gates_crossed": list(seg.gates_crossed),
+    }
+
+
+def _aggregate_bucket(bucket: Sequence[dict[str, Any]], *, is_valid: bool) -> dict[str, Any]:
+    """Aggregate one slice into a time-bucket summary without masquerading as an exact observation."""
+    start_s = float(bucket[0]["seconds"])
+    end_s = float(bucket[-1]["seconds"])
+    mid_s = round((start_s + end_s) / 2.0, 4)
+    cum = int(bucket[-1]["cumulative_passages"])
+    base: dict[str, Any] = {
+        "ordinal": None,
+        "epoch": bucket[0]["epoch"],
+        "seconds": mid_s,
+        "media_us": None,
+        "valid": is_valid,
+        "contiguous": bool(bucket[0]["contiguous"]) if is_valid and all(r["contiguous"] for r in bucket[1:]) else False,
+        "zone_occupancy": {},
+        "aggregated": True,
+        "bucket_start_s": round(start_s, 4),
+        "bucket_end_s": round(end_s, 4),
+        "bucket_start_ordinal": int(bucket[0]["ordinal"]),
+        "bucket_end_ordinal": int(bucket[-1]["ordinal"]),
+        "bucket_start_media_us": bucket[0]["media_us"],
+        "bucket_end_media_us": bucket[-1]["media_us"],
+        "sample_count": len(bucket),
+    }
+    if not is_valid:
+        return base | {
+            "occupancy": None,
+            "midpoint_passages": 0,
+            "cumulative_passages": cum,
+            "a_to_b": 0,
+            "b_to_a": 0,
+            "mean_occupancy": None,
+            "peak_occupancy": None,
+            "min_occupancy": None,
+            "valid_sample_count": 0,
+        }
+    valid_rows = [r for r in bucket if r["valid"] and r["occupancy"] is not None]
+    occ_vals = [float(r["occupancy"]) for r in valid_rows]
+    mean_occ = round(sum(occ_vals) / len(occ_vals), 2) if occ_vals else None
+    peak_occ = max(occ_vals) if occ_vals else None
+    min_occ = min(occ_vals) if occ_vals else None
+    return base | {
+        "occupancy": mean_occ,
+        "midpoint_passages": sum(int(r["midpoint_passages"]) for r in bucket),
+        "cumulative_passages": cum,
+        "a_to_b": sum(int(r["a_to_b"]) for r in bucket),
+        "b_to_a": sum(int(r["b_to_a"]) for r in bucket),
+        "mean_occupancy": mean_occ,
+        "peak_occupancy": peak_occ,
+        "min_occupancy": min_occ,
+        "valid_sample_count": len(valid_rows),
+    }
+
+
+def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
+    """Bound oversized series into time-bucket aggregates while preserving gap breaks."""
+    if len(raw_series) <= MAX_JSON_SERIES:
+        return [{**row, "aggregated": False} for row in raw_series], False
+
+    runs: list[list[dict[str, Any]]] = []
+    for idx, row in enumerate(raw_series):
+        starts_new = (
+            idx == 0
+            or row["valid"] != raw_series[idx - 1]["valid"]
+            or (row["valid"] and not row["contiguous"])
+        )
+        if starts_new:
+            runs.append([row])
+        else:
+            runs[-1].append(row)
+
+    if len(runs) <= MAX_JSON_SERIES:
+        budgets = [1] * len(runs)
+        remaining = MAX_JSON_SERIES - len(runs)
+        total_excess = sum(len(run) - 1 for run in runs)
+        if remaining > 0 and total_excess > 0:
+            for idx, run in enumerate(runs):
+                if len(run) > 1:
+                    share = int((remaining * (len(run) - 1)) // total_excess)
+                    budgets[idx] = min(len(run), 1 + share)
+            leftover = MAX_JSON_SERIES - sum(budgets)
+            for idx, run in enumerate(runs):
+                if leftover <= 0:
+                    break
+                if budgets[idx] < len(run):
+                    add = min(leftover, len(run) - budgets[idx])
+                    budgets[idx] += add
+                    leftover -= add
+
+        bounded: list[dict[str, Any]] = []
+        for run, budget in zip(runs, budgets, strict=True):
+            is_valid = bool(run[0]["valid"])
+            step = (len(run) + budget - 1) // budget
+            for start in range(0, len(run), step):
+                bounded.append(_aggregate_bucket(run[start : start + step], is_valid=is_valid))
+        return bounded, True
+
+    step = (len(raw_series) + MAX_JSON_SERIES - 1) // MAX_JSON_SERIES
+    bounded_fallback: list[dict[str, Any]] = []
+    for start in range(0, len(raw_series), step):
+        bucket = raw_series[start : start + step]
+        bounded_fallback.append(_aggregate_bucket(bucket, is_valid=any(row["valid"] for row in bucket)))
+    return bounded_fallback, True
+
+
+def evaluate_passage_intelligence(
+    *,
+    shapes: Sequence[Shape],
+    gates: PassageGateChange | Mapping[str, Any] | None,
+    frames: Iterable[PassageObservation],
+    revision: int | None,
+    clock: str,
+    max_tracks: int | None = None,
+) -> dict[str, Any]:
+    """Compute authoritative passage metrics, time series, and track journeys."""
+    role_sets, shape_role, gate_mode = _resolve_roles(shapes, gates)
+    required_roles = [role for role in ("entry", "midpoint", "exit") if role_sets[role]]
+    has_entry_and_exit = gate_mode == "configured" and bool(role_sets["entry"]) and bool(role_sets["exit"])
+    expected_order: tuple[str, ...] = (
+        ("entry", "midpoint", "exit") if role_sets["midpoint"] else ("entry", "exit")
+    )
+    gate_revision = gates.get("gate_revision") if isinstance(gates, Mapping) else None
+    shape_by_id = {shape.id: shape for shape in shapes}
+    zones = [shape for shape in shapes if shape.kind == "zone"]
+    lines = [shape for shape in shapes if shape.kind == "line"]
+
+    evaluator = OperationalEvaluator(list(shapes), _PASSAGE_RUN_NS)
+    active: dict[int, _TrackSegment] = {}
+    next_segment_idx: dict[tuple[int, int], int] = {}
+    seen_track_ever: set[int] = set()
+    resumed_after_interrupt: bool = False
+    completed_segments: list[dict[str, Any]] = []
+
+    series: list[dict[str, Any]] = []
+    analyzed_observations = 0
+    valid_observations = 0
+    observed_duration_s = 0.0
+    occupancy_sum = 0
+    peak_occupancy = 0
+    peak_occupancy_time_s: float | None = None
+    peak_occupancy_media_us: int | None = None
+    peak_passage_count = 0
+    peak_passage_time_s: float | None = None
+    peak_passage_media_us: int | None = None
+    cumulative_passages = 0
+    forward_passages = 0
+    reverse_passages = 0
+    zone_peak_time: dict[UUID, float | None] = {zone.id: None for zone in zones}
+    zone_peak_occ: dict[UUID, int] = {zone.id: 0 for zone in zones}
+
+    def close_active(*, interrupted: bool) -> None:
+        for seg in active.values():
+            if interrupted:
+                seg.gap_interrupted = True
+            completed_segments.append(
+                _finalize_segment(seg, has_entry_and_exit=has_entry_and_exit, expected_order=expected_order)
+            )
+        active.clear()
+
+    def build_gate_hit(seg: _TrackSegment, prev_point: Point | None, incident: Incident) -> _GateHit | None:
+        if incident.shape_id is None:
+            return None
+        shape = shape_by_id.get(incident.shape_id)
+        role = shape_role.get(incident.shape_id)
+        if shape and incident.type in {"A → B", "B → A"}:
+            seg.line_directions.append(incident.type)
+        if role is None:
+            return None
+        should_record = (shape and shape.kind == "line" and incident.type in {"A → B", "B → A"}) or (
+            shape and shape.kind == "zone" and incident.type == "Entry"
+        )
+        if not should_record or shape is None:
+            return None
+        curr_point = seg.last_point
+        move_vec: Point | None = None
+        segment_pos: float | None = None
+        hit_point = curr_point or (0.0, 0.0)
+        if prev_point is not None and curr_point is not None:
+            move_vec = (curr_point[0] - prev_point[0], curr_point[1] - prev_point[1])
+            if shape.kind == "line" and len(shape.points) >= 2:
+                segment_pos = _line_crossing_fraction(shape.points[0], shape.points[1], prev_point, curr_point)
+                if segment_pos is not None:
+                    hit_point = (
+                        prev_point[0] + segment_pos * move_vec[0],
+                        prev_point[1] + segment_pos * move_vec[1],
+                    )
+        return _GateHit(
+            role=role,
+            shape_id=shape.id,
+            shape_name=shape.name,
+            shape_kind=shape.kind,
+            time_s=incident.time,
+            ordinal=frame.ordinal,
+            line_direction=incident.type if shape.kind == "line" else None,
+            segment_pos=segment_pos,
+            hit_point=hit_point,
+            move_vec=move_vec,
+        )
+
+    def commit_step_hits(seg: _TrackSegment, hits: list[_GateHit]) -> None:
+        if not hits:
+            return
+        if len(hits) == 1:
+            ordered = hits
+        else:
+            # Same-timestamp multi-gate events are ordered only when distinct line intersections establish sequence.
+            all_lines_positioned = all(h.shape_kind == "line" and h.segment_pos is not None for h in hits)
+            if all_lines_positioned:
+                ordered = sorted(hits, key=lambda h: float(h.segment_pos or 0.0))
+                if any(
+                    float(b.segment_pos or 0.0) - float(a.segment_pos or 0.0) <= 1e-6
+                    for a, b in zip(ordered, ordered[1:])
+                ):
+                    seg.ambiguous_ordering = True
+            else:
+                seg.ambiguous_ordering = True
+                ordered = hits
+
+        if seg.gate_hits:
+            prev_hit = seg.gate_hits[-1]
+            if ordered[0].time_s <= prev_hit.time_s or ordered[0].ordinal <= prev_hit.ordinal:
+                seg.ambiguous_ordering = True
+
+        for hit in ordered:
+            seg.gate_hits.append(hit)
+            seg.gate_roles.append(hit.role)
+            seg.gates_crossed.append(hit.shape_name)
+            if hit.role == "entry" and seg.entry_time_s is None:
+                seg.entry_time_s = hit.time_s
+            elif hit.role == "midpoint" and seg.midpoint_time_s is None:
+                seg.midpoint_time_s = hit.time_s
+            elif hit.role == "exit" and seg.exit_time_s is None:
+                seg.exit_time_s = hit.time_s
+
+    for frame in frames:
+        analyzed_observations += 1
+        elapsed = (
+            _continuous_elapsed(
+                evaluator.previous,
+                frame.epoch,
+                frame.ordinal,
+                frame.seconds,
+                frame.step,
+                frame.max_gap,
+            )
+            if frame.valid
+            else 0.0
+        )
+        contiguous = bool(elapsed)
+        if analyzed_observations > 1 and not contiguous:
+            # Discontinuity (invalid observation, gap > max_gap, skipped ordinal, or epoch switch).
+            close_active(interrupted=True)
+            resumed_after_interrupt = True
+
+        incidents = evaluator.observe(
+            frame=frame.ordinal,
+            ordinal=frame.ordinal,
+            epoch=frame.epoch,
+            time=frame.seconds,
+            step=frame.step,
+            max_gap=frame.max_gap,
+            points=frame.points,
+            valid=frame.valid,
+        )
+
+        if not frame.valid:
+            series.append(
+                {
+                    "ordinal": frame.ordinal,
+                    "epoch": frame.epoch,
+                    "seconds": round(frame.seconds, 4),
+                    "media_us": frame.media_us,
+                    "valid": False,
+                    "contiguous": False,
+                    "occupancy": None,
+                    "midpoint_passages": 0,
+                    "cumulative_passages": cumulative_passages,
+                    "a_to_b": 0,
+                    "b_to_a": 0,
+                    "zone_occupancy": {},
+                }
+            )
+            continue
+
+        valid_observations += 1
+        observed_duration_s += elapsed
+        observed_ids = set(frame.points.keys())
+
+        for vanished_id in [tid for tid in active if tid not in observed_ids]:
+            completed_segments.append(
+                _finalize_segment(active.pop(vanished_id), has_entry_and_exit=has_entry_and_exit, expected_order=expected_order)
+            )
+
+        prev_points: dict[int, Point | None] = {}
+        for tid in observed_ids:
+            seg = active.get(tid)
+            pt = frame.points[tid]
+            if seg is None:
+                key = (frame.epoch, tid)
+                seg_idx = next_segment_idx.get(key, 0)
+                next_segment_idx[key] = seg_idx + 1
+                was_seen = tid in seen_track_ever
+                seen_track_ever.add(tid)
+                seg = _TrackSegment(
+                    track_id=tid,
+                    epoch=frame.epoch,
+                    segment_index=seg_idx,
+                    first_time_s=frame.seconds,
+                    last_time_s=frame.seconds,
+                    first_media_us=frame.media_us,
+                    last_media_us=frame.media_us,
+                    peak_media_us=frame.media_us,
+                    last_point=pt,
+                    gap_interrupted=was_seen and (resumed_after_interrupt or seg_idx > 0),
+                )
+                active[tid] = seg
+                prev_points[tid] = None
+            else:
+                prev_points[tid] = seg.last_point
+                seg.last_point = pt
+                seg.last_time_s = frame.seconds
+                seg.last_media_us = frame.media_us
+                seg.observed_samples += 1
+
+            for zone in zones:
+                if _zone_side(pt, zone.points) >= 0:
+                    zid = str(zone.id)
+                    if zid not in seg.zone_ids_visited:
+                        seg.zone_ids_visited.add(zid)
+                        seg.zones_visited.append(zone.name)
+
+        resumed_after_interrupt = False
+
+        step_midpoint = 0
+        step_fwd = 0
+        step_rev = 0
+        step_hits: dict[int, list[_GateHit]] = {}
+        for inc in incidents:
+            if inc.track is not None and inc.track in active:
+                hit = build_gate_hit(active[inc.track], prev_points.get(inc.track), inc)
+                if hit is not None:
+                    step_hits.setdefault(inc.track, []).append(hit)
+            if inc.shape_id is None:
+                continue
+            role = shape_role.get(inc.shape_id)
+            shape = shape_by_id.get(inc.shape_id)
+            if role == "midpoint" and (
+                (shape and shape.kind == "line" and inc.type in {"A → B", "B → A"})
+                or (shape and shape.kind == "zone" and inc.type == "Entry")
+            ):
+                step_midpoint += 1
+                if inc.type == "A → B":
+                    step_fwd += 1
+                elif inc.type == "B → A":
+                    step_rev += 1
+
+        for tid, hits in step_hits.items():
+            commit_step_hits(active[tid], hits)
+
+        # When midpoint role has explicit zone/line OR other active lines carry directional crossings
+        if not role_sets["midpoint"] and gate_mode == "configured":
+            for inc in incidents:
+                if inc.shape_id is not None and inc.type in {"A → B", "B → A"}:
+                    if inc.type == "A → B":
+                        step_fwd += 1
+                    else:
+                        step_rev += 1
+
+        cumulative_passages += step_midpoint
+        forward_passages += step_fwd
+        reverse_passages += step_rev
+
+        occ = len(frame.points)
+        occupancy_sum += occ
+        if occ > peak_occupancy or (occ == peak_occupancy and peak_occupancy_time_s is None and valid_observations == 1):
+            peak_occupancy = occ
+            peak_occupancy_time_s = round(frame.seconds, 4)
+            peak_occupancy_media_us = frame.media_us
+
+        if step_midpoint > peak_passage_count:
+            peak_passage_count = step_midpoint
+            peak_passage_time_s = round(frame.seconds, 4)
+            peak_passage_media_us = frame.media_us
+
+        zone_occ_map: dict[str, int] = {}
+        for metric in evaluator.metrics:
+            if metric.shape_id in zone_peak_occ:
+                zone_occ_map[str(metric.shape_id)] = metric.occupancy
+                if metric.occupancy > zone_peak_occ[metric.shape_id]:
+                    zone_peak_occ[metric.shape_id] = metric.occupancy
+                    zone_peak_time[metric.shape_id] = round(frame.seconds, 4)
+
+        series.append(
+            {
+                "ordinal": frame.ordinal,
+                "epoch": frame.epoch,
+                "seconds": round(frame.seconds, 4),
+                "media_us": frame.media_us,
+                "valid": True,
+                "contiguous": contiguous,
+                "occupancy": occ,
+                "midpoint_passages": step_midpoint,
+                "cumulative_passages": cumulative_passages,
+                "a_to_b": step_fwd,
+                "b_to_a": step_rev,
+                "zone_occupancy": zone_occ_map,
+            }
+        )
+
+    close_active(interrupted=False)
+
+    completed_segments.sort(key=lambda row: (row["first_time_s"], row["epoch"], row["track_id"], row["segment_index"]))
+    forward_complete_trips = sum(
+        1 for row in completed_segments if row["trip_status"] == "complete" and row.get("trip_direction") == "forward"
+    )
+    reverse_complete_trips = sum(
+        1 for row in completed_segments if row["trip_status"] == "complete" and row.get("trip_direction") == "reverse"
+    )
+    complete_trips = forward_complete_trips + reverse_complete_trips
+    partial_trips = sum(1 for row in completed_segments if row["trip_status"] == "partial")
+    ambiguous_trips = sum(1 for row in completed_segments if row["trip_status"] == "ambiguous")
+    unavailable_trips = sum(1 for row in completed_segments if row["trip_status"] == "unavailable")
+    total_dir = forward_passages + reverse_passages
+    directional_balance = round((forward_passages - reverse_passages) / total_dir, 4) if total_dir > 0 else None
+    mean_occupancy = round(occupancy_sum / valid_observations, 2) if valid_observations > 0 else 0.0
+    passage_rate = (
+        round(cumulative_passages / (observed_duration_s / 60.0), 2) if observed_duration_s > 0 else None
+    )
+    coverage_pct = round(100.0 * valid_observations / analyzed_observations, 1) if analyzed_observations > 0 else 0.0
+
+    metrics_by_id = {row.shape_id: row for row in evaluator.metrics}
+    zone_rows = [
+        {
+            "id": str(zone.id),
+            "name": zone.name,
+            "role": shape_role.get(zone.id),
+            "occupancy": metrics_by_id[zone.id].occupancy,
+            "peak_occupancy": metrics_by_id[zone.id].peak_occupancy,
+            "peak_time_s": zone_peak_time.get(zone.id),
+            "entries": metrics_by_id[zone.id].entries,
+            "exits": metrics_by_id[zone.id].exits,
+            "person_seconds": round(metrics_by_id[zone.id].person_seconds, 2),
+        }
+        for zone in zones
+    ]
+    line_rows = [
+        {
+            "id": str(line.id),
+            "name": line.name,
+            "role": shape_role.get(line.id),
+            "forward": metrics_by_id[line.id].forward,
+            "reverse": metrics_by_id[line.id].reverse,
+            "total": metrics_by_id[line.id].forward + metrics_by_id[line.id].reverse,
+        }
+        for line in lines
+    ]
+
+    media_seek_supported = any(row["media_us"] is not None for row in series)
+    bounded_series, series_downsampled = _bound_series(series)
+    total_tracks = len(completed_segments)
+    returned_tracks = completed_segments[:max_tracks] if max_tracks is not None else completed_segments
+    truncated = len(returned_tracks) < total_tracks
+    return {
+        "summary": {
+            "revision": revision,
+            "gate_revision": gate_revision,
+            "clock": clock,
+            "gate_mode": gate_mode,
+            "configured_roles": required_roles,
+            "complete_trip_evidence": "available" if has_entry_and_exit else "unavailable",
+            "media_seek_supported": media_seek_supported,
+            "mean_occupancy": mean_occupancy,
+            "peak_occupancy": peak_occupancy,
+            "peak_occupancy_time_s": peak_occupancy_time_s,
+            "peak_occupancy_media_us": peak_occupancy_media_us,
+            "total_midpoint_passages": cumulative_passages,
+            "peak_passage_time_s": peak_passage_time_s,
+            "peak_passage_media_us": peak_passage_media_us,
+            "peak_passage_count": peak_passage_count,
+            "passage_rate_per_min": passage_rate,
+            "complete_trips": complete_trips,
+            "forward_complete_trips": forward_complete_trips,
+            "reverse_complete_trips": reverse_complete_trips,
+            "partial_trips": partial_trips,
+            "ambiguous_trips": ambiguous_trips,
+            "unavailable_trips": unavailable_trips,
+            "forward_passages": forward_passages,
+            "reverse_passages": reverse_passages,
+            "directional_balance": directional_balance,
+            "observed_duration_s": round(observed_duration_s, 3),
+            "analyzed_observations": analyzed_observations,
+            "valid_observations": valid_observations,
+            "valid_coverage_pct": coverage_pct,
+            "total_series_observations": len(series),
+            "series_downsampled": series_downsampled,
+        },
+        "gates": {
+            "revision": revision,
+            "gate_revision": gate_revision,
+            "entry_ids": [str(item) for item in role_sets["entry"]],
+            "midpoint_ids": [str(item) for item in role_sets["midpoint"]],
+            "exit_ids": [str(item) for item in role_sets["exit"]],
+        },
+        "zones": zone_rows,
+        "lines": line_rows,
+        "series": bounded_series,
+        "tracks": returned_tracks,
+        "total_tracks": total_tracks,
+        "total_matching": total_tracks,
+        "truncated": truncated,
+    }
+
+
+def filter_passage_tracks(
+    report: dict[str, Any],
+    *,
+    zone_id: str | None = None,
+    direction: str | None = None,
+    trip_status: str | None = None,
+    track_id: int | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Filter track journeys across the complete dataset before applying pagination."""
+    filtered = report["tracks"]
+    if zone_id:
+        filtered = [row for row in filtered if zone_id in row["zone_ids_visited"]]
+    if direction:
+        filtered = [row for row in filtered if row["direction"] == direction]
+    if trip_status in {"complete", "partial", "ambiguous", "unavailable"}:
+        filtered = [row for row in filtered if row["trip_status"] == trip_status]
+    if track_id is not None:
+        filtered = [row for row in filtered if row["track_id"] == track_id]
+
+    total_matching = len(filtered)
+    start = max(0, offset)
+    paged = filtered[start : start + limit] if limit is not None else filtered[start:]
+    truncated = len(paged) + start < total_matching
+    return {
+        **report,
+        "tracks": paged,
+        "total_tracks": report.get("total_tracks", len(report["tracks"])),
+        "total_matching": total_matching,
+        "filtered_count": total_matching,
+        "limit": limit,
+        "offset": start,
+        "truncated": truncated,
+    }
+
+
+def _points_from_spatial_tracks(tracks: Sequence[Mapping[str, Any]]) -> dict[int, Point]:
+    return {
+        int(row["track_id"]): (float(row["point"]["u"]), float(row["point"]["v"]))
+        for row in tracks
+    }
+
+
+def job_passage_observations(
+    result: InferenceResultDTO,
+    tracks: Sequence[Mapping[str, Any]],
+    media: MediaIndex | None = None,
+    *,
+    artifact: UUID | None = None,
+) -> tuple[list[PassageObservation], str]:
+    """Build ordered passage observations using verified M9.8B media mapping when available."""
+    meta = result.metadata
+    if not meta or meta.fps <= 0 or meta.width <= 0 or meta.height <= 0:
+        raise OperationalConflict("Source dimensions and cadence are required for passage intelligence.")
+    max_gap = 1.75 * max(1, meta.sample_rate) / meta.fps
+
+    if media is not None and media.ticks:
+        try:
+            _, rows = upload_frames(
+                artifact or UUID(int=0),
+                media,
+                result,
+                list(tracks),
+                0,
+                media.ticks[-1] + 1,
+            )
+            verified: list[PassageObservation] = []
+            for row in rows:
+                obs = row["observation"]
+                verified.append(
+                    PassageObservation(
+                        ordinal=int(obs["ordinal"]),
+                        epoch=int(obs["epoch"]),
+                        seconds=float(obs["seconds"]),
+                        media_us=int(row["media_us"]),
+                        step=int(obs["sample_step"]),
+                        max_gap=max_gap,
+                        points=_points_from_spatial_tracks(obs["tracks"]),
+                        valid=bool(obs["valid"]),
+                    )
+                )
+            return verified, "media_pts"
+        except ArchiveUnavailable:
+            pass
+
+    frames: list[PassageObservation] = []
+    for analyzed_frame, stamp, step, frame_max_gap, points, valid in _job_frames(result, tracks):
+        frames.append(
+            PassageObservation(
+                ordinal=analyzed_frame,
+                epoch=0,
+                seconds=stamp,
+                media_us=None,
+                step=step,
+                max_gap=frame_max_gap,
+                points=points,
+                valid=valid,
+            )
+        )
+    return frames, "source"
+
+
+def recording_passage_observations(
+    root: Path,
+    media: MediaIndex | None = None,
+    *,
+    artifact: UUID | None = None,
+) -> tuple[list[PassageObservation], str]:
+    """Build ordered passage observations reusing M9.8B recording verification when available."""
+    session = json.loads((root / "session.json").read_bytes())
+    config, meta = session["config"], session["metadata"]
+    width = int(meta["width"])
+    height = int(meta["height"])
+    fps = float(meta.get("source_fps") or config.get("source_fps") or 25.0)
+    step = max(1, int(config.get("interval") or 1))
+    max_gap = 1.75 * step / max(fps, 1.0)
+    clock = "session_source_aligned" if meta.get("timestamp_origin") == "nominal_file_grid" else "session_receipt"
+
+    if media is not None and media.ticks:
+        try:
+            scene, rows = recording_frames(
+                artifact or UUID(int=0),
+                media,
+                root,
+                0,
+                media.ticks[-1] + 1,
+            )
+            verified: list[PassageObservation] = []
+            for row in rows:
+                obs = row["observation"]
+                verified.append(
+                    PassageObservation(
+                        ordinal=int(obs["ordinal"]),
+                        epoch=int(obs["epoch"]),
+                        seconds=float(obs["seconds"]),
+                        media_us=int(row["media_us"]),
+                        step=int(obs["sample_step"]),
+                        max_gap=max_gap,
+                        points=_points_from_spatial_tracks(obs["tracks"]),
+                        valid=bool(obs["valid"]),
+                    )
+                )
+            if verified:
+                return verified, scene.clock
+        except ArchiveUnavailable:
+            pass
+
+    frames: list[PassageObservation] = []
+    source = root / "observations.jsonl"
+    with source.open("rb") as stream:
+        while line := stream.readline(MAX_BYTES):
+            row = json.loads(line)
+            valid = bool(row.get("valid", True))
+            points = footpoints(row.get("tracks", []), width, height) if valid else {}
+            frames.append(
+                PassageObservation(
+                    ordinal=int(row["source_frame_index"]),
+                    epoch=int(row["epoch"]),
+                    seconds=float(row["timestamp_s"]),
+                    media_us=None,
+                    step=step,
+                    max_gap=max_gap,
+                    points=points,
+                    valid=valid,
+                )
+            )
+    if not frames:
+        raise OperationalConflict("No analyzed observations exist in this recording.")
+    return frames, clock
+
+
+def passage_to_csv(report: dict[str, Any], *, kind: str, artifact: str) -> str:
+    """Serialize authoritative passage tracks and provenance header into safe RFC 4180 CSV."""
+    summary = report["summary"]
+    buf = io.StringIO()
+    meta_lines = [
+        f"# artifact={_safe_csv_cell(f'{kind}/{artifact}')}",
+        f"# geometry_revision={summary.get('revision')}",
+        f"# gate_revision={summary.get('gate_revision')}",
+        f"# clock={_safe_csv_cell(summary.get('clock'))}",
+        f"# gate_mode={_safe_csv_cell(summary.get('gate_mode'))}",
+        f"# complete_trip_evidence={_safe_csv_cell(summary.get('complete_trip_evidence'))}",
+        f"# media_seek_supported={summary.get('media_seek_supported')}",
+        f"# complete_trips={summary.get('complete_trips')}",
+        f"# forward_complete_trips={summary.get('forward_complete_trips')}",
+        f"# reverse_complete_trips={summary.get('reverse_complete_trips')}",
+        f"# partial_trips={summary.get('partial_trips')}",
+        f"# ambiguous_trips={summary.get('ambiguous_trips')}",
+        f"# unavailable_trips={summary.get('unavailable_trips')}",
+        f"# total_midpoint_passages={summary.get('total_midpoint_passages')}",
+        f"# observed_duration_s={summary.get('observed_duration_s')}",
+        f"# valid_coverage_pct={summary.get('valid_coverage_pct')}",
+        f"# exported_rows={len(report['tracks'])}",
+    ]
+    buf.write("\n".join(meta_lines) + "\n")
+
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "trip_id",
+            "epoch",
+            "track_id",
+            "segment_index",
+            "trip_status",
+            "trip_direction",
+            "direction",
+            "entry_time_s",
+            "midpoint_time_s",
+            "exit_time_s",
+            "first_time_s",
+            "last_time_s",
+            "duration_s",
+            "observed_samples",
+            "gap_interrupted",
+            "zones_visited",
+            "gates_crossed",
+        ]
+    )
+    for row in report["tracks"]:
+        writer.writerow(
+            [
+                _safe_csv_cell(row.get("trip_id") or f"e{row['epoch']}-t{row['track_id']}-s{row['segment_index']}"),
+                row["epoch"],
+                row["track_id"],
+                row["segment_index"],
+                _safe_csv_cell(row["trip_status"]),
+                _safe_csv_cell(row.get("trip_direction") or ""),
+                _safe_csv_cell(row["direction"]),
+                row["entry_time_s"] if row["entry_time_s"] is not None else "",
+                row["midpoint_time_s"] if row["midpoint_time_s"] is not None else "",
+                row["exit_time_s"] if row["exit_time_s"] is not None else "",
+                row["first_time_s"],
+                row["last_time_s"],
+                row["duration_s"],
+                row["observed_samples"],
+                str(row["gap_interrupted"]).lower(),
+                _safe_csv_cell("; ".join(row["zones_visited"])),
+                _safe_csv_cell("; ".join(row["gates_crossed"])),
+            ]
+        )
+    return buf.getvalue()

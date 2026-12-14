@@ -1,7 +1,23 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
 import type { SpatialFrame } from './spatialPlayback';
+import type { Track } from './operations';
 import { MAX_SCENE_AREAS, MAX_SCENE_POINTS, SURFACES, surfaceColors,
   type SceneArea, type SceneLayout, type ScenePoint } from './twinGeometry';
+
+export function hitTestTrackBox(boxes: readonly Track[], x: number, y: number): Track | undefined {
+  let best: Track | undefined;
+  let bestArea = Infinity;
+  for (const box of boxes) {
+    if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
+      const area = box.w * box.h;
+      if (area < bestArea) {
+        bestArea = area;
+        best = box;
+      }
+    }
+  }
+  return best;
+}
 
 const pointString = (points: ScenePoint[]) => points.map(point => point.map(value => value * 1000).join(',')).join(' ');
 const unit = (value: number) => Math.max(0, Math.min(1, Math.round(value * 10_000) / 10_000));
@@ -14,15 +30,32 @@ interface DraftProps {
 }
 
 export function SceneFootageOverlay({ layout, selectedArea, setLayout, selectArea, editing, width, height, exact, motion,
-  media, trackId }: DraftProps & {
-  editing: boolean; width: number; height: number; exact?: SpatialFrame; trackId?: number;
+  media, trackId, showTracks = true, onSelectTrack }: DraftProps & {
+  editing: boolean; width: number; height: number; exact?: SpatialFrame; trackId?: number; showTracks?: boolean;
   media?: RefObject<HTMLVideoElement | null>; motion?: readonly [SpatialFrame, SpatialFrame];
+  onSelectTrack?: (id: number) => void;
 }) {
   const svg = useRef<SVGGElement>(null);
+  const trackCanvas = useRef<HTMLCanvasElement>(null);
   const motionMarker = useRef<SVGCircleElement>(null);
   const drag = useRef<{ id: string; index: number; pointer: number } | null>(null);
   const selected = layout.areas.find(area => area.id === selectedArea);
-  const box = exact?.boxes.find(box => box.track_id === trackId);
+  const box = exact?.boxes.find(item => item.track_id === trackId);
+  useEffect(() => {
+    const canvas = trackCanvas.current;
+    const context = canvas?.getContext('2d');
+    if (!canvas || !context) return;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    if (editing || !showTracks || !exact?.boxes.length) return;
+    context.save();
+    context.strokeStyle = exact.boxes.length > 40 ? 'rgba(116, 232, 128, 0.52)' : 'rgba(116, 232, 128, 0.72)';
+    context.lineWidth = exact.boxes.length > 40 ? 1.25 : 1.75;
+    for (const item of exact.boxes) {
+      if (item.track_id === trackId) continue;
+      context.strokeRect(item.x, item.y, item.w, item.h);
+    }
+    context.restore();
+  }, [editing, showTracks, exact, trackId, width, height]);
   useEffect(() => {
     const video = media?.current, marker = motionMarker.current;
     if (!video || !marker || editing || exact || !motion || trackId === undefined) return;
@@ -48,7 +81,7 @@ export function SceneFootageOverlay({ layout, selectedArea, setLayout, selectAre
     };
   }, [media, motion, trackId, exact, editing]);
   const coordinate = (event: PointerEvent<SVGElement>): ScenePoint | undefined => {
-    const transform = svg.current?.getScreenCTM();
+    const transform = typeof svg.current?.getScreenCTM === 'function' ? svg.current.getScreenCTM() : null;
     if (!transform) return;
     const p = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
     if (p.x < 0 || p.y < 0 || p.x > 1000 || p.y > 1000) return;
@@ -66,9 +99,35 @@ export function SceneFootageOverlay({ layout, selectedArea, setLayout, selectAre
     const y = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
     updatePoints(selected.id, index, [unit(point[0] + x), unit(point[1] + y)]);
   };
+  const handleOverlayClick = (event: MouseEvent<SVGSVGElement>) => {
+    if (editing || !onSelectTrack || !exact?.boxes.length) return;
+    const point = coordinate(event as unknown as PointerEvent<SVGElement>);
+    let px: number;
+    let py: number;
+    if (point) {
+      px = point[0] * width;
+      py = point[1] * height;
+    } else {
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      px = ((event.clientX - rect.left) / rect.width) * width;
+      py = ((event.clientY - rect.top) / rect.height) * height;
+    }
+    const hit = hitTestTrackBox(exact.boxes, px, py);
+    if (hit) {
+      event.stopPropagation();
+      onSelectTrack(hit.track_id);
+    }
+  };
+
   return <div className={editing ? 'twin-source-overlay is-editing' : 'twin-source-overlay'}>
+    {!editing && <canvas ref={trackCanvas} width={width} height={height}
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} aria-hidden="true" />}
     <svg viewBox={`0 0 ${width} ${height}`}
+      data-testid="scene-footage-overlay"
       aria-label={editing ? 'Scene geometry over source footage' : 'Selected identity on source footage'}
+      style={!editing && onSelectTrack && exact?.boxes.length ? { pointerEvents: 'all', cursor: 'pointer' } : undefined}
+      onClick={handleOverlayClick}
       onPointerDown={event => {
         if (!editing || !selected || selected.points.length >= MAX_SCENE_POINTS || event.button !== 0) return;
         const point = coordinate(event);
@@ -103,8 +162,8 @@ export function SceneFootageOverlay({ layout, selectedArea, setLayout, selectAre
           }} />
       ))}
       {box && !editing && <rect x={box.x / width * 1000} y={box.y / height * 1000}
-        width={box.w / width * 1000} height={box.h / height * 1000} fill="none" stroke="#ffd177"
-        strokeWidth={3} vectorEffect="non-scaling-stroke" />}
+        width={box.w / width * 1000} height={box.h / height * 1000} fill="rgba(255, 209, 119, 0.08)" stroke="#ffd177"
+        strokeWidth={3} vectorEffect="non-scaling-stroke" data-selected-track-id={box.track_id} />}
       {!editing && trackId !== undefined && <circle ref={motionMarker} r={16} fill="none" stroke="#ffd177"
         strokeWidth={2.5} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" visibility="hidden">
         <title>Selected identity between observations</title>
