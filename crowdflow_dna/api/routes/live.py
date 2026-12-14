@@ -86,6 +86,12 @@ def _recording(session_id: UUID) -> Path:
     return path
 
 
+def session_if_present(session_id: UUID | str) -> LiveSession | None:
+    """Return an active or recently stopped live session without raising 404."""
+    with _lock:
+        return _sessions.get(str(session_id))
+
+
 def _session(session_id: UUID) -> LiveSession:
     with _lock:
         item = _sessions.get(str(session_id))

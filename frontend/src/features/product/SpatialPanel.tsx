@@ -1,5 +1,6 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { advanceSpatialView, type SpatialViewFrame } from './spatialScene';
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { LiveSnapshot, Measurement } from '../live/api';
+import { advanceLiveSpatialView, advanceSpatialView, type SpatialViewFrame } from './spatialScene';
 import type { DecodedSpatialFrame, SpatialSelection } from './spatialPlayback';
 import type { TwinOptions } from './SpatialRenderer';
 import type { Artifact } from './operationalArchive';
@@ -25,23 +26,38 @@ class RendererBoundary extends Component<{ children: ReactNode }, { failed: bool
 export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin?: TwinOptions, kind: Artifact['kind'] = 'job') {
   const [openId, setOpenId] = useState<string | null>(null);
   const [sample, setSample] = useState<{ id: string; frame: SpatialViewFrame } | null>(null);
+  const openRef = useRef(false);
   useEffect(() => {
     setOpenId(null);
     setSample(null);
   }, [artifactId]);
   const open = Boolean(artifactId && artifactId === openId);
+  openRef.current = open;
   const editor = useSceneLayout(artifactId ? { kind, id: artifactId } : undefined, open);
   const frame = sample?.id === artifactId ? sample?.frame ?? null : null;
-  const publish = (selection: SpatialSelection | null, generation: number, decoded?: DecodedSpatialFrame) => {
+  const publish = useCallback((selection: SpatialSelection | null, generation: number, decoded?: DecodedSpatialFrame) => {
     // Keep only the latest authorized sample when the optional panel is closed.
     if (!artifactId) return;
     const at = performance.now();
     setSample(previous => ({
       id: artifactId,
       frame: advanceSpatialView(previous?.id === artifactId ? previous.frame : null,
-        selection, generation, maxGap, at, open, decoded),
+        selection, generation, maxGap, at, openRef.current, decoded),
     }));
-  };
+  }, [artifactId, maxGap]);
+  const publishLive = useCallback((snapshot: LiveSnapshot, measurement: Measurement | null, fresh: boolean) => {
+    const at = performance.now();
+    setSample(previous => ({
+      id: snapshot.id,
+      frame: advanceLiveSpatialView(
+        previous?.id === snapshot.id ? previous.frame : null,
+        snapshot,
+        measurement,
+        fresh,
+        at,
+      ),
+    }));
+  }, []);
   const panel = <section key={artifactId} className="panel m98-spatial-panel" aria-label="Spatial view">
     <button className="btn btn-secondary" type="button" aria-expanded={open} onClick={() => {
       if (open) setSample(prior => prior && {
@@ -55,5 +71,5 @@ export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin
       </Suspense>
     </RendererBoundary>}
   </section>;
-  return { panel, publish, open, frame, editor };
+  return { panel, publish, publishLive, open, frame, editor };
 }

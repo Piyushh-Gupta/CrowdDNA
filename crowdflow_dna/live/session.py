@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from crowdflow_dna.intelligence.engine import explain_live_observation
 from crowdflow_dna.live.admission import inference_admission
@@ -20,6 +20,7 @@ from crowdflow_dna.live.events import ObservationEvents
 from crowdflow_dna.live.recording import Recorder
 from crowdflow_dna.live.schemas import SessionConfig
 from crowdflow_dna.live.sources import Source
+from crowdflow_dna.spatial.schemas import GroundPlane, GroundPoint, ImagePoint, ImageSize
 
 if TYPE_CHECKING:
     from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis
@@ -215,6 +216,7 @@ class LiveSession:
             raise ValueError("Unsupported frame dimensions or cadence.")
 
         calibration = CalibrationConfig()
+        plane_payload: dict[str, Any] = {"mode": "schematic"}
         if settings.calibration is not None:
             width, height = metadata["width"], metadata["height"]
             corners = {(0, 0), (width, 0), (width, height), (0, height)}
@@ -222,6 +224,20 @@ class LiveSession:
             if set(points.image_points) != corners:
                 raise ValueError("Global physical density requires full-frame calibration.")
             calibration = CalibrationConfig(True, points.image_points, points.world_points_m)
+            if width <= 4096 and height <= 2160:
+                plane_payload = GroundPlane(
+                    calibration_revision=uuid5(
+                        NAMESPACE_URL,
+                        f"crowddna:live-cal:{self.id}:{points.image_points}:{points.world_points_m}",
+                    ),
+                    image_size=ImageSize(width=width, height=height),
+                    image_controls=tuple(
+                        ImagePoint(u=x / width, v=y / height) for x, y in points.image_points
+                    ),
+                    ground_controls=tuple(
+                        GroundPoint(x_m=x, y_m=y) for x, y in points.world_points_m
+                    ),
+                ).model_dump(mode="json")
         if self._stop.is_set():
             return
         pipeline = CrowdFlowPipeline(
@@ -229,11 +245,17 @@ class LiveSession:
         )
         reasons: list[str] = []
         graph, nominal_fps = pipeline._prepare_analysis(metadata, reasons, live=True)
+        timestamp_origin = "nominal_file_grid" if metadata.get("sample_in_decoder") else "frame_receipt"
+        if self.operational_analysis is not None:
+            self.operational_analysis.set_clock_name(
+                "session_source_aligned" if timestamp_origin == "nominal_file_grid" else "session_receipt"
+            )
         self._metadata = {
             "width": metadata["width"], "height": metadata["height"], "source_fps": metadata["fps"],
             "source_fps_kind": "file_metadata" if source.kind == "replay" else "configured",
-            "timestamp_origin": "nominal_file_grid" if metadata.get("sample_in_decoder") else "frame_receipt",
+            "timestamp_origin": timestamp_origin,
             "calibration": "PHYSICAL" if calibration.enabled else "IMAGE_PROXY",
+            "plane": plane_payload,
             "detector_device": str(pipeline._detector.device),
             "detector_model": Path(pipeline._detector.model_path).name,
             "detector_imgsz": pipeline._detector.imgsz, "detector_precision": "fp32",

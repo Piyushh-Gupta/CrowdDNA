@@ -33,6 +33,8 @@ export function PassageWorkspace({
   shapes,
   revision,
   telemetryReady = true,
+  refreshToken = 0,
+  liveActive = false,
   canEdit,
   currentTime,
   selectedTrack,
@@ -45,6 +47,8 @@ export function PassageWorkspace({
   shapes: readonly Shape[];
   revision?: number | null;
   telemetryReady?: boolean;
+  refreshToken?: number;
+  liveActive?: boolean;
   canEdit: boolean;
   currentTime: number;
   selectedTrack?: SelectedTrackIdentity | null;
@@ -85,7 +89,7 @@ export function PassageWorkspace({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setLoading(true);
+    if (!liveActive) setLoading(true);
     setError('');
     fetchPassageReport(
       { kind: artifactKind, id: artifactId },
@@ -106,7 +110,7 @@ export function PassageWorkspace({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [artifactKind, artifactId, revision, telemetryReady, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
+  }, [artifactKind, artifactId, revision, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
 
   const series = report?.series ?? EMPTY_SERIES;
   const maxOccupancy = useMemo(
@@ -209,7 +213,8 @@ export function PassageWorkspace({
         <div>
           <h3>Spatial &amp; Passage Intelligence</h3>
           <p className="m98d-sub">
-            Derived strictly from analyzed observations{summary ? ` · Clock: ${summary.clock}` : ''}
+            {liveActive ? 'Live incremental evaluation from analyzed observations' : 'Derived strictly from analyzed observations'}
+            {summary ? ` · Clock: ${summary.clock}` : ''}
             {summary?.revision ? ` · Geometry rev ${summary.revision}` : ''}
             {summary?.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ''}
             {summary ? ` · Coverage ${summary.valid_coverage_pct}%` : ''}
@@ -252,7 +257,7 @@ export function PassageWorkspace({
 
       <p className="m98d-notice" role="status">
         Experimental crossing &amp; gate-passage indicators · Image-plane coordinate proxies; valid complete trips require unbroken Entry-to-Exit sequences without inferring unseen journeys.
-        {summary && !seekSupported ? ' Media-clock seeking is disabled because verified source media timestamps are unavailable.' : ''}
+        {liveActive ? ' Timeline seeking is disabled during active live monitoring.' : summary && !seekSupported ? ' Media-clock seeking is disabled because verified source media timestamps are unavailable.' : ''}
       </p>
 
       {/* 4 Prominent Essential KPI Cards */}

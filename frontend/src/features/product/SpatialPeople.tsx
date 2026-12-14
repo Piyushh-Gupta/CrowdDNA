@@ -2,7 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import { Color, Matrix4, Object3D, type InstancedMesh, type Sphere } from 'three';
 import { MARKER_LIMIT, type SpatialViewFrame } from './spatialScene';
-import { personPose, presentationProgress, type PersonAnchor } from './spatialPeopleModel';
+import { liveArrivalPose, personPose, presentationProgress, type PersonAnchor } from './spatialPeopleModel';
 
 const topColors = ['#238c86', '#b96954', '#4281a9', '#8f7297', '#e1ac57', '#6f9a74', '#5c687f'].map(value => new Color(value));
 const trousers = ['#343f53', '#434955', '#2d535c'].map(value => new Color(value));
@@ -32,16 +32,21 @@ export function SpatialPeople({ anchors, frame, height, selected, bounds, media,
   useFrame(({ gl }) => {
     const limbs = body.current, faces = heads.current, shade = shadows.current;
     if (!limbs || !faces || !shade || !dirty.current) return;
-    dirty.current = false;
+    const isLive = Boolean(frame?.liveStatus);
     const dense = anchors.length > 340;
     const seconds = (frame?.decodedMediaUs ?? 0) / 1_000_000;
-    const fraction = media?.current?.seeking ? null : presentationProgress(frame);
+    const fraction = isLive ? presentationProgress(frame) : (media?.current?.seeking ? null : presentationProgress(frame));
+    const continuingLiveMotion = isLive && frame?.liveStatus === 'fresh' && Boolean(frame.motion)
+      && fraction !== null && fraction < 1;
+    dirty.current = continuingLiveMotion;
     const { root, part, combined } = matrices;
     let animatedCount = 0, snapshotCount = 0;
     ids.current.length = 0;
     if (fraction !== null) for (const anchor of anchors) {
       const { id, position, previous } = anchor;
-      const { x, z, dx, dz, animated, snapshot } = personPose(anchor, fraction);
+      const { x, z, dx, dz, animated, snapshot } = isLive
+        ? liveArrivalPose(anchor, fraction)
+        : personPose(anchor, fraction);
       animatedCount += Number(animated);
       snapshotCount += Number(snapshot);
       const index = ids.current.length;
@@ -107,6 +112,8 @@ export function SpatialPeople({ anchors, frame, height, selected, bounds, media,
     dataset.spatialAnimated = String(animatedCount);
     dataset.spatialSnapshots = String(snapshotCount);
     dataset.spatialPose = String(fraction ?? '');
+    dataset.spatialStatus = frame?.liveStatus ?? frame?.status ?? 'loading';
+    if (continuingLiveMotion) invalidate();
     if (counts.current) {
       const time = observation && (observation.media_us / 1_000_000).toFixed(2);
       const source = observed === undefined ? 'Observed identities —'

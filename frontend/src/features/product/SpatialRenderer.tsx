@@ -21,7 +21,7 @@ type Command = 'top' | 'reset' | 'closer' | 'farther' | 'left' | 'right' | 'up' 
 export interface TwinOptions {
   areas?: SceneArea[];
   title?: string;
-  media: RefObject<HTMLVideoElement | null>;
+  media?: RefObject<HTMLVideoElement | null>;
   onSelect?: (id: number) => void;
   selectedTrack?: number | null;
   shapes?: Shape[];
@@ -135,6 +135,7 @@ function Presentation({ frame, chords, contextStatus }: {
   contextStatus: (lost: boolean) => void;
 }) {
   const { gl, invalidate } = useThree();
+  const paintedAt = useRef<number | null>(null);
   useEffect(() => {
     const node = gl.domElement;
     const lost = (event: Event) => { event.preventDefault(); contextStatus(true); };
@@ -157,7 +158,13 @@ function Presentation({ frame, chords, contextStatus }: {
     dataset.spatialChords = String(chords);
     dataset.spatialMediaUs = String(frame?.selection?.[0].media_us ?? '');
     dataset.spatialEpoch = String(frame?.selection?.[0].observation.epoch ?? '');
-    dataset.spatialPaintMs = frame ? String(performance.now() - frame.presentedAt) : '';
+    if (frame && frame.presentedAt !== paintedAt.current) {
+      paintedAt.current = frame.presentedAt;
+      dataset.spatialPaintMs = String(performance.now() - frame.presentedAt);
+    } else if (!frame) {
+      paintedAt.current = null;
+      dataset.spatialPaintMs = '';
+    }
     dataset.cameraPosition = camera.position.toArray().join(',');
   }, 1);
   return null;
@@ -198,9 +205,9 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   const scope = `${scene?.artifact_id}:${plane?.key}:${frame?.generation}:${(sample ?? frame?.lastObserved)?.observation.epoch}`;
   const activeId = twin?.selectedTrack !== undefined ? twin.selectedTrack : (selected?.scope === scope ? selected.id : null);
   const anchors = sample?.observation.tracks;
-  const first = sample ?? frame?.motion?.[0];
-  const next = frame?.motion?.[1];
-  const prior = frame?.history.at(-2);
+  const first = frame?.liveStatus ? sample : (sample ?? frame?.motion?.[0]);
+  const next = frame?.liveStatus ? undefined : frame?.motion?.[1];
+  const prior = frame?.liveStatus ? frame?.motion?.[0] : frame?.history.at(-2);
   const markers = useMemo(() => personAnchors(first, next, prior, plane), [first, next, prior, plane]);
   const schematic = scene?.plane.mode === 'schematic';
   const areas = twin?.areas ?? NEUTRAL_LAYOUT.areas;
@@ -262,7 +269,7 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   return <div className={expanded ? 'm98-renderer m98-expanded' : 'm98-renderer'} ref={renderer}>
     <div className="m98-scene-heading">
       <div><h3>{schematic ? twin?.title ?? NEUTRAL_LAYOUT.title : 'Ground-plane view'}</h3>
-        <p className="m98-spatial-label">{plane?.label ?? (scene ? 'Calibration unavailable' : 'Waiting for synchronized footage')}</p></div>
+        <p className="m98-spatial-label">{plane?.label ?? (scene ? 'Calibration unavailable' : 'Waiting for synchronized footage')}{frame?.liveClock ? ` · Clock: ${frame.liveClock}` : ''}</p></div>
       <div className="m98-spatial-tools" aria-label="Camera controls">
         <button className="btn btn-secondary" type="button" onClick={() => { setPan(false); move('reset'); }}>Orbit 3D</button>
         <button className="btn btn-secondary" type="button" onClick={() => move('top')}>Top down</button>
@@ -321,9 +328,14 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
         <Presentation frame={frame} chords={trail.length / 6} contextStatus={setLost} />
       </Canvas>
       {lost && <p className="m98-spatial-message" role="status">3D context lost. Source footage and 2D review are still available.</p>}
-      {!lost && <span className="m98-presentation-state" data-presentation={frame?.status ?? 'loading'}>
-        {frame?.status === 'exact' ? 'Analyzed frame' : frame?.status === 'between' ? 'Between observations'
-          : frame?.status === 'missing' ? 'No supported observation' : 'Loading observations'}
+      {!lost && <span className="m98-presentation-state" data-presentation={frame?.liveStatus ?? frame?.status ?? 'loading'}>
+        {frame?.liveStatus === 'fresh' ? 'Live observation'
+          : frame?.liveStatus === 'stale' ? 'Stale observation · no extrapolation'
+            : frame?.liveStatus === 'paused' ? 'Inference paused'
+              : frame?.liveStatus === 'reconnecting' ? 'Reconnecting · new epoch'
+                : frame?.liveStatus === 'missing' ? 'Waiting for valid observation'
+                  : frame?.status === 'exact' ? 'Analyzed frame' : frame?.status === 'between' ? 'Between observations'
+                    : frame?.status === 'missing' ? 'No supported observation' : 'Loading observations'}
       </span>}
       <div className="m98-camera-zoom">
         <button className="btn btn-secondary" type="button" aria-label="Zoom out" onClick={() => move('farther')}>−</button>
