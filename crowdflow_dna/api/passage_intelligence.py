@@ -204,7 +204,6 @@ def _classify_trip(
     """Distinguish forward/reverse complete trips, partial fragments, ambiguous hits, and unavailable states."""
     if not has_entry_and_exit or seg.observed_samples < 2 or seg.events_truncated:
         return "unavailable", None
-        return "unavailable", None
     if seg.ambiguous_ordering or not _has_supported_direction(seg):
         return "ambiguous", None
     roles = [hit.role for hit in seg.gate_hits]

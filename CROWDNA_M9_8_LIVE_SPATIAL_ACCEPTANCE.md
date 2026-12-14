@@ -2,6 +2,7 @@
 
 ## 1. Scope & Baseline
 - **Branch:** `feat/m98e-live-spatial` created from verified `origin/develop` commit `ce3ff15` (post-PR #132 M9.8D merge).
+- **Status:** Accepted for integration into `develop` ([PR #133](https://github.com/Piyushh-Gupta/CrowdDNA/pull/133)) with documented limitations (RTSP warm startup retained partial failure `3/5` under `<= 2.0 s`, passive demand-rAF gaps retained alongside `6.2 ms` active drag, covered-shutter webcam `0` tracks) and four registered M9.8F requirements.
 - **Objective:** Extend the approved M9.8C.1 Digital Twin and M9.8D Passage Intelligence workspace to active live streams without duplicate inference, unbounded memory growth, velocity extrapolation across missing observations/epochs, or regression to frozen M5 perception and M9 security boundaries.
 
 ## 2. Architecture & Scientific / Security Safeguards
