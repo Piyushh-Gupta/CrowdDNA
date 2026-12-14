@@ -8,6 +8,7 @@ import {
   fetchPassageReport,
   nearestSeriesIndex,
   passageCsvUrl,
+  pointTimeSeconds,
   savePassageGates,
   segmentedLinePaths,
   shapeRoleFor,
@@ -16,21 +17,24 @@ import {
   type PassageGateRole,
   type PassageReport,
   type PassageTrackRecord,
+  type SelectedTrackIdentity,
 } from './passageAnalytics';
 
 const CHART_W = 640;
 const CHART_H = 164;
 const PAD_X = 28;
 const PAD_Y = 16;
+const PAGE_SIZE = 120;
 const EMPTY_SERIES: PassageReport['series'] = [];
 
 export function PassageWorkspace({
   artifact,
   shapes,
   revision,
+  telemetryReady = true,
   canEdit,
   currentTime,
-  selectedTrackId,
+  selectedTrack,
   incidents,
   onSelectTrack,
   onSeek,
@@ -39,18 +43,20 @@ export function PassageWorkspace({
   artifact: Artifact;
   shapes: readonly Shape[];
   revision?: number | null;
+  telemetryReady?: boolean;
   canEdit: boolean;
   currentTime: number;
-  selectedTrackId?: number | null;
+  selectedTrack?: SelectedTrackIdentity | null;
   incidents?: readonly Incident[];
-  onSelectTrack: (trackId: number | null, epoch?: number) => void;
+  onSelectTrack: (track: SelectedTrackIdentity | null) => void;
   onSeek: (seconds: number) => void;
   onGatesSaved?: (gates: PassageGateConfig) => void;
 }) {
   const [report, setReport] = useState<PassageReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [filters, setFilters] = useState<PassageFilters>({});
+  const [filters, setFilters] = useState<PassageFilters>({ limit: PAGE_SIZE, offset: 0 });
+  const [trackInput, setTrackInput] = useState('');
   const [draftGates, setDraftGates] = useState<PassageGateConfig>({
     revision: revision ?? null,
     entry_ids: [],
@@ -64,9 +70,17 @@ export function PassageWorkspace({
   const gatesSavedRef = useRef(onGatesSaved);
   gatesSavedRef.current = onGatesSaved;
   const { kind: artifactKind, id: artifactId } = artifact;
-  const { zoneId, direction, tripStatus, trackId } = filters;
+  const { zoneId, direction, tripStatus, trackId, limit, offset } = filters;
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setFilters(prev => prev.trackId === trackInput ? prev : { ...prev, trackId: trackInput, offset: 0 });
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [trackInput]);
+
+  useEffect(() => {
+    if (!telemetryReady) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -74,7 +88,7 @@ export function PassageWorkspace({
     setError('');
     fetchPassageReport(
       { kind: artifactKind, id: artifactId },
-      { zoneId, direction, tripStatus, trackId },
+      { zoneId, direction, tripStatus, trackId, limit, offset },
       controller.signal,
     )
       .then(data => {
@@ -91,7 +105,7 @@ export function PassageWorkspace({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [artifactKind, artifactId, revision, gateVersion, zoneId, direction, tripStatus, trackId]);
+  }, [artifactKind, artifactId, revision, telemetryReady, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
 
   const series = report?.series ?? EMPTY_SERIES;
   const maxOccupancy = useMemo(
@@ -114,12 +128,21 @@ export function PassageWorkspace({
 
   const activeIndex = useMemo(() => nearestSeriesIndex(series, currentTime), [series, currentTime]);
   const activePoint = activeIndex >= 0 ? series[activeIndex] : undefined;
-  const playheadX = activeIndex >= 0 ? occupancyChart.xScale(activeIndex) : null;
+  const playheadX = series.length > 0 ? occupancyChart.xAtTime(currentTime) : null;
 
   const selectedTrackRecord: PassageTrackRecord | undefined = useMemo(() => {
-    if (selectedTrackId == null || !report) return undefined;
-    return report.tracks.find(row => row.track_id === selectedTrackId);
-  }, [report, selectedTrackId]);
+    if (!selectedTrack || !report) return undefined;
+    const candidates = report.tracks.filter(
+      row =>
+        row.track_id === selectedTrack.track_id &&
+        (selectedTrack.epoch === undefined || row.epoch === selectedTrack.epoch),
+    );
+    if (!candidates.length) return undefined;
+    if (selectedTrack.segment_index !== undefined) {
+      return candidates.find(row => row.segment_index === selectedTrack.segment_index) ?? candidates[0];
+    }
+    return candidates.find(row => currentTime >= row.first_time_s && currentTime <= row.last_time_s) ?? candidates[0];
+  }, [report, selectedTrack, currentTime]);
 
   const dirtyGates = Boolean(
     report && (
@@ -139,10 +162,14 @@ export function PassageWorkspace({
     setSavingGates(true);
     setGateStatus('');
     try {
-      const saved = await savePassageGates(artifact, { expected_revision: revision, ...payload });
+      const saved = await savePassageGates(artifact, {
+        expected_revision: revision,
+        expected_gate_revision: draftGates.gate_revision ?? undefined,
+        ...payload,
+      });
       setDraftGates(saved);
-      onGatesSaved?.(saved);
-      setGateStatus(`Gate roles saved for revision ${saved.revision}.`);
+      gatesSavedRef.current?.(saved);
+      setGateStatus(`Immutable gate config rev ${saved.gate_revision ?? 1} saved (geometry rev ${saved.revision}).`);
       setGateVersion(v => v + 1);
     } catch (cause) {
       setGateStatus(cause instanceof Error ? cause.message : 'Unable to save gate roles.');
@@ -151,19 +178,28 @@ export function PassageWorkspace({
     }
   }
 
+  const summary = report?.summary;
+  const seekSupported = Boolean(summary?.media_seek_supported);
+
   function handleChartClick(clientX: number, target: SVGSVGElement) {
-    if (!series.length) return;
+    if (!seekSupported || !series.length) return;
     const rect = target.getBoundingClientRect();
-    const rel = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-    const idx = Math.round(rel * (series.length - 1));
-    const pt = series[idx];
-    if (!pt) return;
-    onSeek(pt.media_us != null ? pt.media_us / 1e6 : pt.seconds);
+    const clickSvgX = ((clientX - rect.left) / Math.max(1, rect.width)) * CHART_W;
+    const innerW = Math.max(1, CHART_W - PAD_X * 2);
+    const ratio = Math.max(0, Math.min(1, (clickSvgX - PAD_X) / innerW));
+    const targetTime = occupancyChart.minTimeS + ratio * (occupancyChart.maxTimeS - occupancyChart.minTimeS);
+    const idx = nearestSeriesIndex(series, targetTime);
+    const pt = idx >= 0 ? series[idx] : undefined;
+    if (!pt || pt.media_us == null) return;
+    onSeek(pt.media_us / 1e6);
   }
 
-  const summary = report?.summary;
   const lineShapes = shapes.filter(shape => shape.kind === 'line');
   const exportHref = passageCsvUrl(artifact, filters);
+  const totalMatching = report?.total_matching ?? report?.tracks.length ?? 0;
+  const totalTracks = report?.total_tracks ?? totalMatching;
+  const currentOffset = report?.offset ?? offset ?? 0;
+  const pageEnd = currentOffset + (report?.tracks.length ?? 0);
 
   return (
     <section className="m98d-workspace" aria-label="Spatial passage intelligence">
@@ -171,33 +207,35 @@ export function PassageWorkspace({
         <div>
           <h3>Spatial &amp; Passage Intelligence</h3>
           <p className="m98d-sub">
-            Derived strictly from analyzed observations{summary ? ` · Clock: ${summary.clock}` : ''}{summary?.revision ? ` · Geometry rev ${summary.revision}` : ''}
+            Derived strictly from analyzed observations{summary ? ` · Clock: ${summary.clock}` : ''}
+            {summary?.revision ? ` · Geometry rev ${summary.revision}` : ''}
+            {summary?.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ''}
             {summary ? ` · Coverage ${summary.valid_coverage_pct}%` : ''}
           </p>
         </div>
         <div className="m98d-actions">
-          {summary?.peak_occupancy_time_s != null && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => onSeek(
-                summary.peak_occupancy_media_us != null ? summary.peak_occupancy_media_us / 1e6 : summary.peak_occupancy_time_s!,
-              )}
-            >
-              Peak occupancy ({summary.peak_occupancy} @ {summary.peak_occupancy_time_s.toFixed(1)}s)
-            </button>
-          )}
-          {summary?.peak_passage_time_s != null && summary.total_midpoint_passages > 0 && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => onSeek(
-                summary.peak_passage_media_us != null ? summary.peak_passage_media_us / 1e6 : summary.peak_passage_time_s!,
-              )}
-            >
-              Peak passage ({summary.peak_passage_time_s.toFixed(1)}s)
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={!seekSupported || summary?.peak_occupancy_media_us == null}
+            title={!seekSupported ? 'Verified media timestamps unavailable for seek' : undefined}
+            onClick={() => summary?.peak_occupancy_media_us != null && onSeek(summary.peak_occupancy_media_us / 1e6)}
+          >
+            {summary?.peak_occupancy_time_s != null
+              ? `Peak occupancy (${summary.peak_occupancy} @ ${summary.peak_occupancy_time_s.toFixed(1)}s)`
+              : 'Peak occupancy'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={!seekSupported || !summary?.total_midpoint_passages || summary?.peak_passage_media_us == null}
+            title={!seekSupported ? 'Verified media timestamps unavailable for seek' : undefined}
+            onClick={() => summary?.peak_passage_media_us != null && onSeek(summary.peak_passage_media_us / 1e6)}
+          >
+            {summary?.peak_passage_time_s != null && summary.total_midpoint_passages > 0
+              ? `Peak passage (${summary.peak_passage_time_s.toFixed(1)}s)`
+              : 'Peak passage'}
+          </button>
           <a
             className="btn btn-primary btn-sm"
             href={exportHref}
@@ -210,6 +248,12 @@ export function PassageWorkspace({
 
       {error && <div className="callout callout-warning" role="alert">{error}</div>}
 
+      <p className="m98d-notice" role="status">
+        Experimental crossing &amp; gate-passage indicators · Image-plane coordinate proxies; valid complete trips require unbroken Entry-to-Exit sequences without inferring unseen journeys.
+        {summary && !seekSupported ? ' Media-clock seeking is disabled because verified source media timestamps are unavailable.' : ''}
+      </p>
+
+      {/* 4 Prominent Essential KPI Cards */}
       <div className="metric-grid m98d-kpis">
         <div className="metric-card">
           <div className="m98d-kpi-copy">
@@ -235,117 +279,23 @@ export function PassageWorkspace({
         <div className="metric-card">
           <div className="m98d-kpi-copy">
             <small>Complete Trips</small>
-            <strong>{summary ? `${summary.complete_trips} complete · ${summary.partial_trips} partial` : '—'}</strong>
-            <em>{summary ? directionalBalanceLabel(summary.directional_balance) : 'Contiguous epochs only'}</em>
+            <strong>
+              {summary
+                ? summary.complete_trip_evidence === 'available'
+                  ? `${summary.complete_trips} complete`
+                  : 'Unavailable (gates needed)'
+                : '—'}
+            </strong>
+            <em>
+              {summary
+                ? `${summary.partial_trips} partial · ${summary.ambiguous_trips} ambiguous · ${summary.unavailable_trips} unavail · ${directionalBalanceLabel(summary.directional_balance)}`
+                : 'Contiguous epochs only'}
+            </em>
           </div>
         </div>
       </div>
 
-      {summary && (summary.gate_mode !== 'configured' || summary.configured_roles.length < 2) && (
-        <p className="m98d-notice" role="status">
-          Complete trips require ≥ 2 sequential configured gate roles (e.g. Entry and Exit) without gaps or epoch resets. Unseen journeys are never inferred.
-        </p>
-      )}
-
-      {/* Configurable Gate Roles & Zone Summary */}
-      <div className="m98d-grid">
-        <div className="surface-panel m98d-card">
-          <div className="m98d-card-head">
-            <div>
-              <h4>Entry / Midpoint / Exit Gates</h4>
-              <p>Assign passage roles to active revision lines or zones.</p>
-            </div>
-            {canEdit && revision && lineShapes.length >= 2 && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={savingGates}
-                onClick={() => {
-                  const preset = autoAssignOrderedLineGates(shapes);
-                  setDraftGates({ revision, ...preset });
-                  void persistGates(preset);
-                }}
-              >
-                Auto-assign lines
-              </button>
-            )}
-          </div>
-          {!shapes.length ? (
-            <p className="empty-state">Draw counting lines or zones in Geometry above to enable gate roles and trip tracking.</p>
-          ) : (
-            <div className="m98d-gates-list">
-              {shapes.map(shape => {
-                const role = shapeRoleFor(shape.id, draftGates);
-                return (
-                  <div className="m98d-gate-row" key={shape.id}>
-                    <div>
-                      <strong>{shape.name}</strong>
-                      <small>{shape.kind === 'line' ? 'Counting line' : `Zone${shape.restricted ? ' · Restricted' : ''}`}</small>
-                    </div>
-                    <select
-                      aria-label={`Gate role for ${shape.name}`}
-                      value={role}
-                      disabled={!canEdit || !revision || savingGates}
-                      onChange={event => {
-                        const nextRole = event.target.value as PassageGateRole | '';
-                        const updated = assignShapeGateRole(draftGates, shape.id, nextRole);
-                        setDraftGates({ revision: revision ?? null, ...updated });
-                      }}
-                    >
-                      <option value="">Unassigned</option>
-                      <option value="entry">Entry gate</option>
-                      <option value="midpoint">Midpoint gate</option>
-                      <option value="exit">Exit gate</option>
-                    </select>
-                  </div>
-                );
-              })}
-              {canEdit && revision && (
-                <div className="m98d-gate-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={!dirtyGates || savingGates}
-                    onClick={() => void persistGates()}
-                  >
-                    {savingGates ? 'Saving gates…' : 'Save gate roles'}
-                  </button>
-                  {gateStatus && <span className="m98d-status" role="status">{gateStatus}</span>}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="surface-panel m98d-card">
-          <div className="m98d-card-head">
-            <div>
-              <h4>Zone &amp; Line Measurements</h4>
-              <p>Authoritative server totals for active geometry revision.</p>
-            </div>
-          </div>
-          {!report?.zones.length && !report?.lines.length ? (
-            <p className="empty-state">No zones or lines configured for this revision.</p>
-          ) : (
-            <div className="m98d-shape-metrics">
-              {report?.zones.map(zone => (
-                <div className="m98d-shape-chip" key={zone.id}>
-                  <strong>{zone.name}{zone.role ? ` (${zone.role})` : ''}</strong>
-                  <span>Peak {zone.peak_occupancy} · {zone.entries} entries / {zone.exits} exits · {zone.person_seconds.toFixed(1)} person-s</span>
-                </div>
-              ))}
-              {report?.lines.map(line => (
-                <div className="m98d-shape-chip" key={line.id}>
-                  <strong>{line.name}{line.role ? ` (${line.role})` : ''}</strong>
-                  <span>{line.total} total · A → B {line.forward} · B → A {line.reverse}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Synchronized Charts */}
+      {/* Synchronized Timestamp Charts */}
       <div className="m98d-grid">
         <div className="surface-panel m98d-card">
           <div className="m98d-card-head">
@@ -353,8 +303,10 @@ export function PassageWorkspace({
               <h4>Occupancy &amp; Midpoint Passages</h4>
               <p>
                 {activePoint
-                  ? `At ${activePoint.seconds.toFixed(2)}s: ${activePoint.valid ? `${activePoint.occupancy} people · ${activePoint.midpoint_passages} crossings` : 'Invalid / unavailable observation'}`
-                  : 'Click timeline to seek footage & 3D scene'}
+                  ? `At ${pointTimeSeconds(activePoint).toFixed(2)}s: ${activePoint.valid ? `${activePoint.occupancy} people · ${activePoint.midpoint_passages} crossings` : 'Invalid / unavailable observation'}`
+                  : seekSupported
+                    ? 'Click timeline to seek footage & 3D scene'
+                    : 'Chart seeks unavailable without verified media mapping'}
               </p>
             </div>
           </div>
@@ -362,7 +314,7 @@ export function PassageWorkspace({
             <p className="empty-state">{loading ? 'Evaluating observations…' : 'No timeline observations available.'}</p>
           ) : (
             <svg
-              className="m98d-chart"
+              className={seekSupported ? 'm98d-chart' : 'm98d-chart is-static'}
               viewBox={`0 0 ${CHART_W} ${CHART_H}`}
               role="img"
               aria-label="Synchronized occupancy and midpoint passage chart"
@@ -405,6 +357,7 @@ export function PassageWorkspace({
             <span><i className="m98d-swatch line" /> Occupancy</span>
             <span><i className="m98d-swatch bar" /> Midpoint crossings</span>
             <span><i className="m98d-swatch gap" /> Unobserved / gap break</span>
+            {summary?.series_downsampled && <span>Downsampled from {summary.total_series_observations} observations</span>}
           </div>
         </div>
 
@@ -419,7 +372,7 @@ export function PassageWorkspace({
             <p className="empty-state">{loading ? 'Loading directional series…' : 'No flow observations.'}</p>
           ) : (
             <svg
-              className="m98d-chart"
+              className={seekSupported ? 'm98d-chart' : 'm98d-chart is-static'}
               viewBox={`0 0 ${CHART_W} ${CHART_H}`}
               role="img"
               aria-label="Synchronized directional flow chart"
@@ -451,27 +404,137 @@ export function PassageWorkspace({
         </div>
       </div>
 
-      {/* Track Inspector & Filtering */}
+      {/* Collapsible Gate Role Configurator & Compact Zone/Line Summary */}
+      <details className="surface-panel m98d-card m98d-gates-disclosure">
+        <summary>
+          <strong>Configure Entry / Midpoint / Exit Gates &amp; View Shape Measurements</strong>
+          <span>
+            {summary?.revision
+              ? `Geometry rev ${summary.revision}${summary.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ' · Unconfigured'} (${shapes.length} shapes)`
+              : 'No saved geometry revision'}
+          </span>
+        </summary>
+        <div className="m98d-grid m98d-disclosure-body">
+          <div className="m98d-card-sub">
+            <div className="m98d-card-head">
+              <div>
+                <h4>Entry / Midpoint / Exit Gates</h4>
+                <p>Appends immutable gate configurations bound to geometry revisions.</p>
+              </div>
+              {canEdit && revision && lineShapes.length >= 2 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={savingGates}
+                  onClick={() => {
+                    const preset = autoAssignOrderedLineGates(shapes);
+                    setDraftGates({ revision, gate_revision: draftGates.gate_revision, ...preset });
+                    void persistGates(preset);
+                  }}
+                >
+                  Auto-assign lines
+                </button>
+              )}
+            </div>
+            {!shapes.length ? (
+              <p className="empty-state">Draw counting lines or zones in Geometry above to enable gate roles and trip tracking.</p>
+            ) : (
+              <div className="m98d-gates-list">
+                {shapes.map(shape => {
+                  const role = shapeRoleFor(shape.id, draftGates);
+                  return (
+                    <div className="m98d-gate-row" key={shape.id}>
+                      <div>
+                        <strong>{shape.name}</strong>
+                        <small>{shape.kind === 'line' ? 'Counting line' : `Zone${shape.restricted ? ' · Restricted' : ''}`}</small>
+                      </div>
+                      <select
+                        aria-label={`Gate role for ${shape.name}`}
+                        value={role}
+                        disabled={!canEdit || !revision || savingGates}
+                        onChange={event => {
+                          const nextRole = event.target.value as PassageGateRole | '';
+                          const updated = assignShapeGateRole(draftGates, shape.id, nextRole);
+                          setDraftGates({ revision: revision ?? null, gate_revision: draftGates.gate_revision, ...updated });
+                        }}
+                      >
+                        <option value="">Unassigned</option>
+                        <option value="entry">Entry gate</option>
+                        <option value="midpoint">Midpoint gate</option>
+                        <option value="exit">Exit gate</option>
+                      </select>
+                    </div>
+                  );
+                })}
+                {canEdit && revision && (
+                  <div className="m98d-gate-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={!dirtyGates || savingGates}
+                      onClick={() => void persistGates()}
+                    >
+                      {savingGates ? 'Saving gates…' : 'Save gate roles'}
+                    </button>
+                    {gateStatus && <span className="m98d-status" role="status">{gateStatus}</span>}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="m98d-card-sub">
+            <div className="m98d-card-head">
+              <div>
+                <h4>Zone &amp; Line Measurements</h4>
+                <p>Authoritative server totals for active geometry revision.</p>
+              </div>
+            </div>
+            {!report?.zones.length && !report?.lines.length ? (
+              <p className="empty-state">No zones or lines configured for this revision.</p>
+            ) : (
+              <div className="m98d-shape-metrics">
+                {report?.zones.map(zone => (
+                  <div className="m98d-shape-chip" key={zone.id}>
+                    <strong>{zone.name}{zone.role ? ` (${zone.role})` : ''}</strong>
+                    <span>Peak {zone.peak_occupancy} · {zone.entries} entries / {zone.exits} exits · {zone.person_seconds.toFixed(1)} person-s</span>
+                  </div>
+                ))}
+                {report?.lines.map(line => (
+                  <div className="m98d-shape-chip" key={line.id}>
+                    <strong>{line.name}{line.role ? ` (${line.role})` : ''}</strong>
+                    <span>{line.total} total · A → B {line.forward} · B → A {line.reverse}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </details>
+
+      {/* Track Inspector & Server-Filtered Paginated Explorer */}
       <div className="surface-panel m98d-card">
         <div className="m98d-card-head">
           <div>
             <h4>Track Journeys &amp; Passage Explorer</h4>
-            <p>Click a row to select that identity across footage and 3D scene.</p>
+            <p>Click a row to select that composite epoch/track segment across footage and 3D scene.</p>
           </div>
           <div className="m98d-filters" aria-label="Filter passage tracks">
             <select
               aria-label="Filter by trip status"
               value={filters.tripStatus ?? ''}
-              onChange={event => setFilters(prev => ({ ...prev, tripStatus: event.target.value as PassageFilters['tripStatus'] }))}
+              onChange={event => setFilters(prev => ({ ...prev, tripStatus: event.target.value as PassageFilters['tripStatus'], offset: 0 }))}
             >
               <option value="">All trips</option>
               <option value="complete">Complete only</option>
               <option value="partial">Partial only</option>
+              <option value="ambiguous">Ambiguous only</option>
+              <option value="unavailable">Unavailable only</option>
             </select>
             <select
               aria-label="Filter by direction"
               value={filters.direction ?? ''}
-              onChange={event => setFilters(prev => ({ ...prev, direction: event.target.value as PassageFilters['direction'] }))}
+              onChange={event => setFilters(prev => ({ ...prev, direction: event.target.value as PassageFilters['direction'], offset: 0 }))}
             >
               <option value="">All directions</option>
               <option value="A → B">A → B</option>
@@ -482,7 +545,7 @@ export function PassageWorkspace({
             <select
               aria-label="Filter by zone"
               value={filters.zoneId ?? ''}
-              onChange={event => setFilters(prev => ({ ...prev, zoneId: event.target.value }))}
+              onChange={event => setFilters(prev => ({ ...prev, zoneId: event.target.value, offset: 0 }))}
             >
               <option value="">All zones</option>
               {report?.zones.map(zone => (
@@ -493,8 +556,8 @@ export function PassageWorkspace({
               aria-label="Filter track ID"
               type="search"
               placeholder="Track #"
-              value={filters.trackId ?? ''}
-              onChange={event => setFilters(prev => ({ ...prev, trackId: event.target.value }))}
+              value={trackInput}
+              onChange={event => setTrackInput(event.target.value)}
             />
           </div>
         </div>
@@ -502,7 +565,9 @@ export function PassageWorkspace({
         {selectedTrackRecord && (
           <div className="m98d-track-detail" data-testid="selected-track-passage-detail">
             <div>
-              <strong>Inspecting Track #{selectedTrackRecord.track_id} (Epoch {selectedTrackRecord.epoch})</strong>
+              <strong>
+                Inspecting Track #{selectedTrackRecord.track_id} (Epoch {selectedTrackRecord.epoch}, seg {selectedTrackRecord.segment_index + 1})
+              </strong>
               <span className={`m98d-pill ${selectedTrackRecord.trip_status}`}>{selectedTrackRecord.trip_status}</span>
               <span> · Direction: {selectedTrackRecord.direction}</span>
               <span> · Window: {selectedTrackRecord.first_time_s.toFixed(2)}s – {selectedTrackRecord.last_time_s.toFixed(2)}s ({selectedTrackRecord.duration_s.toFixed(2)}s)</span>
@@ -520,11 +585,9 @@ export function PassageWorkspace({
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => onSeek(
-                  selectedTrackRecord.first_media_us != null
-                    ? selectedTrackRecord.first_media_us / 1e6
-                    : selectedTrackRecord.first_time_s,
-                )}
+                disabled={!seekSupported || selectedTrackRecord.first_media_us == null}
+                title={!seekSupported || selectedTrackRecord.first_media_us == null ? 'Verified media timestamp unavailable' : undefined}
+                onClick={() => selectedTrackRecord.first_media_us != null && onSeek(selectedTrackRecord.first_media_us / 1e6)}
               >
                 Seek to start
               </button>
@@ -542,7 +605,7 @@ export function PassageWorkspace({
             <table className="m98d-table">
               <thead>
                 <tr>
-                  <th>Track</th>
+                  <th>Identity</th>
                   <th>Trip</th>
                   <th>Direction</th>
                   <th>Entry</th>
@@ -553,17 +616,22 @@ export function PassageWorkspace({
                 </tr>
               </thead>
               <tbody>
-                {report.tracks.slice(0, 120).map(row => {
-                  const active = row.track_id === selectedTrackId;
+                {report.tracks.map(row => {
+                  const active = Boolean(
+                    selectedTrack &&
+                    row.track_id === selectedTrack.track_id &&
+                    (selectedTrack.epoch === undefined || row.epoch === selectedTrack.epoch) &&
+                    (selectedTrack.segment_index === undefined || row.segment_index === selectedTrack.segment_index),
+                  );
                   return (
                     <tr
-                      key={`${row.epoch}-${row.track_id}-${row.segment_index}`}
+                      key={row.trip_id ?? `${row.epoch}-${row.track_id}-${row.segment_index}`}
                       className={active ? 'is-selected' : undefined}
-                      onClick={() => onSelectTrack(row.track_id, row.epoch)}
+                      onClick={() => onSelectTrack({ track_id: row.track_id, epoch: row.epoch, segment_index: row.segment_index })}
                     >
                       <td>
                         <strong>#{row.track_id}</strong>
-                        {row.segment_index > 0 && <small> seg {row.segment_index + 1}</small>}
+                        <small> ep {row.epoch}{row.segment_index > 0 ? ` · seg ${row.segment_index + 1}` : ''}</small>
                         {row.gap_interrupted && <span className="m98d-pill gap">gap</span>}
                       </td>
                       <td><span className={`m98d-pill ${row.trip_status}`}>{row.trip_status}</span></td>
@@ -578,9 +646,31 @@ export function PassageWorkspace({
                 })}
               </tbody>
             </table>
-            {report.tracks.length > 120 && (
-              <p className="m98d-table-note">Showing 120 of {report.tracks.length} matching track segments. Export CSV for complete records.</p>
-            )}
+            <div className="m98d-pager">
+              <span className="m98d-table-note">
+                Showing {currentOffset + 1}–{pageEnd} of {totalMatching} matching ({totalTracks} total segments). CSV exports all matching rows.
+              </span>
+              {totalMatching > PAGE_SIZE && (
+                <div className="m98d-detail-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={currentOffset <= 0 || loading}
+                    onClick={() => setFilters(prev => ({ ...prev, offset: Math.max(0, currentOffset - PAGE_SIZE) }))}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!report.truncated || loading}
+                    onClick={() => setFilters(prev => ({ ...prev, offset: currentOffset + PAGE_SIZE }))}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

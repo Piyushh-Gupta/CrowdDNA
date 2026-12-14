@@ -101,14 +101,15 @@ def test_passage_complete_vs_partial_trips_and_evaluator_parity() -> None:
         exit_ids=[exit_gate.id],
     )
 
-    # Track 1: x crosses 0.15 -> 0.35 -> 0.55 -> 0.85 (B -> A complete across all 3 gates)
-    # Track 2: x crosses 0.85 -> 0.65 -> 0.45 -> 0.15 (A -> B complete across all 3 gates)
+    # Track 1: x crosses 0.15 -> 0.35 -> 0.55 -> 0.85 (Entry -> Midpoint -> Exit: valid complete trip)
+    # Track 2: x crosses 0.85 -> 0.65 -> 0.45 -> 0.15 (Exit -> Midpoint -> Entry: reversed against entry->exit -> ambiguous)
     # Track 3: x crosses 0.15 -> 0.35 -> 0.55 then vanishes (partial: entry -> midpoint)
+    # Track 4: single sample at x=0.50 on frame 4 (observed_samples < 2 -> unavailable)
     positions: list[dict[int, tuple[float, float]]] = [
         {1: (0.15, 0.50), 2: (0.85, 0.50), 3: (0.15, 0.45)},
         {1: (0.35, 0.50), 2: (0.65, 0.50), 3: (0.35, 0.45)},
         {1: (0.55, 0.50), 2: (0.45, 0.50), 3: (0.55, 0.45)},
-        {1: (0.85, 0.50), 2: (0.15, 0.50)},
+        {1: (0.85, 0.50), 2: (0.15, 0.50), 4: (0.50, 0.50)},
     ]
 
     evaluator = OperationalEvaluator(shapes, uuid4())
@@ -139,14 +140,18 @@ def test_passage_complete_vs_partial_trips_and_evaluator_parity() -> None:
 
     summary = report["summary"]
     assert summary["gate_mode"] == "configured"
-    assert summary["complete_trips"] == 2
+    assert summary["complete_trip_evidence"] == "available"
+    assert summary["media_seek_supported"] is True
+    assert summary["complete_trips"] == 1
+    assert summary["ambiguous_trips"] == 1
     assert summary["partial_trips"] == 1
+    assert summary["unavailable_trips"] == 1
     assert summary["total_midpoint_passages"] == 3
     assert summary["forward_passages"] == 1
     assert summary["reverse_passages"] == 2
     assert summary["directional_balance"] == pytest.approx((1 - 2) / 3, abs=1e-4)
     assert summary["peak_occupancy"] == 3
-    assert summary["mean_occupancy"] == pytest.approx((3 + 3 + 3 + 2) / 4)
+    assert summary["mean_occupancy"] == pytest.approx((3 + 3 + 3 + 3) / 4)
     assert summary["observed_duration_s"] == pytest.approx(1.5)
     assert summary["passage_rate_per_min"] == pytest.approx(3 / (1.5 / 60))
     assert summary["valid_coverage_pct"] == pytest.approx(100.0)
@@ -167,10 +172,11 @@ def test_passage_complete_vs_partial_trips_and_evaluator_parity() -> None:
     assert by_track[(1, 0)]["entry_time_s"] == pytest.approx(0.5)
     assert by_track[(1, 0)]["midpoint_time_s"] == pytest.approx(1.0)
     assert by_track[(1, 0)]["exit_time_s"] == pytest.approx(1.5)
-    assert by_track[(2, 0)]["trip_status"] == "complete"
+    assert by_track[(2, 0)]["trip_status"] == "ambiguous"
     assert by_track[(2, 0)]["direction"] == "A → B"
     assert by_track[(3, 0)]["trip_status"] == "partial"
     assert by_track[(3, 0)]["exit_time_s"] is None
+    assert by_track[(4, 0)]["trip_status"] == "unavailable"
 
 
 def test_passage_never_bridges_gaps_invalid_frames_or_epoch_resets() -> None:
@@ -196,14 +202,15 @@ def test_passage_never_bridges_gaps_invalid_frames_or_epoch_resets() -> None:
 
     report = evaluate_passage_intelligence(shapes=shapes, gates=gates, frames=observations, revision=1, clock="session_source_aligned")
     assert report["summary"]["complete_trips"] == 0
-    assert report["summary"]["partial_trips"] == 3
+    assert report["summary"]["partial_trips"] == 2
+    assert report["summary"]["unavailable_trips"] == 1
     assert report["series"][2]["valid"] is False
     assert report["series"][2]["occupancy"] is None
-    assert all(row["trip_status"] == "partial" and row["gap_interrupted"] for row in report["tracks"])
+    assert all(row["trip_status"] in {"partial", "unavailable"} and row["gap_interrupted"] for row in report["tracks"])
 
 
 def test_implicit_line_fallback_never_fabricates_complete_trips() -> None:
-    """Single-role/implicit lines can count midpoint crossings but never complete origin-to-exit trips."""
+    """Single-role/implicit lines can count midpoint crossings but trip evidence remains unavailable."""
     midpoint = Shape(id=uuid4(), name="Bridge line", kind="line", points=[(0.5, 0.2), (0.5, 0.8)])
     observations = [
         PassageObservation(ordinal=1, epoch=0, seconds=0.0, media_us=0, step=1, max_gap=0.5, points={7: (0.7, 0.5)}, valid=True),
@@ -211,10 +218,100 @@ def test_implicit_line_fallback_never_fabricates_complete_trips() -> None:
     ]
     report = evaluate_passage_intelligence(shapes=[midpoint], gates=None, frames=observations, revision=1, clock="media_pts")
     assert report["summary"]["gate_mode"] == "implicit_lines"
+    assert report["summary"]["complete_trip_evidence"] == "unavailable"
     assert report["summary"]["total_midpoint_passages"] == 1
     assert report["summary"]["forward_passages"] == 1
     assert report["summary"]["complete_trips"] == 0
-    assert report["summary"]["partial_trips"] == 1
+    assert report["summary"]["unavailable_trips"] == 1
+
+
+def test_filter_before_pagination_and_immutable_gate_history(
+    secured: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """Filtering precedes pagination/truncation, CSV exports all rows, and gate history is append-only."""
+    from crowdflow_dna.api.passage_intelligence import filter_passage_tracks, job_passage_observations
+
+    entry, midpoint, exit_gate, _ = _gate_shapes()
+    shapes = [entry, midpoint, exit_gate]
+    gates = PassageGateChange(expected_revision=1, entry_ids=[entry.id], midpoint_ids=[], exit_ids=[exit_gate.id])
+    # 10 partial tracks first, then track 99 traverses Entry -> Exit last
+    obs: list[PassageObservation] = [
+        PassageObservation(
+            ordinal=1, epoch=0, seconds=0.0, media_us=0, step=1, max_gap=0.8,
+            points={i: (0.15, 0.5) for i in range(1, 11)} | {99: (0.15, 0.5)}, valid=True,
+        ),
+        PassageObservation(
+            ordinal=2, epoch=0, seconds=0.4, media_us=400_000, step=1, max_gap=0.8,
+            points={i: (0.30, 0.5) for i in range(1, 11)} | {99: (0.85, 0.5)}, valid=True,
+        ),
+    ]
+    report = evaluate_passage_intelligence(shapes=shapes, gates=gates, frames=obs, revision=1, clock="media_pts")
+    paged_filtered = filter_passage_tracks(report, trip_status="complete", limit=3, offset=0)
+    assert [row["track_id"] for row in paged_filtered["tracks"]] == [99]
+    assert paged_filtered["total_matching"] == 1
+    assert paged_filtered["total_tracks"] == 11
+
+    # Reused M9.8B upload_frames mapping omits ambiguous duplicate-mapped VFR ordinals and missing timestamps
+    media = MediaIndex(ImageSize(width=100, height=100), (0, 44_000, 91_000, 151_000), (1, 2, 2, 3, 4))
+    res = InferenceResultDTO(
+        metadata=VideoMetadataDTO(width=100, height=100, fps=25, frame_count=4, sample_rate=1),
+        timeline=[TimelineEntryDTO(frame_index=i, source_frame_index=i + 1, timestamp_s=s)
+                  for i, s in enumerate((0.0, 0.04, 0.08, None, 0.16))],
+    )
+    vfr_obs, vfr_clock = job_passage_observations(res, [], media)
+    assert vfr_clock == "media_pts"
+    assert [(o.ordinal, o.media_us) for o in vfr_obs] == [(1, 0), (4, 151_000)]
+
+    # Verify append-only gate configuration history via API
+    manager = get_job_manager()
+    clip = tmp_path / "gatehist.mp4"
+    clip.touch()
+    job = manager.submit_job(str(clip), owner="operator-a", task_fn=lambda *_, **__: InferenceResultDTO(
+        timeline=[TimelineEntryDTO(frame_index=0, source_frame_index=1, timestamp_s=0.0)],
+        metadata=VideoMetadataDTO(width=100, height=100, fps=10, frame_count=1, duration_seconds=0.1, sample_rate=1),
+    ))
+    for _ in range(100):
+        if manager.get_job(job.job_id).status.value == "completed":
+            break
+        time.sleep(0.01)
+    store = security_store()
+    store.claim("job", job.job_id, "operator-a")
+    auth = _login(secured, "operator-a")
+    rev = store.operations.revise("job", job.job_id, "operator-a", GeometryChange(expected_revision=None, shapes=shapes))
+    g1 = secured.put(
+        f"/api/operations/job/{job.job_id}/passage-gates",
+        headers=auth,
+        json={"expected_revision": rev["revision"], "entry_ids": [str(entry.id)], "midpoint_ids": [], "exit_ids": [str(exit_gate.id)]},
+    )
+    assert g1.status_code == 200
+    assert g1.json()["gate_revision"] == 1
+    g2 = secured.put(
+        f"/api/operations/job/{job.job_id}/passage-gates",
+        headers=auth,
+        json={
+            "expected_revision": rev["revision"],
+            "expected_gate_revision": 1,
+            "entry_ids": [str(entry.id)],
+            "midpoint_ids": [str(midpoint.id)],
+            "exit_ids": [str(exit_gate.id)],
+        },
+    )
+    assert g2.status_code == 200
+    assert g2.json()["gate_revision"] == 2
+    assert secured.put(
+        f"/api/operations/job/{job.job_id}/passage-gates",
+        headers=auth,
+        json={
+            "expected_revision": rev["revision"],
+            "expected_gate_revision": 1,
+            "entry_ids": [],
+            "midpoint_ids": [str(midpoint.id)],
+            "exit_ids": [],
+        },
+    ).status_code == 409
+    hist = secured.get(f"/api/operations/job/{job.job_id}/passage-gates", params={"history": True})
+    assert hist.status_code == 200
+    assert [row["gate_revision"] for row in hist.json()["history"]] == [1, 2]
 
 
 def test_passage_api_routes_gates_filtering_csv_security_and_deletion(

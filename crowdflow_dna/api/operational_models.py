@@ -178,6 +178,7 @@ class PassageGateChange(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(ge=1)
+    expected_gate_revision: int | None = Field(default=None, ge=1)
     entry_ids: list[UUID] = Field(default_factory=list, max_length=12)
     midpoint_ids: list[UUID] = Field(default_factory=list, max_length=12)
     exit_ids: list[UUID] = Field(default_factory=list, max_length=12)

@@ -166,8 +166,21 @@
 }
 .m98d-pill.complete { background: var(--green-soft, #e4f7f0); color: var(--green, #1da87a); }
 .m98d-pill.partial { background: var(--amber-soft, #fff4dc); color: var(--amber, #e49a20); }
-.m98d-pill.gap { background: var(--red-soft, #ffebee); color: var(--red, #d94a5c); }
+.m98d-pill.ambiguous { background: var(--primary-soft, #eeedff); color: var(--primary, #655cf6); }
+.m98d-pill.unavailable, .m98d-pill.gap { background: var(--red-soft, #ffebee); color: var(--red, #d94a5c); }
 .m98d-table-note { margin: .45rem .65rem; font-size: .76rem; color: var(--muted, #69758d); }
+.m98d-chart.is-static { cursor: default; }
+.m98d-gates-disclosure summary {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem;
+  cursor: pointer; list-style: none; font-size: .88rem; color: var(--text, #172033);
+}
+.m98d-gates-disclosure summary span { font-size: .78rem; color: var(--muted, #69758d); }
+.m98d-disclosure-body { padding-top: .55rem; border-top: 1px solid var(--line, #e1e7f0); }
+.m98d-card-sub { display: grid; gap: .6rem; min-width: 0; align-content: start; }
+.m98d-pager {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem;
+  padding: .35rem .65rem; border-top: 1px solid var(--line, #e1e7f0); background: var(--surface-soft, #f7f9fd);
+}
 @media (max-width: 960px) {
   .m98d-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .m98d-grid { grid-template-columns: 1fr; }

@@ -3,9 +3,11 @@ import { operationalPath, operationalPut, type Artifact } from './operationalArc
 import type { Shape } from './operations';
 
 export type PassageGateRole = 'entry' | 'midpoint' | 'exit';
+export type TripStatus = 'complete' | 'partial' | 'ambiguous' | 'unavailable';
 
 export interface PassageGateConfig {
   revision: number | null;
+  gate_revision?: number | null;
   entry_ids: string[];
   midpoint_ids: string[];
   exit_ids: string[];
@@ -13,9 +15,12 @@ export interface PassageGateConfig {
 
 export interface PassageSummary {
   revision: number | null;
+  gate_revision?: number | null;
   clock: string;
   gate_mode: 'configured' | 'implicit_lines' | 'no_gates';
   configured_roles: PassageGateRole[];
+  complete_trip_evidence: 'available' | 'unavailable';
+  media_seek_supported: boolean;
   mean_occupancy: number;
   peak_occupancy: number;
   peak_occupancy_time_s: number | null;
@@ -27,6 +32,8 @@ export interface PassageSummary {
   passage_rate_per_min: number | null;
   complete_trips: number;
   partial_trips: number;
+  ambiguous_trips: number;
+  unavailable_trips: number;
   forward_passages: number;
   reverse_passages: number;
   directional_balance: number | null;
@@ -34,6 +41,8 @@ export interface PassageSummary {
   analyzed_observations: number;
   valid_observations: number;
   valid_coverage_pct: number;
+  total_series_observations?: number;
+  series_downsampled?: boolean;
 }
 
 export interface PassageZoneSummary {
@@ -73,10 +82,11 @@ export interface PassageSeriesPoint {
 }
 
 export interface PassageTrackRecord {
+  trip_id?: string;
   track_id: number;
   epoch: number;
   segment_index: number;
-  trip_status: 'complete' | 'partial';
+  trip_status: TripStatus;
   direction: 'A → B' | 'B → A' | 'mixed' | 'none';
   entry_time_s: number | null;
   midpoint_time_s: number | null;
@@ -101,18 +111,31 @@ export interface PassageReport {
   lines: PassageLineSummary[];
   series: PassageSeriesPoint[];
   tracks: PassageTrackRecord[];
+  total_tracks?: number;
+  total_matching?: number;
   truncated: boolean;
   filtered_count?: number;
+  limit?: number | null;
+  offset?: number;
 }
 
 export interface PassageFilters {
   zoneId?: string;
   direction?: 'A → B' | 'B → A' | 'mixed' | 'none' | '';
-  tripStatus?: 'complete' | 'partial' | '';
+  tripStatus?: TripStatus | '';
   trackId?: string;
+  limit?: number;
+  offset?: number;
 }
 
-function buildFilterQuery(filters?: PassageFilters): string {
+export interface SelectedTrackIdentity {
+  track_id: number;
+  epoch?: number;
+  segment_index?: number;
+  generation?: number;
+}
+
+function buildFilterQuery(filters?: PassageFilters, includePagination = true): string {
   if (!filters) return '';
   const params = new URLSearchParams();
   if (filters.zoneId) params.set('zone_id', filters.zoneId);
@@ -120,6 +143,10 @@ function buildFilterQuery(filters?: PassageFilters): string {
   if (filters.tripStatus) params.set('trip_status', filters.tripStatus);
   const parsed = filters.trackId?.trim();
   if (parsed && /^\d+$/.test(parsed)) params.set('track_id', parsed);
+  if (includePagination) {
+    if (filters.limit != null) params.set('limit', String(filters.limit));
+    if (filters.offset != null && filters.offset > 0) params.set('offset', String(filters.offset));
+  }
   const query = params.toString();
   return query ? `?${query}` : '';
 }
@@ -129,18 +156,24 @@ export function fetchPassageReport(
   filters?: PassageFilters,
   signal?: AbortSignal,
 ): Promise<PassageReport> {
-  return apiClient.get<PassageReport>(operationalPath(artifact) + '/passage' + buildFilterQuery(filters), signal);
+  return apiClient.get<PassageReport>(operationalPath(artifact) + '/passage' + buildFilterQuery(filters, true), signal);
 }
 
 export function savePassageGates(
   artifact: Artifact,
-  payload: { expected_revision: number; entry_ids: string[]; midpoint_ids: string[]; exit_ids: string[] },
+  payload: {
+    expected_revision: number;
+    expected_gate_revision?: number | null;
+    entry_ids: string[];
+    midpoint_ids: string[];
+    exit_ids: string[];
+  },
 ): Promise<PassageGateConfig> {
   return operationalPut<PassageGateConfig>(operationalPath(artifact) + '/passage-gates', payload);
 }
 
 export function passageCsvUrl(artifact: Artifact, filters?: PassageFilters): string {
-  return buildUrl(operationalPath(artifact) + '/passage.csv' + buildFilterQuery(filters));
+  return buildUrl(operationalPath(artifact) + '/passage.csv' + buildFilterQuery(filters, false));
 }
 
 export function shapeRoleFor(id: string, gates?: PassageGateConfig | null): PassageGateRole | '' {
@@ -182,15 +215,17 @@ export function directionalBalanceLabel(balance: number | null): string {
   return balance > 0 ? `A → B dominant (+${Math.round(balance * 100)}%)` : `B → A dominant (${Math.round(balance * 100)}%)`;
 }
 
+export function pointTimeSeconds(point: PassageSeriesPoint): number {
+  const mediaUs = point.media_us;
+  return mediaUs != null ? mediaUs / 1e6 : point.seconds;
+}
+
 export function nearestSeriesIndex(series: readonly PassageSeriesPoint[], currentTimeS: number): number {
   if (!series.length) return -1;
   let bestIndex = 0;
-  const firstMedia = series[0].media_us;
-  let bestDelta = Math.abs((firstMedia != null ? firstMedia / 1e6 : series[0].seconds) - currentTimeS);
+  let bestDelta = Math.abs(pointTimeSeconds(series[0]) - currentTimeS);
   for (let i = 1; i < series.length; i++) {
-    const media = series[i].media_us;
-    const t = media != null ? media / 1e6 : series[i].seconds;
-    const delta = Math.abs(t - currentTimeS);
+    const delta = Math.abs(pointTimeSeconds(series[i]) - currentTimeS);
     if (delta < bestDelta) {
       bestDelta = delta;
       bestIndex = i;
@@ -202,13 +237,15 @@ export function nearestSeriesIndex(series: readonly PassageSeriesPoint[], curren
 export interface SegmentedPathResult {
   paths: string[];
   gapIntervals: Array<{ startX: number; endX: number }>;
+  minTimeS: number;
+  maxTimeS: number;
+  xAtTime: (timeSeconds: number) => number;
   xScale: (index: number) => number;
 }
 
 /**
- * Build contiguous SVG polyline paths broken explicitly across invalid frames
- * or epoch/cadence discontinuities so unobserved intervals are shown as gaps,
- * never interpolated as zero values.
+ * Build contiguous SVG polyline paths scaled strictly by actual observation timestamps
+ * (rather than array indices) and broken across invalid frames or discontinuities.
  */
 export function segmentedLinePaths(
   series: readonly PassageSeriesPoint[],
@@ -221,8 +258,17 @@ export function segmentedLinePaths(
 ): SegmentedPathResult {
   const innerW = Math.max(1, width - padX * 2);
   const innerH = Math.max(1, height - padY * 2);
+  const minTimeS = series.length ? pointTimeSeconds(series[0]) : 0;
+  const maxTimeS = series.length ? pointTimeSeconds(series[series.length - 1]) : 0;
+  const span = maxTimeS - minTimeS;
+
+  const xAtTime = (timeSeconds: number) => {
+    if (span <= 0) return padX + innerW / 2;
+    const clamped = Math.max(minTimeS, Math.min(maxTimeS, timeSeconds));
+    return padX + ((clamped - minTimeS) / span) * innerW;
+  };
   const xScale = (index: number) =>
-    series.length <= 1 ? padX + innerW / 2 : padX + (index / (series.length - 1)) * innerW;
+    series[index] ? xAtTime(pointTimeSeconds(series[index])) : padX + innerW / 2;
   const safeMax = Math.max(1, maxValue);
   const yScale = (value: number) => padY + innerH - (Math.max(0, value) / safeMax) * innerH;
 
@@ -259,10 +305,10 @@ export function segmentedLinePaths(
     const command = current.length === 0 ? `M ${x.toFixed(1)} ${yScale(value).toFixed(1)}` : `L ${x.toFixed(1)} ${yScale(value).toFixed(1)}`;
     current.push(command);
   }
-  if (gapStart !== null) {
+  if (gapStart !== null && series.length > 0) {
     gapIntervals.push({ startX: gapStart, endX: xScale(series.length - 1) });
   }
   if (current.length) paths.push(current.join(' '));
 
-  return { paths, gapIntervals, xScale };
+  return { paths, gapIntervals, minTimeS, maxTimeS, xAtTime, xScale };
 }

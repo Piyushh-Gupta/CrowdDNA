@@ -81,7 +81,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   keepFallbackVideo?: boolean;
   synchronized?: boolean;
   sourceOverlay?: (trackingVisible: boolean) => ReactNode;
-  onTelemetryChange?: (telemetry: OperationalTelemetry) => void;
+  onTelemetryChange?: (telemetry: OperationalTelemetry, ready: boolean) => void;
 }) {
   const [visible, setVisible] = useState<Layer[]>(['Tracking', 'Zones']);
   const [paused, setPaused] = useState(false);
@@ -95,13 +95,13 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const [restricted, setRestricted] = useState(false);
   const [message, setMessage] = useState('');
   const [telemetry, setTelemetry] = useState<OperationalTelemetry>({});
-  useEffect(() => {
-    onTelemetryChange?.(telemetry);
-  }, [telemetry, onTelemetryChange]);
   const [readVersion, setReadVersion] = useState(0);
   const revisionFloor = useRef(0);
   const [revision, setRevision] = useState<GeometryRevision | null>(null);
   const [ready, setReady] = useState(false);
+  useEffect(() => {
+    onTelemetryChange?.(telemetry, ready);
+  }, [telemetry, ready, onTelemetryChange]);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [x, setX] = useState('50');

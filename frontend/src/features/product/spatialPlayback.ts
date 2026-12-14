@@ -243,10 +243,18 @@ export function useSpatialPlayback(
         paint(last);
       }
     };
+    const onLoadedData = () => {
+      if (disposed || media.seeking || last !== undefined || media.readyState < 2) return;
+      last = Math.round(media.currentTime * 1_000_000);
+      confirmed = last;
+      paint(last);
+    };
     media.addEventListener('seeking', reset);
     media.addEventListener('emptied', reset);
     media.addEventListener('seeked', seeked);
+    media.addEventListener('loadeddata', onLoadedData);
     schedule();
+    onLoadedData();
     return () => {
       disposed = true;
       controller.seek();
@@ -254,6 +262,7 @@ export function useSpatialPlayback(
       media.removeEventListener('seeking', reset);
       media.removeEventListener('emptied', reset);
       media.removeEventListener('seeked', seeked);
+      media.removeEventListener('loadeddata', onLoadedData);
     };
   }, [kind, id, ref]);
 }

@@ -1,9 +1,11 @@
 """Authenticated geometry, measurements, notes and evidence for existing artifacts."""
 
 import io
+from collections import OrderedDict
 from pathlib import Path
 from sqlite3 import IntegrityError
-from typing import Literal
+from threading import Lock
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -270,6 +272,20 @@ def evidence(incident: UUID, scope: tuple[str, str, Identity] = Depends(_scope))
     return Response(image, media_type="image/jpeg")
 
 
+_PASSAGE_CACHE_LIMIT = 12
+_passage_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_passage_cache_lock = Lock()
+
+
+def _safe_sig(path: Path | None) -> tuple[int, int, int] | None:
+    if path is None:
+        return None
+    try:
+        return signature(path)
+    except (ArchiveUnavailable, OSError):
+        return None
+
+
 def _passage_report(
     kind: str,
     artifact: str,
@@ -279,13 +295,15 @@ def _passage_report(
     direction: str | None = None,
     trip_status: str | None = None,
     track_id: int | None = None,
-    max_tracks: int = 2000,
+    limit: int | None = 200,
+    offset: int = 0,
 ) -> dict:
     store = security_store().operations
     active = store.latest(kind, artifact)
     shapes = [Shape.model_validate(item) for item in active["shapes"]] if active else []
     revision = active["revision"] if active else None
     gates = store.passage_gates(kind, artifact, revision) if revision is not None else None
+    gate_revision = gates.get("gate_revision") if gates else None
 
     try:
         if kind == "job":
@@ -294,37 +312,80 @@ def _passage_report(
             result = job.result
             if result is None or not result.timeline:
                 raise HTTPException(409, "Completed analyzed observations are required.")
-            media = None
             storage = manager._storage_dir
+            source_path: Path | None = None
             if result.source_video_path and storage is not None:
-                path = Path(result.source_video_path).absolute()
-                if path.parent == storage.resolve() / artifact and path.name.lower() in {"source.mp4", "source.avi"}:
+                candidate = Path(result.source_video_path).absolute()
+                if candidate.parent == storage.resolve() / artifact and candidate.name.lower() in {"source.mp4", "source.avi"}:
+                    source_path = candidate
+            mot_path = storage.resolve() / artifact / "predictions_mot.txt" if storage is not None else None
+            content_sig = (_safe_sig(source_path), _safe_sig(mot_path), len(result.timeline))
+            cache_key = (kind, artifact, revision, gate_revision, content_sig)
+            with _passage_cache_lock:
+                report = _passage_cache.get(cache_key)
+                if report is not None:
+                    _passage_cache.move_to_end(cache_key)
+            if report is None:
+                media = None
+                if source_path is not None:
                     try:
-                        media = media_index(path, signature(path), upload=True)
+                        media = media_index(source_path, signature(source_path), upload=True)
                     except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
                         media = None
-            frames, clock = job_passage_observations(result, _resolved_mot_rows(job, manager), media)
+                frames, clock = job_passage_observations(
+                    result,
+                    _resolved_mot_rows(job, manager),
+                    media,
+                    artifact=UUID(artifact),
+                )
+                report = evaluate_passage_intelligence(
+                    shapes=shapes,
+                    gates=gates,
+                    frames=frames,
+                    revision=revision,
+                    clock=clock,
+                    max_tracks=None,
+                )
+                with _passage_cache_lock:
+                    _passage_cache[cache_key] = report
+                    _passage_cache.move_to_end(cache_key)
+                    while len(_passage_cache) > _PASSAGE_CACHE_LIMIT:
+                        _passage_cache.popitem(last=False)
         else:
             _require_local(request)
             root = _recording(UUID(artifact))
-            if not (root / "session.json").is_file() or not (root / "observations.jsonl").is_file():
+            session_file = root / "session.json"
+            obs_file = root / "observations.jsonl"
+            if not session_file.is_file() or not obs_file.is_file():
                 raise HTTPException(404, "Recording is unavailable.")
-            media = None
             recording_mp4 = root / "recording.mp4"
-            if recording_mp4.is_file():
-                try:
-                    media = media_index(recording_mp4, signature(recording_mp4), upload=False)
-                except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
-                    media = None
-            frames, clock = recording_passage_observations(root, media)
-        report = evaluate_passage_intelligence(
-            shapes=shapes,
-            gates=gates,
-            frames=frames,
-            revision=revision,
-            clock=clock,
-            max_tracks=max_tracks,
-        )
+            content_sig = (_safe_sig(session_file), _safe_sig(obs_file), _safe_sig(recording_mp4))
+            cache_key = (kind, artifact, revision, gate_revision, content_sig)
+            with _passage_cache_lock:
+                report = _passage_cache.get(cache_key)
+                if report is not None:
+                    _passage_cache.move_to_end(cache_key)
+            if report is None:
+                media = None
+                if recording_mp4.is_file():
+                    try:
+                        media = media_index(recording_mp4, signature(recording_mp4), upload=False)
+                    except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
+                        media = None
+                frames, clock = recording_passage_observations(root, media, artifact=UUID(artifact))
+                report = evaluate_passage_intelligence(
+                    shapes=shapes,
+                    gates=gates,
+                    frames=frames,
+                    revision=revision,
+                    clock=clock,
+                    max_tracks=None,
+                )
+                with _passage_cache_lock:
+                    _passage_cache[cache_key] = report
+                    _passage_cache.move_to_end(cache_key)
+                    while len(_passage_cache) > _PASSAGE_CACHE_LIMIT:
+                        _passage_cache.popitem(last=False)
     except OperationalConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except (OSError, KeyError, TypeError, ValueError):
@@ -336,6 +397,8 @@ def _passage_report(
         direction=direction,
         trip_status=trip_status,
         track_id=track_id,
+        limit=limit,
+        offset=offset,
     )
 
 
@@ -344,8 +407,10 @@ def passage(
     request: Request,
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
-    trip_status: Literal["complete", "partial"] | None = Query(default=None),
+    trip_status: Literal["complete", "partial", "ambiguous", "unavailable"] | None = Query(default=None),
     track_id: int | None = Query(default=None, ge=0),
+    limit: int = Query(default=200, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
     scope: tuple[str, str, Identity] = Depends(_scope),
 ) -> dict:
     """Evaluate authoritative passage KPIs, time series, and track journeys for an owned artifact."""
@@ -358,7 +423,24 @@ def passage(
         direction=direction,
         trip_status=trip_status,
         track_id=track_id,
+        limit=limit,
+        offset=offset,
     )
+
+
+@router.get("/{kind}/{artifact}/passage-gates")
+def read_passage_gates(
+    history: bool = False,
+    revision: int | None = Query(default=None, ge=1),
+    scope: tuple[str, str, Identity] = Depends(_scope),
+) -> dict:
+    """Read active or historical immutable passage gate role assignments."""
+    kind, artifact, _ = scope
+    store = security_store().operations
+    active = store.passage_gates(kind, artifact, revision)
+    if history:
+        return {"active": active, "history": store.passage_gate_history(kind, artifact, revision)}
+    return active or {"revision": revision, "gate_revision": None, "entry_ids": [], "midpoint_ids": [], "exit_ids": []}
 
 
 @router.put("/{kind}/{artifact}/passage-gates")
@@ -367,7 +449,7 @@ def save_passage_gates(
     request: Request,
     scope: tuple[str, str, Identity] = Depends(_scope),
 ) -> dict:
-    """Bind entry, midpoint, and exit passage gate roles to the active geometry revision."""
+    """Append an immutable entry, midpoint, and exit gate configuration for the active revision."""
     kind, artifact, identity = scope
     if kind == "live":
         _require_local(request)
@@ -384,11 +466,11 @@ def export_passage_csv(
     request: Request,
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
-    trip_status: Literal["complete", "partial"] | None = Query(default=None),
+    trip_status: Literal["complete", "partial", "ambiguous", "unavailable"] | None = Query(default=None),
     track_id: int | None = Query(default=None, ge=0),
     scope: tuple[str, str, Identity] = Depends(_scope),
 ) -> Response:
-    """Export filtered authoritative track passage rows and provenance metadata as CSV."""
+    """Export all filtered authoritative track passage rows and provenance metadata as CSV."""
     kind, artifact, _ = scope
     report = _passage_report(
         kind,
@@ -398,7 +480,8 @@ def export_passage_csv(
         direction=direction,
         trip_status=trip_status,
         track_id=track_id,
-        max_tracks=20_000,
+        limit=None,
+        offset=0,
     )
     csv_body = passage_to_csv(report, kind=kind, artifact=artifact)
     return Response(

@@ -4,6 +4,7 @@ import {
   autoAssignOrderedLineGates,
   directionalBalanceLabel,
   nearestSeriesIndex,
+  passageCsvUrl,
   segmentedLinePaths,
   shapeRoleFor,
   type PassageGateConfig,
@@ -12,19 +13,30 @@ import {
 import type { Shape } from './operations';
 
 describe('passageAnalytics helpers', () => {
-  it('breaks SVG polylines across invalid observations and non-contiguous gaps', () => {
+  it('maps SVG polylines by actual observation timestamps and breaks across gaps', () => {
     const series: PassageSeriesPoint[] = [
       { ordinal: 1, epoch: 0, seconds: 0.0, media_us: 0, valid: true, contiguous: false, occupancy: 4, midpoint_passages: 0, cumulative_passages: 0, a_to_b: 0, b_to_a: 0, zone_occupancy: {} },
-      { ordinal: 2, epoch: 0, seconds: 0.5, media_us: 500_000, valid: true, contiguous: true, occupancy: 6, midpoint_passages: 1, cumulative_passages: 1, a_to_b: 1, b_to_a: 0, zone_occupancy: {} },
-      { ordinal: 3, epoch: 0, seconds: 1.0, media_us: 1_000_000, valid: false, contiguous: false, occupancy: null, midpoint_passages: 0, cumulative_passages: 1, a_to_b: 0, b_to_a: 0, zone_occupancy: {} },
-      { ordinal: 4, epoch: 1, seconds: 2.0, media_us: 2_000_000, valid: true, contiguous: false, occupancy: 8, midpoint_passages: 2, cumulative_passages: 3, a_to_b: 2, b_to_a: 0, zone_occupancy: {} },
-      { ordinal: 5, epoch: 1, seconds: 2.5, media_us: 2_500_000, valid: true, contiguous: true, occupancy: 8, midpoint_passages: 0, cumulative_passages: 3, a_to_b: 0, b_to_a: 0, zone_occupancy: {} },
+      { ordinal: 2, epoch: 0, seconds: 1.0, media_us: 1_000_000, valid: true, contiguous: true, occupancy: 6, midpoint_passages: 1, cumulative_passages: 1, a_to_b: 1, b_to_a: 0, zone_occupancy: {} },
+      { ordinal: 3, epoch: 0, seconds: 2.0, media_us: 2_000_000, valid: false, contiguous: false, occupancy: null, midpoint_passages: 0, cumulative_passages: 1, a_to_b: 0, b_to_a: 0, zone_occupancy: {} },
+      { ordinal: 4, epoch: 1, seconds: 9.0, media_us: 9_000_000, valid: true, contiguous: false, occupancy: 8, midpoint_passages: 2, cumulative_passages: 3, a_to_b: 2, b_to_a: 0, zone_occupancy: {} },
+      { ordinal: 5, epoch: 1, seconds: 10.0, media_us: 10_000_000, valid: true, contiguous: true, occupancy: 8, midpoint_passages: 0, cumulative_passages: 3, a_to_b: 0, b_to_a: 0, zone_occupancy: {} },
     ];
 
     const result = segmentedLinePaths(series, 420, 140, 10, 10, 10, pt => pt.occupancy);
     expect(result.paths).toHaveLength(2);
     expect(result.gapIntervals).toHaveLength(1);
-    expect(nearestSeriesIndex(series, 1.9)).toBe(3);
+    // Non-uniform time mapping: t=1s should sit at 10% of inner width (10 + 0.1*400 = 50), not array index 25% (110).
+    expect(result.xScale(1)).toBeCloseTo(50, 1);
+    expect(result.xAtTime(5.0)).toBeCloseTo(210, 1);
+    expect(nearestSeriesIndex(series, 8.7)).toBe(3);
+
+    const csv = passageCsvUrl(
+      { kind: 'job', id: 'j1' },
+      { tripStatus: 'ambiguous', limit: 120, offset: 240 },
+    );
+    expect(csv).toContain('trip_status=ambiguous');
+    expect(csv).not.toContain('limit=');
+    expect(csv).not.toContain('offset=');
   });
 
   it('keeps gate role assignments mutually exclusive across shapes', () => {
