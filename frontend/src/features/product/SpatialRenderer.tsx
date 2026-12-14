@@ -269,7 +269,7 @@ export default function SpatialRenderer({ frame, twin }: { frame: SpatialViewFra
   return <div className={expanded ? 'm98-renderer m98-expanded' : 'm98-renderer'} ref={renderer}>
     <div className="m98-scene-heading">
       <div><h3>{schematic ? twin?.title ?? NEUTRAL_LAYOUT.title : 'Ground-plane view'}</h3>
-        <p className="m98-spatial-label">{plane?.label ?? (scene ? 'Calibration unavailable' : 'Waiting for synchronized footage')}{frame?.liveClock ? ` · Clock: ${frame.liveClock}` : ''}</p></div>
+        <p className="m98-spatial-label">{frame?.calibrationStatus === 'calibration_rejected' ? 'Calibration invalid · schematic fallback' : (plane?.label ?? (scene ? 'Calibration unavailable' : 'Waiting for synchronized footage'))}{frame?.liveClock ? ` · Clock: ${frame.liveClock}` : ''}</p></div>
       <div className="m98-spatial-tools" aria-label="Camera controls">
         <button className="btn btn-secondary" type="button" onClick={() => { setPan(false); move('reset'); }}>Orbit 3D</button>
         <button className="btn btn-secondary" type="button" onClick={() => move('top')}>Top down</button>

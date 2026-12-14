@@ -236,11 +236,16 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
     if item is None or not _subscribers.acquire(blocking=False):
         await socket.close(code=1013)
         return
+    notify = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    item.subscribe(loop, notify)
+    recv_task: asyncio.Task[Any] | None = None
     try:
         await socket.accept()
         version = -1
         token = token_for(socket)
         next_session_check = time.monotonic() + 1
+        recv_task = asyncio.create_task(socket.receive())
         while True:
             now = time.monotonic()
             if now >= next_session_check:
@@ -248,6 +253,7 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
                     await socket.close(code=1008)
                     return
                 next_session_check = now + 1
+            notify.clear()
             summary = item.snapshot(include_frame=False)
             if summary["version"] != version:
                 packet = item.snapshot()
@@ -261,17 +267,36 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
                     "fresh": observation["fresh"] if observation else False,
                 }
             await asyncio.wait_for(socket.send_json(packet), timeout=1.0)
-            try:
-                incoming = await asyncio.wait_for(socket.receive(), timeout=0.1)
+            if item.snapshot(include_frame=False)["version"] != version:
+                continue
+            wait_task = asyncio.create_task(notify.wait())
+            done, _ = await asyncio.wait(
+                {recv_task, wait_task},
+                timeout=0.15,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if wait_task not in done:
+                wait_task.cancel()
+                try:
+                    await wait_task
+                except asyncio.CancelledError:
+                    pass
+            if recv_task in done:
+                incoming = recv_task.result()
                 if incoming["type"] == "websocket.disconnect":
                     return
                 await socket.close(code=1008)
                 return
-            except asyncio.TimeoutError:
-                continue
     except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError, OSError):
         return
     finally:
+        item.unsubscribe(loop, notify)
+        if recv_task is not None and not recv_task.done():
+            recv_task.cancel()
+            try:
+                await recv_task
+            except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError, OSError):
+                pass
         _subscribers.release()
 
 

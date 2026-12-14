@@ -44,7 +44,13 @@ export interface PassageSummary {
   valid_observations: number;
   valid_coverage_pct: number;
   total_series_observations?: number;
+  series_limit?: number | null;
   series_downsampled?: boolean;
+  series_window_truncated?: boolean;
+  track_history_limit?: number | null;
+  track_history_truncated?: boolean;
+  track_events_truncated?: number;
+  retained_tracks_count?: number;
 }
 
 export interface PassageZoneSummary {

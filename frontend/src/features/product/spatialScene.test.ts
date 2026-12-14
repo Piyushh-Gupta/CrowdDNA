@@ -194,4 +194,58 @@ describe('spatial renderer evidence', () => {
     expect(reconnecting.liveStatus).toBe('reconnecting');
     expect(reconnecting.history).toEqual([]);
   });
+
+  it('matches backend footpoints duplicate-ID exclusion, non-finite rejection, and fail-closed calibration', () => {
+    const rogueGround = {
+      mode: 'ground_plane' as const,
+      calibration_revision: '22222222-2222-2222-2222-222222222222',
+      image_size: { width: 100, height: 100 },
+      image_controls: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }],
+      ground_controls: [{ x_m: 0, y_m: 0 }, { x_m: 10, y_m: 0 }, { x_m: 10, y_m: 5 }, { x_m: 0, y_m: 5 }],
+    };
+    const proxySnap: LiveSnapshot = {
+      id: '33333333-3333-3333-3333-333333333333',
+      state: 'streaming',
+      source: { id: 'cam2', kind: 'rtsp' },
+      config: { counting_mode: 'discrete_tracking', stale_after_s: 1, interval: 3 },
+      metadata: { width: 100, height: 100, source_fps: 25, calibration: 'IMAGE_PROXY', plane: rogueGround },
+      metrics: { effective_interval: 3 },
+      observation: null,
+      events: [],
+      recording: { enabled: false, exports_ready: false, dropped: 0 },
+    };
+    expect(buildLiveSpatialScene(proxySnap)?.plane).toEqual({ mode: 'schematic' });
+
+    // Degenerate collinear homography under PHYSICAL calibration must fail closed to schematic
+    const degenerateSnap: LiveSnapshot = {
+      ...proxySnap,
+      metadata: {
+        ...proxySnap.metadata,
+        calibration: 'PHYSICAL',
+        plane: {
+          ...rogueGround,
+          ground_controls: [{ x_m: 0, y_m: 0 }, { x_m: 5, y_m: 0 }, { x_m: 10, y_m: 0 }, { x_m: 15, y_m: 0 }],
+        },
+      },
+    };
+    expect(buildLiveSpatialScene(degenerateSnap)?.plane).toEqual({ mode: 'schematic' });
+
+    const obs: Measurement = {
+      observation: 1, source_frame_index: 1, epoch: 1, timestamp_s: 0.0, captured_at: 10,
+      estimated_count: 1, active_tracks: 1, density_map_count: null, density_mode: 'IMAGE_PROXY',
+      density_status: null, physical_density_m2: null, latency_ms: 15, fresh: true, valid: true,
+      regions: [], indicators: [],
+      tracks: [
+        { frame: 1, track_id: 7, x: 10, y: 10, w: 20, h: 40, conf: 0.9 },
+        { frame: 1, track_id: 7, x: 30, y: 10, w: 20, h: 40, conf: 0.8 }, // Duplicate ID 7 -> exclude ALL occurrences
+        { frame: 1, track_id: 8, x: 40, y: 20, w: 20, h: 40, conf: 0 }, // Non-positive conf -> excluded
+        { frame: 1, track_id: 9, x: Number.NaN, y: 20, w: 20, h: 40, conf: 0.9 }, // Non-finite coord -> excluded
+        { frame: 1, track_id: 10, x: 50, y: 20, w: 20, h: 40, conf: 0.85 }, // Valid unique ID
+      ],
+    };
+    const res = advanceLiveSpatialView(null, proxySnap, obs, true, 100);
+    expect(res.calibrationStatus).toBe('image_proxy');
+    expect(res.selection?.[0].observation.tracks.map(t => t.track_id)).toEqual([10]);
+    expect(res.selection?.[0].boxes.map(b => b.track_id)).toEqual([10]);
+  });
 });

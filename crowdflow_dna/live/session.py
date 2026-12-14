@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -56,7 +57,26 @@ class LiveSession:
         self._counters: dict[str, Any] = {}
         self._observation_at: float | None = None
         self._observation_sink = observation_sink
+        self._watchers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self.operational_analysis: LiveOperationalAnalysis | None = None
+
+    def subscribe(self, loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
+        """Register a WebSocket coroutine wake-up event for immediate snapshot delivery."""
+        with self._lock:
+            self._watchers.add((loop, event))
+
+    def unsubscribe(self, loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
+        """Unregister a WebSocket wake-up event."""
+        with self._lock:
+            self._watchers.discard((loop, event))
+
+    def _notify_watchers(self) -> None:
+        for loop, event in tuple(self._watchers):
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(event.set)
+                except RuntimeError:
+                    pass
 
     def _state_change(self, state: str, detail: str | None = None) -> None:
         with self._lock:
@@ -70,6 +90,7 @@ class LiveSession:
                 self._observation_at = None
             self._events.append({"type": "session", "state": state, "at": time.time(), "detail": detail})
             self._version += 1
+            self._notify_watchers()
 
     def update(self, settings: SessionConfig, source: Source) -> None:
         """Replace settings before the session starts."""
@@ -79,6 +100,7 @@ class LiveSession:
             self.settings = settings
             self.source = source
             self._version += 1
+            self._notify_watchers()
 
     def start(self) -> None:
         """Acquire the shared inference slot and launch the session."""
@@ -240,11 +262,20 @@ class LiveSession:
                 ).model_dump(mode="json")
         if self._stop.is_set():
             return
-        pipeline = CrowdFlowPipeline(
-            counting_mode=settings.counting_mode, calibration_config=calibration, tracker_type="botsort",
-        )
-        reasons: list[str] = []
-        graph, nominal_fps = pipeline._prepare_analysis(metadata, reasons, live=True)
+        prestarted_capture: Capture | None = None
+        if source.kind in {"rtsp", "http", "webcam"} and self._resumed.is_set():
+            prestarted_capture = Capture(source, metadata, settings.interval)
+            prestarted_capture.start()
+        try:
+            pipeline = CrowdFlowPipeline(
+                counting_mode=settings.counting_mode, calibration_config=calibration, tracker_type="botsort",
+            )
+            reasons: list[str] = []
+            graph, nominal_fps = pipeline._prepare_analysis(metadata, reasons, live=True)
+        except Exception:
+            if prestarted_capture is not None:
+                prestarted_capture.close()
+            raise
         timestamp_origin = "nominal_file_grid" if metadata.get("sample_in_decoder") else "frame_receipt"
         if self.operational_analysis is not None:
             self.operational_analysis.set_clock_name(
@@ -279,8 +310,12 @@ class LiveSession:
         previous_row: dict[str, Any] | None = None
         observations = ObservationEvents(settings.persistence_s, settings.hysteresis_s, settings.cooldown_s)
         while not self._stop.is_set():
-            if not self._resumed.wait(0.05):
-                continue
+            if self._stop.is_set() or not self._resumed.is_set():
+                if prestarted_capture is not None:
+                    prestarted_capture.close()
+                    prestarted_capture = None
+                if not self._resumed.wait(0.05):
+                    continue
             with self._lock:
                 if self._stop.is_set() or not self._resumed.is_set():
                     continue
@@ -289,7 +324,13 @@ class LiveSession:
                     previous_row = None
                     analyzed_at.clear()
                     self._pause_reset = False
-            capture = Capture(source, metadata, interval)
+            if prestarted_capture is not None:
+                capture = prestarted_capture
+                prestarted_capture = None
+                already_started = True
+            else:
+                capture = Capture(source, metadata, interval)
+                already_started = False
             self._state_change("connecting" if epoch == 0 else "reconnecting")
             epoch += 1
             prior_timestamp: float | None = None
@@ -300,7 +341,8 @@ class LiveSession:
                 graph, _ = pipeline._prepare_analysis(metadata, reasons, live=True)
                 observations.invalidate()
             try:
-                capture.start()
+                if not already_started:
+                    capture.start()
                 while not self._stop.is_set() and not self._reconnect.is_set():
                     frame = capture.take(0.05)
                     if frame is None:
@@ -418,6 +460,7 @@ class LiveSession:
                                 **_resources(pipeline),
                             }
                             self._version += 1
+                            self._notify_watchers()
                     if self._observation_sink is not None:
                         self._observation_sink(row, self._counters)
                     last_published_timestamp = timestamp

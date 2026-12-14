@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import hypot
@@ -33,6 +33,8 @@ from crowdflow_dna.api.spatial_archive import (
 
 MAX_JSON_TRACKS = 2000
 MAX_JSON_SERIES = 1200
+MAX_TRACK_IDENTITY_CACHE = 4096
+MAX_TRACK_EVENT_HISTORY = 256
 _PASSAGE_RUN_NS = uuid5(UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8"), "crowddna:m98d:passage")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -82,6 +84,7 @@ class _TrackSegment:
     observed_samples: int = 1
     gap_interrupted: bool = False
     ambiguous_ordering: bool = False
+    events_truncated: bool = False
     last_point: Point | None = None
     entry_time_s: float | None = None
     midpoint_time_s: float | None = None
@@ -395,11 +398,18 @@ class PassageAccumulator:
         self.lines = [shape for shape in shapes if shape.kind == "line"]
         self.series_limit = series_limit
         self.max_track_history = max_track_history
+        self.identity_cache_limit = (
+            max(32, max_track_history * 2)
+            if max_track_history is not None and max_track_history < MAX_TRACK_IDENTITY_CACHE // 2
+            else (MAX_TRACK_IDENTITY_CACHE if max_track_history is not None else None)
+        )
 
         self.evaluator = OperationalEvaluator(list(shapes), _PASSAGE_RUN_NS)
         self.active: dict[int, _TrackSegment] = {}
-        self.next_segment_idx: dict[tuple[int, int], int] = {}
-        self.seen_track_ever: set[int] = set()
+        self.next_segment_idx: OrderedDict[tuple[int, int], int] = OrderedDict()
+        self.seen_track_ever: OrderedDict[int, None] = OrderedDict()
+        self.identity_history_evictions = 0
+        self.track_events_truncated_count = 0
         self.resumed_after_interrupt = False
         self.completed_segments: deque[dict[str, Any]] | list[dict[str, Any]] = (
             deque(maxlen=max_track_history) if max_track_history is not None else []
@@ -455,13 +465,38 @@ class PassageAccumulator:
             )
         self.active.clear()
 
+    def _mark_events_truncated(self, seg: _TrackSegment) -> None:
+        if not seg.events_truncated:
+            seg.events_truncated = True
+            self.track_events_truncated_count += 1
+
+    def _evict_inactive_identities(self) -> None:
+        if self.identity_cache_limit is None:
+            return
+        while len(self.next_segment_idx) > self.identity_cache_limit:
+            evict_key = next((k for k in self.next_segment_idx if k[1] not in self.active), None)
+            if evict_key is None:
+                self.next_segment_idx.popitem(last=False)
+            else:
+                del self.next_segment_idx[evict_key]
+            self.identity_history_evictions += 1
+        while len(self.seen_track_ever) > self.identity_cache_limit:
+            evict_tid = next((k for k in self.seen_track_ever if k not in self.active), None)
+            if evict_tid is None:
+                self.seen_track_ever.popitem(last=False)
+            else:
+                del self.seen_track_ever[evict_tid]
+
     def _build_gate_hit(self, seg: _TrackSegment, prev_point: Point | None, incident: Incident, ordinal: int) -> _GateHit | None:
         if incident.shape_id is None:
             return None
         shape = self.shape_by_id.get(incident.shape_id)
         role = self.shape_role.get(incident.shape_id)
         if shape and incident.type in {"A → B", "B → A"}:
-            seg.line_directions.append(incident.type)
+            if len(seg.line_directions) < MAX_TRACK_EVENT_HISTORY:
+                seg.line_directions.append(incident.type)
+            else:
+                self._mark_events_truncated(seg)
         if role is None:
             return None
         should_record = (shape and shape.kind == "line" and incident.type in {"A → B", "B → A"}) or (
@@ -519,9 +554,12 @@ class PassageAccumulator:
                 seg.ambiguous_ordering = True
 
         for hit in ordered:
-            seg.gate_hits.append(hit)
-            seg.gate_roles.append(hit.role)
-            seg.gates_crossed.append(hit.shape_name)
+            if len(seg.gate_hits) < MAX_TRACK_EVENT_HISTORY:
+                seg.gate_hits.append(hit)
+                seg.gate_roles.append(hit.role)
+                seg.gates_crossed.append(hit.shape_name)
+            else:
+                self._mark_events_truncated(seg)
             if hit.role == "entry" and seg.entry_time_s is None:
                 seg.entry_time_s = hit.time_s
             elif hit.role == "midpoint" and seg.midpoint_time_s is None:
@@ -600,8 +638,10 @@ class PassageAccumulator:
                 key = (frame.epoch, tid)
                 seg_idx = self.next_segment_idx.get(key, 0)
                 self.next_segment_idx[key] = seg_idx + 1
+                self.next_segment_idx.move_to_end(key)
                 was_seen = tid in self.seen_track_ever
-                self.seen_track_ever.add(tid)
+                self.seen_track_ever[tid] = None
+                self.seen_track_ever.move_to_end(tid)
                 seg = _TrackSegment(
                     track_id=tid,
                     epoch=frame.epoch,
@@ -617,6 +657,11 @@ class PassageAccumulator:
                 self.active[tid] = seg
                 prev_points[tid] = None
             else:
+                key = (frame.epoch, tid)
+                if key in self.next_segment_idx:
+                    self.next_segment_idx.move_to_end(key)
+                if tid in self.seen_track_ever:
+                    self.seen_track_ever.move_to_end(tid)
                 prev_points[tid] = seg.last_point
                 seg.last_point = pt
                 seg.last_time_s = frame.seconds
@@ -630,6 +675,7 @@ class PassageAccumulator:
                         seg.zone_ids_visited.add(zid)
                         seg.zones_visited.append(zone.name)
 
+        self._evict_inactive_identities()
         self.resumed_after_interrupt = False
 
         step_midpoint = 0
@@ -791,6 +837,9 @@ class PassageAccumulator:
         total_tracks = self._closed_total + len(active_preview)
         returned_tracks = all_tracks[:max_tracks] if max_tracks is not None else all_tracks
         truncated = len(returned_tracks) < total_tracks
+        track_history_truncated = (
+            self.max_track_history is not None and self._closed_total > len(self.completed_segments)
+        )
         return {
             "summary": {
                 "revision": self.revision,
@@ -823,8 +872,16 @@ class PassageAccumulator:
                 "valid_observations": self.valid_observations,
                 "valid_coverage_pct": coverage_pct,
                 "total_series_observations": self.analyzed_observations,
+                "series_limit": self.series_limit,
                 "series_downsampled": series_downsampled,
                 "series_window_truncated": series_window_truncated,
+                "track_history_limit": self.max_track_history,
+                "track_history_truncated": track_history_truncated,
+                "identity_cache_limit": self.identity_cache_limit,
+                "identity_history_evictions": self.identity_history_evictions,
+                "track_event_history_limit": MAX_TRACK_EVENT_HISTORY,
+                "track_events_truncated": self.track_events_truncated_count,
+                "retained_tracks_count": len(returned_tracks),
             },
             "gates": {
                 "revision": self.revision,
@@ -1060,6 +1117,11 @@ def passage_to_csv(report: dict[str, Any], *, kind: str, artifact: str) -> str:
         f"# total_midpoint_passages={summary.get('total_midpoint_passages')}",
         f"# observed_duration_s={summary.get('observed_duration_s')}",
         f"# valid_coverage_pct={summary.get('valid_coverage_pct')}",
+        f"# total_tracks={report.get('total_tracks', len(report['tracks']))}",
+        f"# retained_track_limit={summary.get('track_history_limit')}",
+        f"# track_history_truncated={summary.get('track_history_truncated')}",
+        f"# series_window_truncated={summary.get('series_window_truncated')}",
+        f"# track_events_truncated={summary.get('track_events_truncated')}",
         f"# exported_rows={len(report['tracks'])}",
     ]
     buf.write("\n".join(meta_lines) + "\n")

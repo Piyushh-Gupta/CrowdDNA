@@ -63,3 +63,49 @@ Executed after final code edits on `feat/m98e-live-spatial`:
 2. **Demand Rendering rAF Interval on Sparse / Empty Feeds:** Under `<Canvas frameloop="demand">`, render intervals during low-FPS sparse (`2.41 FPS`) or shuttered webcam (`0` moving tracks) streams reflect arrival gaps (`54.6 ms` / `79.9 ms` P95) rather than GPU overload (`renderMs` stayed `0.1–0.4 ms` across all fixtures).
 3. **Physical Webcam Visibility & Tracking Precision:** The integrated webcam test ran against `"HP True Vision FHD Camera"` (`16.66 FPS` capture / `5.568 FPS` analyzed) under a covered shutter (`0` detections) — hardware capture, WebSocket streaming, live 3D mount, and resource stability were verified live, while real human trajectories in 3D were verified via live PETS2009, MOT20-05, and loopback RTSP MOT20-01 streams.
 4. **Scientific Scope:** Live passage counters, occupancy, and directional balance operate in image-plane coordinates (`Mode A`) unless full-frame calibrated `GroundControl` points are configured; crossing metrics remain experimental observation summaries and never bridge across gaps, pauses, or tracker epoch resets.
+
+## 8. Acceptance Closure Remediation (Post-`51902be`)
+
+Retaining the `51902be` registered gate evaluation and unadjusted thresholds verbatim above, the following targeted fixes were implemented and re-verified on `feat/m98e-live-spatial` (`NVIDIA GeForce RTX 5050 Laptop GPU`, CUDA `YOLOv8s` + `BoT-SORT`, stride `3`, `Edg` D3D11 WebGL 2):
+
+### 8.1 RTSP Startup Profiling, Pre-Start & WebSocket Push (`live/sources.py`, `live/session.py`, `api/routes/live.py`)
+- **Root-Cause Profile:** `ffprobe` packet inspection of the frozen benchmark clip `data/raw/mot20/mot20_01_sample_60f.mp4` (`2.400 s`, `60` frames at `25 FPS`) confirmed only **1 IDR keyframe** at frame `0`, imposing a `0–2.40 s` physical H.264 IDR wait whenever an RTSP subscriber joins mid-GOP. Warm `CrowdFlowPipeline` init + `_prepare_analysis` contributed only `0.040 s` (`0.001 s` + `0.039 s`), whereas sequential capture start plus the `0.1 s` WebSocket polling loop added unnecessary first-frame and snapshot delivery delay.
+- **Changes & A/B Verification:** Overlapped `Capture.start()` ahead of pipeline setup on `rtsp`/`http`/`webcam` sources (`session.py`), replaced the `0.1 s` snapshot WebSocket sleep poll with `LiveSession.subscribe` / `asyncio.Event` push notification (`routes/live.py`), and compared unbounded default probing (`Mode B`, 5 s `analyzeduration`) vs bounded low-delay probing (`Mode A`: `-fflags nobuffer -flags low_delay -analyzeduration 250000 -probesize 262144` preserving pinned CIDR `NetworkInlet` and `-rtsp_transport tcp` in `sources.py`):
+  - `Mode B` (5 warm browser RTSP trials): `[1.322, 3.552, 3.451, 3.444, 3.459]` s (**median `3.45 s`**, `min 1.322 s`, `max 3.552 s`).
+  - `Mode A` (committed, 5 warm browser RTSP trials): **`[1.122, 3.460, 1.026, 3.453, 1.034]` s** (**median `1.12 s`**, `min 1.026 s`, `max/P95 3.460 s`, `3/5` trials `<= 2.0 s`; remaining `3.45 s` outliers occur when a mid-GOP client misses initial SPS/PPS during the `250 ms` probe window and waits for the next `2.4 s` IDR).
+- **Receipt-to-Display P95 Gain:** Push WebSocket delivery reduced end-to-end Receipt-to-Display P95 across every fixture: Sparse `94.34 ms` (3D Off) / `100.60 ms` (3D On), Dense `126.82 ms` (3D Off) / `143.36 ms` (3D On), RTSP `126.22 ms`, Webcam `94.95 ms`, and 30-min Soak `121.63 ms` (all well under `< 500 ms`).
+
+### 8.2 Active Interactive Frame Timing vs Demand-Render Idle Gaps
+- Retained the unadjusted passive `interactive_frame_p95_ms` readings under `<Canvas frameloop="demand">` (`47.4 ms` Sparse 3D, `12.0 ms` Dense 3D, `6.2 ms` RTSP, `90.8 ms` Webcam, `6.3 ms` Soak) alongside an isolated `60 Hz` continuous pointer-drag test (`measure_active_interaction` in `data/m98e/verify_m98e.py`) without changing the `<= 33.3 ms` threshold:
+  - Sparse 3D active drag (`146` samples): **`6.1 ms` P50 / `6.2 ms` P95**.
+  - Dense 3D active drag (`145` samples): **`6.1 ms` P50 / `6.2 ms` P95**.
+  - RTSP 3D active drag (`143` samples): **`6.1 ms` P50 / `6.2 ms` P95**.
+  - Webcam 3D active drag (`145` samples): **`6.1 ms` P50 / `6.2 ms` P95**.
+  - End of 30-Min Soak active drag (`146` samples): **`6.1 ms` P50 / `6.2 ms` P95**.
+
+### 8.3 Separated Source, Analyzed & Browser-Delivery Coverage
+| Run / Mode | Warm First Result | Receipt→Display P95 | Spatial Paint P95 | Active Drag P95 (Passive rAF P95) | Source Capture vs Nominal | Analyzed Cadence Coverage | Browser Delivery Coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Sparse Replay (`PETS2009`, 3D Off)** | `6.486 s` cold / `0.612 s` warm | `94.34 ms` | — | — (`248.4 ms`) | `99.4%` (`6.96 / 7 FPS`) | `100.0%` (`103 / 299`) | `99.0%` (`102 / 103`) |
+| **Sparse Replay (`PETS2009`, 3D On)** | — | `100.60 ms` | `7.9 ms` | **`6.2 ms`** (`47.4 ms`) | `99.4%` (`6.96 / 7 FPS`) | `100.0%` (`104 / 303`) | `98.1%` (`102 / 104`) |
+| **Dense Replay (`MOT20-05`, 3D Off)** | `0.728 s` warm | `126.82 ms` | — | — (`135.0 ms`) | `99.9%` (`24.98 / 25 FPS`) | `99.1%` (`107 / 323`) | `99.1%` (`106 / 107`) |
+| **Dense Replay (`MOT20-05`, 3D On)** | — | `143.36 ms` | `13.7 ms` | **`6.2 ms`** (`12.0 ms`) | `99.7%` (`24.93 / 25 FPS`) | `100.0%` (`115 / 345`) | `92.2%` (`106 / 115`) |
+| **RTSP Loopback (`MOT20-01`, 3D On)** | `1.12 s` median (`1.026–3.460 s`) | `126.22 ms` | `13.6 ms` | **`6.2 ms`** (`6.2 ms`) | `99.9%` (`24.97 / 25 FPS`) | `99.2%` (`122 / 368`) | `88.5%` (`108 / 122`) |
+| **Physical Webcam (`HP True Vision FHD`)** | `1.319 s` warm | `94.95 ms` | `8.1 ms` | **`6.2 ms`** (`90.8 ms`) | `55.6%` (`16.67 / 30 FPS`) | `100.0%` (`109 / 325`) | `93.6%` (`102 / 109`) |
+| **Repeated 30-Min RTSP Soak (`1,804.9 s`)** | `9.240 s` cold sandbox | **`121.63 ms`** | **`13.1 ms`** | **`6.2 ms`** (`6.3 ms`) | `99.9%` (`45,079` frames) | `97.1%` (`14,595` frames) | `97.8%` (`14,280 / 14,595`) |
+
+*(Physical webcam signal inspection on `"HP True Vision FHD Camera"`: `mean_luma = 6.78`, `std_luma = 39.36` under covered lens / dim test bay with `0` pedestrian tracks; hardware capture, DirectShow frame cadence, pixel signal, WebSocket stream, 3D mount, and `6.2 ms` camera drag verified live.)*
+
+### 8.4 Bounded Identity/Event Bookkeeping, Calibration Parity & Cutover Consistency
+- **Bounded `PassageAccumulator` Memory (`passage_intelligence.py`, `passageAnalytics.ts`, `PassageWorkspace.tsx`):** Converted `next_segment_idx` and `seen_track_ever` into bounded LRU `OrderedDict`s (`MAX_TRACK_IDENTITY_CACHE = 4096`), evicting inactive identities first (`identity_history_evictions`), and bounded per-segment `gate_hits`, `gate_roles`, `gates_crossed`, and `line_directions` (`MAX_TRACK_EVENT_HISTORY = 256`, `track_events_truncated`). Summary payloads and CSV headers (`# track_history_truncated=...`, `# identity_cache_limit=...`, `# identity_history_evictions=...`, `# track_event_history_limit=...`, `# track_events_truncated=...`) plus the `PassageWorkspace` disclosure banner explicitly expose any truncation.
+- **Repeated 30-Minute Soak (`1,804.9 s`, `soak_results.json`):** `45,104` captured frames, `14,601` analyzed frames (`14,596` valid `100.0%` coverage), `511` midpoint passages (`19.05 / min`, `25.47` mean / `32` peak occupancy), exercising **`identity_history_evictions = 10,745`**, `track_history_truncated = true` (`retained_tracks_count = 2,027`), and `series_window_truncated = true` (`1,200` retained) with **`+26.5 MiB` server RSS delta** (`1,675.3 -> 1,701.8 MiB`), `+93.0 MiB` GPU VRAM delta (`704.0 -> 797.0 MiB`), `0` console errors, and `0` failed API requests.
+- **Presentation Parity & Fail-Closed Calibration (`spatialScene.ts`, `SpatialRenderer.tsx`):** `toLiveSpatialFrame()` now matches Python `footpoints()` exactly by rejecting non-finite coordinates/confidence and **excluding all occurrences of any duplicate `track_id`** in a frame, clearing tracks and `lastObserved` immediately on `valid: false`. `resolveLivePlane()` fails closed to `schematic` unless `calibration === 'PHYSICAL'` **and** `makeSpatialPlane()` validates a non-degenerate ground plane (`Calibration invalid · schematic fallback` badge in `SpatialRenderer.tsx`).
+- **Revision Cutover & Live-to-Archive Parity:** Mid-stream geometry (`rev 1 -> 2`) and same-revision gate (`gate_rev 1 -> 2` with `expected_gate_revision` locking) cutovers verified cleanly in `tests/test_m98e_live_spatial.py`. Live RTSP vs Stop-to-Archive transition on disk matched consistently (`mean_occupancy` `25.44` live -> `25.50` archived, `peak_occupancy` `32` -> `32`, `reverse_passages` `4` -> `5` including final tail frames before stop, `directional_balance = -1.0`, `media_seek_supported = true`).
+
+### 8.5 Final Post-Edit Regression Verification
+Executed after all closure edits in `..\CrowdDNA\.venv` (with full test/simulation dependencies) and `frontend/`:
+- **Backend Ruff (`ruff 0.3.2`):** `python -m ruff check crowdflow_dna/ tests/ training/` — **0 errors**
+- **Backend Complete Suite:** `PYTHONPATH=data\m9\runtime-api;. python -m pytest tests/ -rs -q` — **`997 passed, 9 skipped`** in `132.12 s` (`9` skipped in `test_phase9_integration.py` because `deployment.pt` is absent at repository root; `tests/test_m98e_live_spatial.py` `6/6` passed, `tests/test_m98d_passage_intelligence.py` `8/8` passed)
+- **Frontend Build (`npm run build`):** `tsc -b && vite build` passed in `534 ms`; lazy `SpatialRenderer-CIgD-jqA.js` chunk = **`256.15 kB` gzip** (`<= 300 kB` budget)
+- **Frontend Unit & UI Tests (`npm test -- --run`):** **`22` test files passed (`123` tests passed)** including `spatialScene.test.ts` (`11` tests) and `m98e_live_spatial.test.tsx` (`1` test)
+- **Frontend Lint (`npm run lint`):** `oxlint` — **0 errors** (`14` pre-existing warnings outside M9.8E)

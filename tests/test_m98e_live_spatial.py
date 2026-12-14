@@ -228,13 +228,13 @@ def test_live_operational_incremental_passage_and_archive_transition(
     session._state = "stopped"
     session.recording_root.mkdir(parents=True, exist_ok=True)
     obs_rows = [
-        {"observation": 1, "source_frame_index": 1, "epoch": 1, "timestamp_s": 0.0, "valid": True,
+        {"observation": 1, "source_frame_index": 4, "epoch": 1, "timestamp_s": 0.24, "valid": True,
          "tracks": [{"track_id": 8, "x": 15, "y": 25, "w": 0, "h": 25, "conf": 0.9}]},
-        {"observation": 2, "source_frame_index": 4, "epoch": 1, "timestamp_s": 0.12, "valid": True,
+        {"observation": 2, "source_frame_index": 7, "epoch": 1, "timestamp_s": 0.36, "valid": True,
          "tracks": [{"track_id": 8, "x": 35, "y": 25, "w": 0, "h": 25, "conf": 0.9}]},
-        {"observation": 3, "source_frame_index": 7, "epoch": 1, "timestamp_s": 0.24, "valid": True,
+        {"observation": 3, "source_frame_index": 10, "epoch": 1, "timestamp_s": 0.48, "valid": True,
          "tracks": [{"track_id": 8, "x": 55, "y": 25, "w": 0, "h": 25, "conf": 0.9}]},
-        {"observation": 4, "source_frame_index": 10, "epoch": 1, "timestamp_s": 0.36, "valid": True,
+        {"observation": 4, "source_frame_index": 13, "epoch": 1, "timestamp_s": 0.60, "valid": True,
          "tracks": [{"track_id": 8, "x": 85, "y": 25, "w": 0, "h": 25, "conf": 0.9}]},
     ]
     (session.recording_root / "observations.jsonl").write_text("\n".join(map(json.dumps, obs_rows)) + "\n", encoding="utf-8")
@@ -250,6 +250,217 @@ def test_live_operational_incremental_passage_and_archive_transition(
     assert arch.status_code == 200, arch.text
     assert arch.json()["summary"]["complete_trips"] == 1
     assert arch.json()["summary"]["clock"] == "session_source_aligned"
+
+    # Live vs archived measurement consistency for identical stream observations
+    assert p1["summary"]["complete_trips"] == arch.json()["summary"]["complete_trips"]
+    assert p1["summary"]["forward_complete_trips"] == arch.json()["summary"]["forward_complete_trips"]
+    assert p1["summary"]["total_midpoint_passages"] == arch.json()["summary"]["total_midpoint_passages"]
+    assert p1["zones"] == arch.json()["zones"]
+    assert p1["lines"] == arch.json()["lines"]
+
+
+def test_passage_accumulator_bounds_identity_and_event_history() -> None:
+    """Identity bookkeeping and per-track event lists stay bounded and disclose CSV limits."""
+    from crowdflow_dna.api.passage_intelligence import (
+        MAX_TRACK_EVENT_HISTORY,
+        passage_to_csv,
+    )
+
+    entry, midpoint, exit_gate, zone = _gate_shapes()
+    shapes = [entry, midpoint, exit_gate, zone]
+    gates = PassageGateChange(expected_revision=1, entry_ids=[entry.id], midpoint_ids=[midpoint.id], exit_ids=[exit_gate.id])
+    acc = PassageAccumulator(
+        shapes=shapes,
+        gates=gates,
+        revision=1,
+        clock="session_receipt",
+        series_limit=20,
+        max_track_history=10,
+    )
+
+    # 1. Many unique transient track IDs should stay bounded by identity_cache_limit
+    for idx in range(250):
+        tid = 1000 + idx
+        acc.observe_frame(
+            PassageObservation(
+                ordinal=idx * 3 + 1,
+                epoch=1,
+                seconds=idx * 0.2,
+                media_us=None,
+                step=3,
+                max_gap=0.5,
+                points={tid: (0.4, 0.5)},
+                valid=True,
+            )
+        )
+
+    # 2. One persistent oscillating track crossing midpoint > MAX_TRACK_EVENT_HISTORY times
+    base_ord = 250 * 3 + 1
+    for step_idx in range(MAX_TRACK_EVENT_HISTORY + 40):
+        x = 0.42 if step_idx % 2 == 0 else 0.58
+        acc.observe_frame(
+            PassageObservation(
+                ordinal=base_ord + step_idx * 3,
+                epoch=1,
+                seconds=(250 + step_idx) * 0.2,
+                media_us=None,
+                step=3,
+                max_gap=0.5,
+                points={99999: (x, 0.5)},
+                valid=True,
+            )
+        )
+
+    snap = acc.snapshot(include_active=True)
+    summary = snap["summary"]
+    assert len(acc.next_segment_idx) <= summary["identity_cache_limit"]
+    assert len(acc.seen_track_ever) <= summary["identity_cache_limit"]
+    persistent = acc.active[99999]
+    assert len(persistent.gate_hits) <= MAX_TRACK_EVENT_HISTORY
+    assert len(persistent.gates_crossed) <= MAX_TRACK_EVENT_HISTORY
+    assert len(persistent.line_directions) <= MAX_TRACK_EVENT_HISTORY
+    assert summary["track_history_truncated"] is True
+    assert summary["track_history_limit"] == 10
+    assert summary["track_events_truncated"] >= 1
+
+    csv_text = passage_to_csv(snap, kind="live", artifact=str(uuid4()))
+    assert "# track_history_truncated=True" in csv_text
+    assert "# retained_track_limit=10" in csv_text
+    assert "# track_events_truncated=1" in csv_text
+
+
+def test_rtsp_input_args_low_delay_preserves_network_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Low-delay RTSP buffering flags do not relax pinned network CIDR or scheme validation."""
+    from crowdflow_dna.live.network import validate_endpoint
+
+    monkeypatch.setenv("CROWDDNA_LIVE_NETWORKS", "127.0.0.1/32")
+    src = Source("rtsp_gate", "rtsp", "rtsp://127.0.0.1:18558/crowd", 1920, 1080, 25.0)
+    args = src.input_args("rtsp://127.0.0.1:50000/crowd")
+    assert "-fflags" in args and "nobuffer" in args
+    assert "-flags" in args and "low_delay" in args
+    assert "-analyzeduration" in args and "-probesize" in args
+    assert "-protocol_whitelist" in args and "rtsp://127.0.0.1:50000/crowd" == args[-1]
+
+    with pytest.raises(ValueError):
+        validate_endpoint("rtsp://192.168.1.50:554/stream")
+
+
+def test_live_midstream_geometry_and_gate_revision_cutover(
+    secured_live: TestClient, tmp_path: Path,
+) -> None:
+    """Updating geometry or gates mid-stream increments revisions and cleanly resets passage accumulators."""
+    store = security_store()
+    now_clock = [200.0]
+    settings = SessionConfig(source_id="sample.mp4", interval=3, recording=False)
+    source = Source("cutover", "replay", str(tmp_path / "replays" / "sample.mp4"))
+    session = LiveSession(settings, source, tmp_path / "recordings")
+    store.claim("live", session.id, "operator-a")
+    session.operational_analysis = LiveOperationalAnalysis(store.operations, session.id, clock=lambda: now_clock[0])
+    live._sessions[session.id] = session
+    session._state = "streaming"
+
+    auth = _login(secured_live, "operator-a")
+
+    # Geometry v1 + Gate v1 (Entry @ x=0.25, Midpoint @ x=0.50, Exit @ x=0.75)
+    shapes_v1 = [
+        Shape(id=uuid4(), name="E1", kind="line", points=[(0.25, 0.0), (0.25, 1.0)]),
+        Shape(id=uuid4(), name="M1", kind="line", points=[(0.50, 0.0), (0.50, 1.0)]),
+        Shape(id=uuid4(), name="X1", kind="line", points=[(0.75, 0.0), (0.75, 1.0)]),
+    ]
+    g1 = secured_live.put(
+        f"/api/operations/live/{session.id}/geometry",
+        headers=auth,
+        json={"expected_revision": None, "shapes": [s.model_dump(mode="json") for s in shapes_v1]},
+    )
+    assert g1.status_code == 200, g1.text
+    g1_rev = g1.json()["revision"]
+    secured_live.put(
+        f"/api/operations/live/{session.id}/passage-gates",
+        headers=auth,
+        json={
+            "expected_revision": g1_rev,
+            "entry_ids": [str(shapes_v1[0].id)],
+            "midpoint_ids": [str(shapes_v1[1].id)],
+            "exit_ids": [str(shapes_v1[2].id)],
+        },
+    ).raise_for_status()
+
+    for idx, x_px in enumerate((15, 35, 60), start=1):
+        now_clock[0] += 0.5
+        session.operational_analysis.observe(
+            frame=idx, ordinal=(idx - 1) * 3 + 1, epoch=1, time=idx * 0.12, step=3, fps=25.0,
+            tracks=[{"track_id": 11, "x": x_px, "y": 30, "w": 0, "h": 20, "conf": 0.9}],
+            width=100, height=100, valid=True,
+        )
+    before = secured_live.get(f"/api/operations/live/{session.id}/passage").json()
+    assert before["summary"]["revision"] == 1
+    assert before["summary"]["gate_revision"] == 1
+    assert before["summary"]["total_midpoint_passages"] == 1
+    assert before["summary"]["complete_trips"] == 0
+
+    # Cutover geometry to v2 + move Midpoint to x=0.40 & re-assign gates (gate_revision -> 2)
+    shapes_v2 = [
+        Shape(id=shapes_v1[0].id, name="E1", kind="line", points=[(0.20, 0.0), (0.20, 1.0)]),
+        Shape(id=shapes_v1[1].id, name="M2", kind="line", points=[(0.40, 0.0), (0.40, 1.0)]),
+        Shape(id=shapes_v1[2].id, name="X2", kind="line", points=[(0.70, 0.0), (0.70, 1.0)]),
+    ]
+    g2 = secured_live.put(
+        f"/api/operations/live/{session.id}/geometry",
+        headers=auth,
+        json={"expected_revision": g1_rev, "shapes": [s.model_dump(mode="json") for s in shapes_v2]},
+    )
+    assert g2.status_code == 200, g2.text
+    g2_rev = g2.json()["revision"]
+    secured_live.put(
+        f"/api/operations/live/{session.id}/passage-gates",
+        headers=auth,
+        json={
+            "expected_revision": g2_rev,
+            "entry_ids": [str(shapes_v2[0].id)],
+            "midpoint_ids": [str(shapes_v2[1].id)],
+            "exit_ids": [str(shapes_v2[2].id)],
+        },
+    ).raise_for_status()
+
+    for idx, x_px in enumerate((10, 30, 50, 80), start=4):
+        now_clock[0] += 0.5
+        session.operational_analysis.observe(
+            frame=idx, ordinal=(idx - 1) * 3 + 1, epoch=1, time=idx * 0.12, step=3, fps=25.0,
+            tracks=[{"track_id": 22, "x": x_px, "y": 30, "w": 0, "h": 20, "conf": 0.9}],
+            width=100, height=100, valid=True,
+        )
+    after = secured_live.get(f"/api/operations/live/{session.id}/passage").json()
+    assert after["summary"]["revision"] == 2
+    assert after["summary"]["gate_revision"] == 1
+    assert after["summary"]["total_midpoint_passages"] == 1
+    assert after["summary"]["complete_trips"] == 1
+    assert [row["track_id"] for row in after["tracks"]] == [22]
+
+    # Updating gate assignment on the same geometry revision increments gate_revision -> 2 and resets accumulator
+    gate_v2 = secured_live.put(
+        f"/api/operations/live/{session.id}/passage-gates",
+        headers=auth,
+        json={
+            "expected_revision": g2_rev,
+            "expected_gate_revision": 1,
+            "entry_ids": [str(shapes_v2[2].id)],
+            "midpoint_ids": [str(shapes_v2[1].id)],
+            "exit_ids": [str(shapes_v2[0].id)],
+        },
+    )
+    assert gate_v2.status_code == 200, gate_v2.text
+    assert gate_v2.json()["gate_revision"] == 2
+    now_clock[0] += 0.6
+    session.operational_analysis.observe(
+        frame=8, ordinal=22, epoch=1, time=0.96, step=3, fps=25.0,
+        tracks=[{"track_id": 22, "x": 85, "y": 30, "w": 0, "h": 20, "conf": 0.9}],
+        width=100, height=100, valid=True,
+    )
+    after_gate = secured_live.get(f"/api/operations/live/{session.id}/passage").json()
+    assert after_gate["summary"]["revision"] == 2
+    assert after_gate["summary"]["gate_revision"] == 2
+    assert after_gate["summary"]["analyzed_observations"] == 1
+    assert after_gate["summary"]["total_midpoint_passages"] == 0
 
 
 def test_live_calibrated_ground_plane_validation_preserves_fail_closed() -> None:

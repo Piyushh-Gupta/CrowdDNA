@@ -258,6 +258,9 @@ export function PassageWorkspace({
       <p className="m98d-notice" role="status">
         Experimental crossing &amp; gate-passage indicators · Image-plane coordinate proxies; valid complete trips require unbroken Entry-to-Exit sequences without inferring unseen journeys.
         {liveActive ? ' Timeline seeking is disabled during active live monitoring.' : summary && !seekSupported ? ' Media-clock seeking is disabled because verified source media timestamps are unavailable.' : ''}
+        {summary && (summary.track_history_truncated || summary.series_window_truncated || (summary.track_events_truncated ?? 0) > 0)
+          ? ` Retained history bounded (${summary.track_history_limit ?? 'all'} closed tracks · ${summary.series_limit ?? 'all'} series points); lifetime counters remain exact and CSV reflects retained rows.`
+          : ''}
       </p>
 
       {/* 4 Prominent Essential KPI Cards */}

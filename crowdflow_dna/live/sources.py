@@ -39,7 +39,11 @@ class Source:
         if relay is None:
             raise ValueError("Network input requires a pinned relay.")
         if self.kind == "rtsp":
-            return ["-protocol_whitelist", "tcp,rtp,rtsp", "-rtsp_transport", "tcp", "-i", relay]
+            return [
+                "-fflags", "nobuffer", "-flags", "low_delay",
+                "-analyzeduration", "250000", "-probesize", "262144",
+                "-protocol_whitelist", "tcp,rtp,rtsp", "-rtsp_transport", "tcp", "-i", relay,
+            ]
         return ["-protocol_whitelist", "http,tcp", "-format_whitelist",
                 "mpegts,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,flv", "-i", relay]
 
