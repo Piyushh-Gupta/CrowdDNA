@@ -7,6 +7,7 @@ import io
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from math import hypot
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
@@ -18,7 +19,7 @@ from crowdflow_dna.api.operational_measurement import (
     _zone_side,
     footpoints,
 )
-from crowdflow_dna.api.operational_models import Incident, PassageGateChange, Shape
+from crowdflow_dna.api.operational_models import Incident, PassageGateChange, Shape, _cross
 from crowdflow_dna.api.operational_runner import OperationalConflict, _job_frames
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO
 from crowdflow_dna.api.spatial_archive import (
@@ -49,6 +50,22 @@ class PassageObservation:
     valid: bool = True
 
 
+@dataclass(frozen=True)
+class _GateHit:
+    """One timestamped gate crossing or zone entry with optional spatial disambiguation."""
+
+    role: str
+    shape_id: UUID
+    shape_name: str
+    shape_kind: str
+    time_s: float
+    ordinal: int
+    line_direction: str | None
+    segment_pos: float | None
+    hit_point: Point
+    move_vec: Point | None
+
+
 @dataclass
 class _TrackSegment:
     """Mutable builder for one contiguous same-epoch track observation segment."""
@@ -63,6 +80,8 @@ class _TrackSegment:
     peak_media_us: int | None
     observed_samples: int = 1
     gap_interrupted: bool = False
+    ambiguous_ordering: bool = False
+    last_point: Point | None = None
     entry_time_s: float | None = None
     midpoint_time_s: float | None = None
     exit_time_s: float | None = None
@@ -70,6 +89,7 @@ class _TrackSegment:
     zone_ids_visited: set[str] = field(default_factory=set)
     gates_crossed: list[str] = field(default_factory=list)
     gate_roles: list[str] = field(default_factory=list)
+    gate_hits: list[_GateHit] = field(default_factory=list)
     line_directions: list[str] = field(default_factory=list)
 
 
@@ -125,26 +145,82 @@ def _segment_direction(directions: Sequence[str]) -> str:
     return "none"
 
 
+def _line_crossing_fraction(
+    a: Point, b: Point, prev_point: Point, curr_point: Point,
+) -> float | None:
+    """Return segment intersection fraction s in [0, 1] along prev->curr when strictly established."""
+    d0 = _cross(a, b, prev_point)
+    d1 = _cross(a, b, curr_point)
+    if not ((d0 > 0.0 and d1 < 0.0) or (d0 < 0.0 and d1 > 0.0)):
+        return None
+    denom = d0 - d1
+    if denom == 0.0:
+        return None
+    s = d0 / denom
+    if not (0.0 <= s <= 1.0):
+        return None
+    x = prev_point[0] + s * (curr_point[0] - prev_point[0])
+    y = prev_point[1] + s * (curr_point[1] - prev_point[1])
+    if (
+        min(a[0], b[0]) - 1e-12 <= x <= max(a[0], b[0]) + 1e-12
+        and min(a[1], b[1]) - 1e-12 <= y <= max(a[1], b[1]) + 1e-12
+    ):
+        return s
+    return None
+
+
+def _has_supported_direction(seg: _TrackSegment) -> bool:
+    """Verify crossed line directions agree coherently with observed gate-to-gate progression."""
+    if _segment_direction(seg.line_directions) == "mixed":
+        return False
+    line_hits = [hit for hit in seg.gate_hits if hit.line_direction is not None]
+    if len(line_hits) >= 2:
+        first_hit, last_hit = line_hits[0], line_hits[-1]
+        cdx = last_hit.hit_point[0] - first_hit.hit_point[0]
+        cdy = last_hit.hit_point[1] - first_hit.hit_point[1]
+        c_len = hypot(cdx, cdy)
+        if c_len > 1e-6:
+            for hit in (first_hit, last_hit):
+                if hit.move_vec is None:
+                    continue
+                v_len = hypot(hit.move_vec[0], hit.move_vec[1])
+                if v_len > 1e-9:
+                    cos_align = (hit.move_vec[0] * cdx + hit.move_vec[1] * cdy) / (v_len * c_len)
+                    if cos_align < -0.5:
+                        return False
+    return True
+
+
 def _classify_trip(
     seg: _TrackSegment,
     *,
     has_entry_and_exit: bool,
     expected_order: tuple[str, ...],
-) -> str:
-    """Distinguish valid entry-to-exit trips from partial, ambiguous, and unavailable evidence."""
+) -> tuple[str, str | None]:
+    """Distinguish forward/reverse complete trips, partial fragments, ambiguous hits, and unavailable states."""
     if not has_entry_and_exit or seg.observed_samples < 2:
-        return "unavailable"
-    roles = seg.gate_roles
-    if _segment_direction(seg.line_directions) == "mixed":
-        return "ambiguous"
+        return "unavailable", None
+    if seg.ambiguous_ordering or not _has_supported_direction(seg):
+        return "ambiguous", None
+    roles = [hit.role for hit in seg.gate_hits]
+    if not roles:
+        return "partial", None
     if len(roles) != len(set(roles)):
-        return "ambiguous"
-    ranks = [expected_order.index(role) for role in roles if role in expected_order]
-    if any(curr <= prev for prev, curr in zip(ranks, ranks[1:])):
-        return "ambiguous"
+        return "ambiguous", None
+
+    reverse_order = tuple(reversed(expected_order))
+    fwd_ranks = [expected_order.index(role) for role in roles if role in expected_order]
+    is_fwd_mono = len(fwd_ranks) == len(roles) and all(curr > prev for prev, curr in zip(fwd_ranks, fwd_ranks[1:]))
+    rev_ranks = [reverse_order.index(role) for role in roles if role in reverse_order]
+    is_rev_mono = len(rev_ranks) == len(roles) and all(curr > prev for prev, curr in zip(rev_ranks, rev_ranks[1:]))
+
     if tuple(roles) == expected_order:
-        return "complete"
-    return "partial"
+        return "complete", "forward"
+    if tuple(roles) == reverse_order:
+        return "complete", "reverse"
+    if is_fwd_mono or is_rev_mono:
+        return "partial", None
+    return "ambiguous", None
 
 
 def _finalize_segment(
@@ -154,7 +230,7 @@ def _finalize_segment(
     expected_order: tuple[str, ...],
 ) -> dict[str, Any]:
     """Produce a serializable, scientifically bounded track journey summary."""
-    status = _classify_trip(
+    status, trip_direction = _classify_trip(
         seg,
         has_entry_and_exit=has_entry_and_exit,
         expected_order=expected_order,
@@ -165,6 +241,7 @@ def _finalize_segment(
         "epoch": seg.epoch,
         "segment_index": seg.segment_index,
         "trip_status": status,
+        "trip_direction": trip_direction,
         "direction": _segment_direction(seg.line_directions),
         "entry_time_s": round(seg.entry_time_s, 4) if seg.entry_time_s is not None else None,
         "midpoint_time_s": round(seg.midpoint_time_s, 4) if seg.midpoint_time_s is not None else None,
@@ -183,31 +260,108 @@ def _finalize_segment(
     }
 
 
+def _aggregate_bucket(bucket: Sequence[dict[str, Any]], *, is_valid: bool) -> dict[str, Any]:
+    """Aggregate one slice into a time-bucket summary without masquerading as an exact observation."""
+    start_s = float(bucket[0]["seconds"])
+    end_s = float(bucket[-1]["seconds"])
+    mid_s = round((start_s + end_s) / 2.0, 4)
+    cum = int(bucket[-1]["cumulative_passages"])
+    base: dict[str, Any] = {
+        "ordinal": None,
+        "epoch": bucket[0]["epoch"],
+        "seconds": mid_s,
+        "media_us": None,
+        "valid": is_valid,
+        "contiguous": bool(bucket[0]["contiguous"]) if is_valid and all(r["contiguous"] for r in bucket[1:]) else False,
+        "zone_occupancy": {},
+        "aggregated": True,
+        "bucket_start_s": round(start_s, 4),
+        "bucket_end_s": round(end_s, 4),
+        "bucket_start_ordinal": int(bucket[0]["ordinal"]),
+        "bucket_end_ordinal": int(bucket[-1]["ordinal"]),
+        "bucket_start_media_us": bucket[0]["media_us"],
+        "bucket_end_media_us": bucket[-1]["media_us"],
+        "sample_count": len(bucket),
+    }
+    if not is_valid:
+        return base | {
+            "occupancy": None,
+            "midpoint_passages": 0,
+            "cumulative_passages": cum,
+            "a_to_b": 0,
+            "b_to_a": 0,
+            "mean_occupancy": None,
+            "peak_occupancy": None,
+            "min_occupancy": None,
+            "valid_sample_count": 0,
+        }
+    valid_rows = [r for r in bucket if r["valid"] and r["occupancy"] is not None]
+    occ_vals = [float(r["occupancy"]) for r in valid_rows]
+    mean_occ = round(sum(occ_vals) / len(occ_vals), 2) if occ_vals else None
+    peak_occ = max(occ_vals) if occ_vals else None
+    min_occ = min(occ_vals) if occ_vals else None
+    return base | {
+        "occupancy": mean_occ,
+        "midpoint_passages": sum(int(r["midpoint_passages"]) for r in bucket),
+        "cumulative_passages": cum,
+        "a_to_b": sum(int(r["a_to_b"]) for r in bucket),
+        "b_to_a": sum(int(r["b_to_a"]) for r in bucket),
+        "mean_occupancy": mean_occ,
+        "peak_occupancy": peak_occ,
+        "min_occupancy": min_occ,
+        "valid_sample_count": len(valid_rows),
+    }
+
+
 def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
-    """Bound oversized time series while preserving gap breaks, peaks, and cumulative crossings."""
+    """Bound oversized series into time-bucket aggregates while preserving gap breaks."""
     if len(raw_series) <= MAX_JSON_SERIES:
-        return raw_series, False
+        return [{**row, "aggregated": False} for row in raw_series], False
+
+    runs: list[list[dict[str, Any]]] = []
+    for idx, row in enumerate(raw_series):
+        starts_new = (
+            idx == 0
+            or row["valid"] != raw_series[idx - 1]["valid"]
+            or (row["valid"] and not row["contiguous"])
+        )
+        if starts_new:
+            runs.append([row])
+        else:
+            runs[-1].append(row)
+
+    if len(runs) <= MAX_JSON_SERIES:
+        budgets = [1] * len(runs)
+        remaining = MAX_JSON_SERIES - len(runs)
+        total_excess = sum(len(run) - 1 for run in runs)
+        if remaining > 0 and total_excess > 0:
+            for idx, run in enumerate(runs):
+                if len(run) > 1:
+                    share = int((remaining * (len(run) - 1)) // total_excess)
+                    budgets[idx] = min(len(run), 1 + share)
+            leftover = MAX_JSON_SERIES - sum(budgets)
+            for idx, run in enumerate(runs):
+                if leftover <= 0:
+                    break
+                if budgets[idx] < len(run):
+                    add = min(leftover, len(run) - budgets[idx])
+                    budgets[idx] += add
+                    leftover -= add
+
+        bounded: list[dict[str, Any]] = []
+        for run, budget in zip(runs, budgets, strict=True):
+            is_valid = bool(run[0]["valid"])
+            step = (len(run) + budget - 1) // budget
+            for start in range(0, len(run), step):
+                bounded.append(_aggregate_bucket(run[start : start + step], is_valid=is_valid))
+        return bounded, True
+
     step = (len(raw_series) + MAX_JSON_SERIES - 1) // MAX_JSON_SERIES
-    bounded: list[dict[str, Any]] = []
+    bounded_fallback: list[dict[str, Any]] = []
     for start in range(0, len(raw_series), step):
         bucket = raw_series[start : start + step]
-        invalid_item = next((row for row in bucket if not row["valid"]), None)
-        if invalid_item is not None and all(not row["valid"] for row in bucket):
-            bounded.append(invalid_item)
-            continue
-        valid_rows = [row for row in bucket if row["valid"]]
-        peak_row = max(valid_rows, key=lambda row: (row["occupancy"] or 0, row["midpoint_passages"]))
-        bounded.append(
-            {
-                **peak_row,
-                "contiguous": all(row["contiguous"] for row in bucket) if start > 0 else peak_row["contiguous"],
-                "midpoint_passages": sum(row["midpoint_passages"] for row in bucket),
-                "a_to_b": sum(row["a_to_b"] for row in bucket),
-                "b_to_a": sum(row["b_to_a"] for row in bucket),
-                "cumulative_passages": bucket[-1]["cumulative_passages"],
-            }
-        )
-    return bounded, True
+        bounded_fallback.append(_aggregate_bucket(bucket, is_valid=any(row["valid"] for row in bucket)))
+    return bounded_fallback, True
 
 
 def evaluate_passage_intelligence(
@@ -264,29 +418,80 @@ def evaluate_passage_intelligence(
             )
         active.clear()
 
-    def record_gate_hit(seg: _TrackSegment, incident: Incident) -> None:
+    def build_gate_hit(seg: _TrackSegment, prev_point: Point | None, incident: Incident) -> _GateHit | None:
         if incident.shape_id is None:
-            return
+            return None
         shape = shape_by_id.get(incident.shape_id)
         role = shape_role.get(incident.shape_id)
         if shape and incident.type in {"A → B", "B → A"}:
             seg.line_directions.append(incident.type)
         if role is None:
-            return
+            return None
         should_record = (shape and shape.kind == "line" and incident.type in {"A → B", "B → A"}) or (
             shape and shape.kind == "zone" and incident.type == "Entry"
         )
-        if not should_record:
+        if not should_record or shape is None:
+            return None
+        curr_point = seg.last_point
+        move_vec: Point | None = None
+        segment_pos: float | None = None
+        hit_point = curr_point or (0.0, 0.0)
+        if prev_point is not None and curr_point is not None:
+            move_vec = (curr_point[0] - prev_point[0], curr_point[1] - prev_point[1])
+            if shape.kind == "line" and len(shape.points) >= 2:
+                segment_pos = _line_crossing_fraction(shape.points[0], shape.points[1], prev_point, curr_point)
+                if segment_pos is not None:
+                    hit_point = (
+                        prev_point[0] + segment_pos * move_vec[0],
+                        prev_point[1] + segment_pos * move_vec[1],
+                    )
+        return _GateHit(
+            role=role,
+            shape_id=shape.id,
+            shape_name=shape.name,
+            shape_kind=shape.kind,
+            time_s=incident.time,
+            ordinal=frame.ordinal,
+            line_direction=incident.type if shape.kind == "line" else None,
+            segment_pos=segment_pos,
+            hit_point=hit_point,
+            move_vec=move_vec,
+        )
+
+    def commit_step_hits(seg: _TrackSegment, hits: list[_GateHit]) -> None:
+        if not hits:
             return
-        seg.gate_roles.append(role)
-        if shape:
-            seg.gates_crossed.append(shape.name)
-        if role == "entry" and seg.entry_time_s is None:
-            seg.entry_time_s = incident.time
-        elif role == "midpoint" and seg.midpoint_time_s is None:
-            seg.midpoint_time_s = incident.time
-        elif role == "exit" and seg.exit_time_s is None:
-            seg.exit_time_s = incident.time
+        if len(hits) == 1:
+            ordered = hits
+        else:
+            # Same-timestamp multi-gate events are ordered only when distinct line intersections establish sequence.
+            all_lines_positioned = all(h.shape_kind == "line" and h.segment_pos is not None for h in hits)
+            if all_lines_positioned:
+                ordered = sorted(hits, key=lambda h: float(h.segment_pos or 0.0))
+                if any(
+                    float(b.segment_pos or 0.0) - float(a.segment_pos or 0.0) <= 1e-6
+                    for a, b in zip(ordered, ordered[1:])
+                ):
+                    seg.ambiguous_ordering = True
+            else:
+                seg.ambiguous_ordering = True
+                ordered = hits
+
+        if seg.gate_hits:
+            prev_hit = seg.gate_hits[-1]
+            if ordered[0].time_s <= prev_hit.time_s or ordered[0].ordinal <= prev_hit.ordinal:
+                seg.ambiguous_ordering = True
+
+        for hit in ordered:
+            seg.gate_hits.append(hit)
+            seg.gate_roles.append(hit.role)
+            seg.gates_crossed.append(hit.shape_name)
+            if hit.role == "entry" and seg.entry_time_s is None:
+                seg.entry_time_s = hit.time_s
+            elif hit.role == "midpoint" and seg.midpoint_time_s is None:
+                seg.midpoint_time_s = hit.time_s
+            elif hit.role == "exit" and seg.exit_time_s is None:
+                seg.exit_time_s = hit.time_s
 
     for frame in frames:
         analyzed_observations += 1
@@ -347,8 +552,10 @@ def evaluate_passage_intelligence(
                 _finalize_segment(active.pop(vanished_id), has_entry_and_exit=has_entry_and_exit, expected_order=expected_order)
             )
 
+        prev_points: dict[int, Point | None] = {}
         for tid in observed_ids:
             seg = active.get(tid)
+            pt = frame.points[tid]
             if seg is None:
                 key = (frame.epoch, tid)
                 seg_idx = next_segment_idx.get(key, 0)
@@ -364,15 +571,18 @@ def evaluate_passage_intelligence(
                     first_media_us=frame.media_us,
                     last_media_us=frame.media_us,
                     peak_media_us=frame.media_us,
+                    last_point=pt,
                     gap_interrupted=was_seen and (resumed_after_interrupt or seg_idx > 0),
                 )
                 active[tid] = seg
+                prev_points[tid] = None
             else:
+                prev_points[tid] = seg.last_point
+                seg.last_point = pt
                 seg.last_time_s = frame.seconds
                 seg.last_media_us = frame.media_us
                 seg.observed_samples += 1
 
-            pt = frame.points[tid]
             for zone in zones:
                 if _zone_side(pt, zone.points) >= 0:
                     zid = str(zone.id)
@@ -385,9 +595,12 @@ def evaluate_passage_intelligence(
         step_midpoint = 0
         step_fwd = 0
         step_rev = 0
+        step_hits: dict[int, list[_GateHit]] = {}
         for inc in incidents:
             if inc.track is not None and inc.track in active:
-                record_gate_hit(active[inc.track], inc)
+                hit = build_gate_hit(active[inc.track], prev_points.get(inc.track), inc)
+                if hit is not None:
+                    step_hits.setdefault(inc.track, []).append(hit)
             if inc.shape_id is None:
                 continue
             role = shape_role.get(inc.shape_id)
@@ -401,6 +614,9 @@ def evaluate_passage_intelligence(
                     step_fwd += 1
                 elif inc.type == "B → A":
                     step_rev += 1
+
+        for tid, hits in step_hits.items():
+            commit_step_hits(active[tid], hits)
 
         # When midpoint role has explicit zone/line OR other active lines carry directional crossings
         if not role_sets["midpoint"] and gate_mode == "configured":
@@ -455,7 +671,13 @@ def evaluate_passage_intelligence(
     close_active(interrupted=False)
 
     completed_segments.sort(key=lambda row: (row["first_time_s"], row["epoch"], row["track_id"], row["segment_index"]))
-    complete_trips = sum(1 for row in completed_segments if row["trip_status"] == "complete")
+    forward_complete_trips = sum(
+        1 for row in completed_segments if row["trip_status"] == "complete" and row.get("trip_direction") == "forward"
+    )
+    reverse_complete_trips = sum(
+        1 for row in completed_segments if row["trip_status"] == "complete" and row.get("trip_direction") == "reverse"
+    )
+    complete_trips = forward_complete_trips + reverse_complete_trips
     partial_trips = sum(1 for row in completed_segments if row["trip_status"] == "partial")
     ambiguous_trips = sum(1 for row in completed_segments if row["trip_status"] == "ambiguous")
     unavailable_trips = sum(1 for row in completed_segments if row["trip_status"] == "unavailable")
@@ -494,8 +716,8 @@ def evaluate_passage_intelligence(
         for line in lines
     ]
 
-    bounded_series, series_downsampled = _bound_series(series)
     media_seek_supported = any(row["media_us"] is not None for row in series)
+    bounded_series, series_downsampled = _bound_series(series)
     total_tracks = len(completed_segments)
     returned_tracks = completed_segments[:max_tracks] if max_tracks is not None else completed_segments
     truncated = len(returned_tracks) < total_tracks
@@ -518,6 +740,8 @@ def evaluate_passage_intelligence(
             "peak_passage_count": peak_passage_count,
             "passage_rate_per_min": passage_rate,
             "complete_trips": complete_trips,
+            "forward_complete_trips": forward_complete_trips,
+            "reverse_complete_trips": reverse_complete_trips,
             "partial_trips": partial_trips,
             "ambiguous_trips": ambiguous_trips,
             "unavailable_trips": unavailable_trips,
@@ -733,6 +957,8 @@ def passage_to_csv(report: dict[str, Any], *, kind: str, artifact: str) -> str:
         f"# complete_trip_evidence={_safe_csv_cell(summary.get('complete_trip_evidence'))}",
         f"# media_seek_supported={summary.get('media_seek_supported')}",
         f"# complete_trips={summary.get('complete_trips')}",
+        f"# forward_complete_trips={summary.get('forward_complete_trips')}",
+        f"# reverse_complete_trips={summary.get('reverse_complete_trips')}",
         f"# partial_trips={summary.get('partial_trips')}",
         f"# ambiguous_trips={summary.get('ambiguous_trips')}",
         f"# unavailable_trips={summary.get('unavailable_trips')}",
@@ -751,6 +977,7 @@ def passage_to_csv(report: dict[str, Any], *, kind: str, artifact: str) -> str:
             "track_id",
             "segment_index",
             "trip_status",
+            "trip_direction",
             "direction",
             "entry_time_s",
             "midpoint_time_s",
@@ -772,6 +999,7 @@ def passage_to_csv(report: dict[str, Any], *, kind: str, artifact: str) -> str:
                 row["track_id"],
                 row["segment_index"],
                 _safe_csv_cell(row["trip_status"]),
+                _safe_csv_cell(row.get("trip_direction") or ""),
                 _safe_csv_cell(row["direction"]),
                 row["entry_time_s"] if row["entry_time_s"] is not None else "",
                 row["midpoint_time_s"] if row["midpoint_time_s"] is not None else "",

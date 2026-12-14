@@ -31,6 +31,8 @@ export interface PassageSummary {
   peak_passage_count: number;
   passage_rate_per_min: number | null;
   complete_trips: number;
+  forward_complete_trips?: number;
+  reverse_complete_trips?: number;
   partial_trips: number;
   ambiguous_trips: number;
   unavailable_trips: number;
@@ -67,7 +69,7 @@ export interface PassageLineSummary {
 }
 
 export interface PassageSeriesPoint {
-  ordinal: number;
+  ordinal: number | null;
   epoch: number;
   seconds: number;
   media_us: number | null;
@@ -79,6 +81,18 @@ export interface PassageSeriesPoint {
   a_to_b: number;
   b_to_a: number;
   zone_occupancy: Record<string, number>;
+  aggregated?: boolean;
+  bucket_start_s?: number;
+  bucket_end_s?: number;
+  bucket_start_ordinal?: number;
+  bucket_end_ordinal?: number;
+  bucket_start_media_us?: number | null;
+  bucket_end_media_us?: number | null;
+  mean_occupancy?: number | null;
+  peak_occupancy?: number | null;
+  min_occupancy?: number | null;
+  sample_count?: number;
+  valid_sample_count?: number;
 }
 
 export interface PassageTrackRecord {
@@ -87,6 +101,7 @@ export interface PassageTrackRecord {
   epoch: number;
   segment_index: number;
   trip_status: TripStatus;
+  trip_direction?: 'forward' | 'reverse' | null;
   direction: 'A → B' | 'B → A' | 'mixed' | 'none';
   entry_time_s: number | null;
   midpoint_time_s: number | null;
@@ -220,6 +235,29 @@ export function pointTimeSeconds(point: PassageSeriesPoint): number {
   return mediaUs != null ? mediaUs / 1e6 : point.seconds;
 }
 
+export function pointSeekMediaUs(point: PassageSeriesPoint): number | null {
+  if (point.aggregated) {
+    return point.bucket_start_media_us ?? null;
+  }
+  return point.media_us ?? null;
+}
+
+export function seriesMinTimeSeconds(point: PassageSeriesPoint): number {
+  if (point.aggregated) {
+    if (point.bucket_start_media_us != null) return point.bucket_start_media_us / 1e6;
+    if (point.bucket_start_s != null) return point.bucket_start_s;
+  }
+  return pointTimeSeconds(point);
+}
+
+export function seriesMaxTimeSeconds(point: PassageSeriesPoint): number {
+  if (point.aggregated) {
+    if (point.bucket_end_media_us != null) return point.bucket_end_media_us / 1e6;
+    if (point.bucket_end_s != null) return point.bucket_end_s;
+  }
+  return pointTimeSeconds(point);
+}
+
 export function nearestSeriesIndex(series: readonly PassageSeriesPoint[], currentTimeS: number): number {
   if (!series.length) return -1;
   let bestIndex = 0;
@@ -258,8 +296,8 @@ export function segmentedLinePaths(
 ): SegmentedPathResult {
   const innerW = Math.max(1, width - padX * 2);
   const innerH = Math.max(1, height - padY * 2);
-  const minTimeS = series.length ? pointTimeSeconds(series[0]) : 0;
-  const maxTimeS = series.length ? pointTimeSeconds(series[series.length - 1]) : 0;
+  const minTimeS = series.length ? seriesMinTimeSeconds(series[0]) : 0;
+  const maxTimeS = series.length ? seriesMaxTimeSeconds(series[series.length - 1]) : 0;
   const span = maxTimeS - minTimeS;
 
   const xAtTime = (timeSeconds: number) => {

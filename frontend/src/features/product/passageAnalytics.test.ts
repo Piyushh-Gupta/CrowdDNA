@@ -65,4 +65,59 @@ describe('passageAnalytics helpers', () => {
     expect(directionalBalanceLabel(0.05)).toBe('Balanced (A → B ≈ B → A)');
     expect(directionalBalanceLabel(-0.5)).toContain('B → A dominant');
   });
+
+  it('uses bucket start/end timestamps cleanly for downsampled aggregate series', () => {
+    const buckets: PassageSeriesPoint[] = [
+      {
+        ordinal: null,
+        epoch: 0,
+        seconds: 1.0,
+        media_us: null,
+        valid: true,
+        contiguous: false,
+        occupancy: 4.5,
+        midpoint_passages: 2,
+        cumulative_passages: 2,
+        a_to_b: 2,
+        b_to_a: 0,
+        zone_occupancy: {},
+        aggregated: true,
+        bucket_start_s: 0.0,
+        bucket_end_s: 2.0,
+        mean_occupancy: 4.5,
+        peak_occupancy: 7,
+        min_occupancy: 2,
+        sample_count: 5,
+        valid_sample_count: 5,
+      },
+      {
+        ordinal: null,
+        epoch: 0,
+        seconds: 9.0,
+        media_us: null,
+        valid: true,
+        contiguous: true,
+        occupancy: 8.5,
+        midpoint_passages: 1,
+        cumulative_passages: 3,
+        a_to_b: 0,
+        b_to_a: 1,
+        zone_occupancy: {},
+        aggregated: true,
+        bucket_start_s: 8.0,
+        bucket_end_s: 10.0,
+        mean_occupancy: 8.5,
+        peak_occupancy: 10,
+        min_occupancy: 7,
+        sample_count: 5,
+        valid_sample_count: 5,
+      },
+    ];
+    const result = segmentedLinePaths(buckets, 420, 140, 10, 10, 10, pt => pt.occupancy);
+    expect(result.minTimeS).toBeCloseTo(0.0, 2);
+    expect(result.maxTimeS).toBeCloseTo(10.0, 2);
+    // Bucket midpoint t=1.0s sits at 10% of inner width (10 + 0.1*400 = 50), not index 0 edge
+    expect(result.xScale(0)).toBeCloseTo(50, 1);
+    expect(result.xScale(1)).toBeCloseTo(370, 1);
+  });
 });

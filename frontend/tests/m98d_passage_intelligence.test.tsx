@@ -228,4 +228,58 @@ describe('M9.8D Spatial & Passage Intelligence workspace', () => {
     fireEvent.click(overlay, { clientX: 320, clientY: 160 });
     expect(onSelectTrack).toHaveBeenCalledWith(22);
   });
+
+  it('displays explicit time-bucket semantics when series are downsampled', async () => {
+    const downsampled = mockReport(true);
+    downsampled.summary.series_downsampled = true;
+    downsampled.summary.total_series_observations = 1800;
+    downsampled.summary.forward_complete_trips = 2;
+    downsampled.summary.reverse_complete_trips = 1;
+    downsampled.series = [
+      {
+        ordinal: null,
+        epoch: 0,
+        seconds: 1.0,
+        media_us: null,
+        valid: true,
+        contiguous: false,
+        occupancy: 6.2,
+        midpoint_passages: 4,
+        cumulative_passages: 4,
+        a_to_b: 3,
+        b_to_a: 1,
+        zone_occupancy: {},
+        aggregated: true,
+        bucket_start_s: 0.0,
+        bucket_end_s: 2.0,
+        bucket_start_media_us: 0,
+        bucket_end_media_us: 2_000_000,
+        mean_occupancy: 6.2,
+        peak_occupancy: 9,
+        min_occupancy: 3,
+        sample_count: 6,
+        valid_sample_count: 6,
+      },
+    ];
+    vi.spyOn(apiClient, 'get').mockResolvedValue(downsampled);
+    const onSeek = vi.fn();
+
+    render(
+      <PassageWorkspace
+        artifact={{ kind: 'job', id: 'job-98d-bucket' }}
+        shapes={[entryLine, midLine, exitLine]}
+        revision={1}
+        canEdit={false}
+        currentTime={1.0}
+        onSelectTrack={vi.fn()}
+        onSeek={onSeek}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText(/Bucket 0\.00–2\.00s \(6\/6 obs\)/i)).toBeInTheDocument());
+    expect(screen.getByText(/6\.2 avg \(9 peak\) · 4 crossings in bucket/i)).toBeInTheDocument();
+    expect(screen.getByText(/2 fwd · 1 rev/i)).toBeInTheDocument();
+    expect(screen.getByText(/1800 observations aggregated into 1 time buckets/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^At 1\.00s:/i)).not.toBeInTheDocument();
+  });
 });

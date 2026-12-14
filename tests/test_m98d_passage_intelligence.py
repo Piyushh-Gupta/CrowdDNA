@@ -101,15 +101,16 @@ def test_passage_complete_vs_partial_trips_and_evaluator_parity() -> None:
         exit_ids=[exit_gate.id],
     )
 
-    # Track 1: x crosses 0.15 -> 0.35 -> 0.55 -> 0.85 (Entry -> Midpoint -> Exit: valid complete trip)
-    # Track 2: x crosses 0.85 -> 0.65 -> 0.45 -> 0.15 (Exit -> Midpoint -> Entry: reversed against entry->exit -> ambiguous)
+    # Track 1: x crosses 0.15 -> 0.35 -> 0.55 -> 0.85 (Entry -> Midpoint -> Exit: valid forward complete trip)
+    # Track 2: x crosses 0.85 -> 0.65 -> 0.45 -> 0.15 (Exit -> Midpoint -> Entry: valid reverse complete trip)
     # Track 3: x crosses 0.15 -> 0.35 -> 0.55 then vanishes (partial: entry -> midpoint)
     # Track 4: single sample at x=0.50 on frame 4 (observed_samples < 2 -> unavailable)
+    # Track 5: crosses Midpoint then reverses across Midpoint then hits Exit (mixed directions -> ambiguous)
     positions: list[dict[int, tuple[float, float]]] = [
-        {1: (0.15, 0.50), 2: (0.85, 0.50), 3: (0.15, 0.45)},
-        {1: (0.35, 0.50), 2: (0.65, 0.50), 3: (0.35, 0.45)},
-        {1: (0.55, 0.50), 2: (0.45, 0.50), 3: (0.55, 0.45)},
-        {1: (0.85, 0.50), 2: (0.15, 0.50), 4: (0.50, 0.50)},
+        {1: (0.15, 0.50), 2: (0.85, 0.50), 3: (0.15, 0.45), 5: (0.40, 0.60)},
+        {1: (0.35, 0.50), 2: (0.65, 0.50), 3: (0.35, 0.45), 5: (0.60, 0.60)},
+        {1: (0.55, 0.50), 2: (0.45, 0.50), 3: (0.55, 0.45), 5: (0.40, 0.60)},
+        {1: (0.85, 0.50), 2: (0.15, 0.50), 4: (0.50, 0.50), 5: (0.85, 0.60)},
     ]
 
     evaluator = OperationalEvaluator(shapes, uuid4())
@@ -142,18 +143,20 @@ def test_passage_complete_vs_partial_trips_and_evaluator_parity() -> None:
     assert summary["gate_mode"] == "configured"
     assert summary["complete_trip_evidence"] == "available"
     assert summary["media_seek_supported"] is True
-    assert summary["complete_trips"] == 1
+    assert summary["complete_trips"] == 2
+    assert summary["forward_complete_trips"] == 1
+    assert summary["reverse_complete_trips"] == 1
     assert summary["ambiguous_trips"] == 1
     assert summary["partial_trips"] == 1
     assert summary["unavailable_trips"] == 1
-    assert summary["total_midpoint_passages"] == 3
-    assert summary["forward_passages"] == 1
-    assert summary["reverse_passages"] == 2
-    assert summary["directional_balance"] == pytest.approx((1 - 2) / 3, abs=1e-4)
-    assert summary["peak_occupancy"] == 3
-    assert summary["mean_occupancy"] == pytest.approx((3 + 3 + 3 + 3) / 4)
+    assert summary["total_midpoint_passages"] == 6
+    assert summary["forward_passages"] == 2
+    assert summary["reverse_passages"] == 4
+    assert summary["directional_balance"] == pytest.approx((2 - 4) / 6, abs=1e-4)
+    assert summary["peak_occupancy"] == 4
+    assert summary["mean_occupancy"] == pytest.approx(4.0)
     assert summary["observed_duration_s"] == pytest.approx(1.5)
-    assert summary["passage_rate_per_min"] == pytest.approx(3 / (1.5 / 60))
+    assert summary["passage_rate_per_min"] == pytest.approx(6 / (1.5 / 60))
     assert summary["valid_coverage_pct"] == pytest.approx(100.0)
 
     # Parity check against authoritative OperationalEvaluator counters
@@ -168,15 +171,22 @@ def test_passage_complete_vs_partial_trips_and_evaluator_parity() -> None:
 
     by_track = {(row["track_id"], row["segment_index"]): row for row in report["tracks"]}
     assert by_track[(1, 0)]["trip_status"] == "complete"
+    assert by_track[(1, 0)]["trip_direction"] == "forward"
     assert by_track[(1, 0)]["direction"] == "B → A"
     assert by_track[(1, 0)]["entry_time_s"] == pytest.approx(0.5)
     assert by_track[(1, 0)]["midpoint_time_s"] == pytest.approx(1.0)
     assert by_track[(1, 0)]["exit_time_s"] == pytest.approx(1.5)
-    assert by_track[(2, 0)]["trip_status"] == "ambiguous"
+    assert by_track[(2, 0)]["trip_status"] == "complete"
+    assert by_track[(2, 0)]["trip_direction"] == "reverse"
     assert by_track[(2, 0)]["direction"] == "A → B"
+    assert by_track[(2, 0)]["exit_time_s"] == pytest.approx(0.5)
+    assert by_track[(2, 0)]["midpoint_time_s"] == pytest.approx(1.0)
+    assert by_track[(2, 0)]["entry_time_s"] == pytest.approx(1.5)
     assert by_track[(3, 0)]["trip_status"] == "partial"
     assert by_track[(3, 0)]["exit_time_s"] is None
     assert by_track[(4, 0)]["trip_status"] == "unavailable"
+    assert by_track[(5, 0)]["trip_status"] == "ambiguous"
+    assert by_track[(5, 0)]["trip_direction"] is None
 
 
 def test_passage_never_bridges_gaps_invalid_frames_or_epoch_resets() -> None:
@@ -533,3 +543,144 @@ def test_passage_csv_serializer_neutralizes_formula_prefixes() -> None:
     assert "'+cmd" in text
     assert "'@zone" in text
     assert "'-gate" in text
+
+
+def test_adversarial_bidirectional_directionality_and_same_timestamp_gates() -> None:
+    """Reject ambiguous same-timestamp crossings and contradicted loop-arounds while accepting valid bidirectional order."""
+    # 1. Shape list ordered Exit BEFORE Entry; spatial intersection fractions still establish order independently.
+    entry = Shape(id=uuid4(), name="Entry", kind="line", points=[(0.25, 0.2), (0.25, 0.8)])
+    mid = Shape(id=uuid4(), name="Midpoint", kind="line", points=[(0.50, 0.2), (0.50, 0.8)])
+    exit_gate = Shape(id=uuid4(), name="Exit", kind="line", points=[(0.75, 0.2), (0.75, 0.8)])
+    shapes_reversed = [exit_gate, mid, entry]
+    gates = PassageGateChange(expected_revision=1, entry_ids=[entry.id], midpoint_ids=[mid.id], exit_ids=[exit_gate.id])
+
+    obs_step = [
+        PassageObservation(
+            ordinal=1, epoch=0, seconds=0.0, media_us=0, step=1, max_gap=0.8,
+            points={
+                1: (0.15, 0.50),  # Forward 1-step jump: Entry -> Mid -> Exit at t=0.4 (s: 0.14, 0.50, 0.86)
+                2: (0.85, 0.50),  # Reverse 1-step jump: Exit -> Mid -> Entry at t=0.4 (s: 0.14, 0.50, 0.86)
+                3: (0.70, 0.50),  # Loop-around outside lines: crosses Exit Eastward (+x), loops above, crosses Entry Eastward (+x)
+                4: (0.85, 0.50),  # Reverse partial: crosses Exit -> Mid only
+            },
+            valid=True,
+        ),
+        PassageObservation(
+            ordinal=2, epoch=0, seconds=0.4, media_us=400_000, step=1, max_gap=0.8,
+            points={
+                1: (0.85, 0.50),
+                2: (0.15, 0.50),
+                3: (0.85, 0.50),  # Crosses Exit outward ("B → A")
+                4: (0.65, 0.50),  # Crosses Exit ("A → B")
+            },
+            valid=True,
+        ),
+        PassageObservation(
+            ordinal=3, epoch=0, seconds=0.8, media_us=800_000, step=1, max_gap=0.8,
+            points={
+                3: (0.15, 0.05),  # Loops above y=0.2..0.8 lines cleanly without crossing Midpoint!
+                4: (0.45, 0.50),  # Crosses Midpoint ("A → B") then ends -> reverse partial
+            },
+            valid=True,
+        ),
+        PassageObservation(
+            ordinal=4, epoch=0, seconds=1.2, media_us=1_200_000, step=1, max_gap=0.8,
+            points={3: (0.15, 0.50)},
+            valid=True,
+        ),
+        PassageObservation(
+            ordinal=5, epoch=0, seconds=1.6, media_us=1_600_000, step=1, max_gap=0.8,
+            points={3: (0.35, 0.50)},  # Crosses Entry inward ("B → A"): contradicts Exit->Entry corridor direction
+            valid=True,
+        ),
+    ]
+    r1 = evaluate_passage_intelligence(shapes=shapes_reversed, gates=gates, frames=obs_step, revision=1, clock="media_pts")
+    tracks1 = {row["track_id"]: row for row in r1["tracks"]}
+    assert tracks1[1]["trip_status"] == "complete" and tracks1[1]["trip_direction"] == "forward"
+    assert tracks1[2]["trip_status"] == "complete" and tracks1[2]["trip_direction"] == "reverse"
+    assert tracks1[3]["trip_status"] == "ambiguous"
+    assert tracks1[4]["trip_status"] == "partial"
+
+    # 2. Same-timestamp tie on X-intersecting diagonal lines (exact same intersection point s=0.5 -> ambiguous!)
+    diag_entry = Shape(id=uuid4(), name="Diag Entry", kind="line", points=[(0.2, 0.2), (0.8, 0.8)])
+    diag_exit = Shape(id=uuid4(), name="Diag Exit", kind="line", points=[(0.2, 0.8), (0.8, 0.2)])
+    diag_gates = PassageGateChange(expected_revision=1, entry_ids=[diag_entry.id], midpoint_ids=[], exit_ids=[diag_exit.id])
+    obs_x = [
+        PassageObservation(ordinal=1, epoch=0, seconds=0.0, media_us=0, step=1, max_gap=0.8, points={10: (0.1, 0.5)}, valid=True),
+        PassageObservation(ordinal=2, epoch=0, seconds=0.4, media_us=400_000, step=1, max_gap=0.8, points={10: (0.9, 0.5)}, valid=True),
+    ]
+    rx = evaluate_passage_intelligence(shapes=[diag_entry, diag_exit], gates=diag_gates, frames=obs_x, revision=1, clock="media_pts")
+    assert rx["tracks"][0]["trip_status"] == "ambiguous"
+    assert rx["summary"]["complete_trips"] == 0
+
+    # 3. Same-timestamp overlapping zones (Entry Zone + Exit Zone entered on exact same frame -> ambiguous!)
+    z_entry = Shape(id=uuid4(), name="Zone Entry", kind="zone", points=[(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)])
+    z_exit = Shape(id=uuid4(), name="Zone Exit", kind="zone", points=[(0.3, 0.3), (0.7, 0.3), (0.7, 0.7), (0.3, 0.7)])
+    z_gates = PassageGateChange(expected_revision=1, entry_ids=[z_entry.id], midpoint_ids=[], exit_ids=[z_exit.id])
+    obs_zone_tie = [
+        PassageObservation(ordinal=1, epoch=0, seconds=0.0, media_us=0, step=1, max_gap=0.8, points={11: (0.1, 0.5)}, valid=True),
+        PassageObservation(ordinal=2, epoch=0, seconds=0.4, media_us=400_000, step=1, max_gap=0.8, points={11: (0.5, 0.5)}, valid=True),
+    ]
+    rz = evaluate_passage_intelligence(shapes=[z_entry, z_exit], gates=z_gates, frames=obs_zone_tie, revision=1, clock="media_pts")
+    assert rz["tracks"][0]["trip_status"] == "ambiguous"
+    assert rz["summary"]["complete_trips"] == 0
+
+
+def test_downsampled_series_preserves_time_bucket_semantics_and_discontinuities() -> None:
+    """Oversized series downsample into honest time buckets without forging single-frame identity or hiding gaps."""
+    from crowdflow_dna.api.passage_intelligence import MAX_JSON_SERIES
+
+    midpoint = Shape(id=uuid4(), name="Corridor Midpoint", kind="line", points=[(0.5, 0.2), (0.5, 0.8)])
+    total_frames = MAX_JSON_SERIES + 300
+    observations: list[PassageObservation] = []
+    for idx in range(total_frames):
+        ordinal = idx + 1
+        epoch = 0 if idx < 900 else 1
+        # Time jump at idx=900 marks epoch discontinuity
+        stamp = round(idx * 0.2 + (5.0 if idx >= 900 else 0.0), 4)
+        valid = not (600 <= idx <= 602)
+        # Alternating track crossings and occupancy spikes (2 tracks normally, 5 on idx % 10 == 0)
+        x_pos = 0.7 if (idx % 20) < 10 else 0.3
+        pts: dict[int, tuple[float, float]] = {1: (x_pos, 0.5), 2: (0.2, 0.5)}
+        if idx % 10 == 0:
+            pts |= {3: (0.2, 0.4), 4: (0.2, 0.6), 5: (0.2, 0.7)}
+        observations.append(
+            PassageObservation(
+                ordinal=ordinal,
+                epoch=epoch,
+                seconds=stamp,
+                media_us=round(stamp * 1_000_000),
+                step=1,
+                max_gap=0.35,
+                points=pts if valid else {},
+                valid=valid,
+            )
+        )
+
+    report = evaluate_passage_intelligence(shapes=[midpoint], gates=None, frames=observations, revision=1, clock="media_pts")
+    summary = report["summary"]
+    series = report["series"]
+
+    assert summary["series_downsampled"] is True
+    assert summary["total_series_observations"] == total_frames
+    assert summary["media_seek_supported"] is True
+    assert len(series) <= MAX_JSON_SERIES
+    assert any(not pt["valid"] for pt in series)
+    assert any(pt["valid"] and pt["epoch"] == 1 and not pt["contiguous"] for pt in series)
+
+    # Conservation of passage counts and time-bucket honesty
+    assert sum(int(pt["midpoint_passages"]) for pt in series) == summary["total_midpoint_passages"]
+    assert sum(int(pt["a_to_b"]) for pt in series) == summary["forward_passages"]
+    assert sum(int(pt["b_to_a"]) for pt in series) == summary["reverse_passages"]
+    assert series[-1]["cumulative_passages"] == summary["total_midpoint_passages"]
+
+    agg_valid = [pt for pt in series if pt.get("aggregated") and pt["valid"]]
+    assert agg_valid, "Expected aggregated valid buckets"
+    for pt in agg_valid:
+        assert pt["ordinal"] is None
+        assert pt["media_us"] is None
+        assert pt["bucket_start_s"] <= pt["seconds"] <= pt["bucket_end_s"]
+        assert pt["bucket_start_ordinal"] <= pt["bucket_end_ordinal"]
+        assert pt["sample_count"] >= pt["valid_sample_count"] >= 1
+        assert pt["min_occupancy"] <= pt["mean_occupancy"] <= pt["peak_occupancy"]
+        assert pt["occupancy"] == pt["mean_occupancy"]

@@ -8,6 +8,7 @@ import {
   fetchPassageReport,
   nearestSeriesIndex,
   passageCsvUrl,
+  pointSeekMediaUs,
   pointTimeSeconds,
   savePassageGates,
   segmentedLinePaths,
@@ -190,8 +191,9 @@ export function PassageWorkspace({
     const targetTime = occupancyChart.minTimeS + ratio * (occupancyChart.maxTimeS - occupancyChart.minTimeS);
     const idx = nearestSeriesIndex(series, targetTime);
     const pt = idx >= 0 ? series[idx] : undefined;
-    if (!pt || pt.media_us == null) return;
-    onSeek(pt.media_us / 1e6);
+    const seekUs = pt ? pointSeekMediaUs(pt) : null;
+    if (seekUs == null) return;
+    onSeek(seekUs / 1e6);
   }
 
   const lineShapes = shapes.filter(shape => shape.kind === 'line');
@@ -288,7 +290,13 @@ export function PassageWorkspace({
             </strong>
             <em>
               {summary
-                ? `${summary.partial_trips} partial · ${summary.ambiguous_trips} ambiguous · ${summary.unavailable_trips} unavail · ${directionalBalanceLabel(summary.directional_balance)}`
+                ? `${
+                    summary.complete_trip_evidence === 'available' &&
+                    summary.forward_complete_trips != null &&
+                    summary.reverse_complete_trips != null
+                      ? `${summary.forward_complete_trips} fwd · ${summary.reverse_complete_trips} rev · `
+                      : ''
+                  }${summary.partial_trips} partial · ${summary.ambiguous_trips} ambiguous · ${summary.unavailable_trips} unavail · ${directionalBalanceLabel(summary.directional_balance)}`
                 : 'Contiguous epochs only'}
             </em>
           </div>
@@ -303,7 +311,13 @@ export function PassageWorkspace({
               <h4>Occupancy &amp; Midpoint Passages</h4>
               <p>
                 {activePoint
-                  ? `At ${pointTimeSeconds(activePoint).toFixed(2)}s: ${activePoint.valid ? `${activePoint.occupancy} people · ${activePoint.midpoint_passages} crossings` : 'Invalid / unavailable observation'}`
+                  ? activePoint.aggregated
+                    ? `Bucket ${(activePoint.bucket_start_s ?? activePoint.seconds).toFixed(2)}–${(activePoint.bucket_end_s ?? activePoint.seconds).toFixed(2)}s (${activePoint.valid_sample_count ?? activePoint.sample_count ?? 0}/${activePoint.sample_count ?? 0} obs): ${
+                        activePoint.valid
+                          ? `${(activePoint.mean_occupancy ?? activePoint.occupancy ?? 0).toFixed(1)} avg (${activePoint.peak_occupancy ?? '—'} peak) · ${activePoint.midpoint_passages} crossings in bucket`
+                          : 'Invalid / unavailable bucket'
+                      }`
+                    : `At ${pointTimeSeconds(activePoint).toFixed(2)}s: ${activePoint.valid ? `${activePoint.occupancy} people · ${activePoint.midpoint_passages} crossings` : 'Invalid / unavailable observation'}`
                   : seekSupported
                     ? 'Click timeline to seek footage & 3D scene'
                     : 'Chart seeks unavailable without verified media mapping'}
@@ -354,10 +368,10 @@ export function PassageWorkspace({
             </svg>
           )}
           <div className="m98d-chart-legend">
-            <span><i className="m98d-swatch line" /> Occupancy</span>
-            <span><i className="m98d-swatch bar" /> Midpoint crossings</span>
+            <span><i className="m98d-swatch line" /> {summary?.series_downsampled ? 'Mean occupancy (bucketed)' : 'Occupancy'}</span>
+            <span><i className="m98d-swatch bar" /> {summary?.series_downsampled ? 'Bucket crossings total' : 'Midpoint crossings'}</span>
             <span><i className="m98d-swatch gap" /> Unobserved / gap break</span>
-            {summary?.series_downsampled && <span>Downsampled from {summary.total_series_observations} observations</span>}
+            {summary?.series_downsampled && <span>{summary.total_series_observations} observations aggregated into {series.length} time buckets</span>}
           </div>
         </div>
 
@@ -634,7 +648,14 @@ export function PassageWorkspace({
                         <small> ep {row.epoch}{row.segment_index > 0 ? ` · seg ${row.segment_index + 1}` : ''}</small>
                         {row.gap_interrupted && <span className="m98d-pill gap">gap</span>}
                       </td>
-                      <td><span className={`m98d-pill ${row.trip_status}`}>{row.trip_status}</span></td>
+                      <td>
+                        <span className={`m98d-pill ${row.trip_status}`}>
+                          {row.trip_status}
+                          {row.trip_status === 'complete' && row.trip_direction
+                            ? ` (${row.trip_direction === 'forward' ? 'fwd' : 'rev'})`
+                            : ''}
+                        </span>
+                      </td>
                       <td>{row.direction}</td>
                       <td>{row.entry_time_s != null ? `${row.entry_time_s.toFixed(2)}s` : '—'}</td>
                       <td>{row.midpoint_time_s != null ? `${row.midpoint_time_s.toFixed(2)}s` : '—'}</td>
