@@ -1,3 +1,4 @@
+import type { LiveSnapshot, Measurement } from '../live/api';
 import type { DecodedSpatialFrame, ImageAnchor, SpatialFrame, SpatialScene, SpatialSelection } from './spatialPlayback';
 
 export const MARKER_LIMIT = 1000;
@@ -100,6 +101,11 @@ export interface SpatialViewFrame {
   decodedMediaUs?: number;
   lastObserved?: SpatialFrame;
   presentedAt: number;
+  liveStatus?: 'fresh' | 'stale' | 'paused' | 'reconnecting' | 'missing';
+  liveClock?: 'session_receipt' | 'session_source_aligned';
+  calibrationStatus?: 'calibrated_ground_plane' | 'image_proxy' | 'calibration_rejected';
+  livePresentedAt?: number;
+  liveWindowMs?: number;
 }
 
 export function consecutiveSpatialRows(first: SpatialFrame, next: SpatialFrame | undefined, maxGap: number): next is SpatialFrame {
@@ -151,4 +157,205 @@ export function trackChords(history: SpatialFrame[], id: number | null, plane: S
     previous = current;
   }
   return new Float32Array(vertices);
+}
+
+function clampUnit(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+/** Inspect live calibration metadata and fail closed to schematic unless homography is valid. */
+export function resolveLivePlane(
+  snapshot: LiveSnapshot,
+): { plane: SpatialScene['plane']; calibrationStatus: NonNullable<SpatialViewFrame['calibrationStatus']> } {
+  const width = snapshot.metadata.width ?? 0;
+  const height = snapshot.metadata.height ?? 0;
+  const rawPlane = snapshot.metadata.plane;
+  if (snapshot.metadata.calibration !== 'PHYSICAL' || rawPlane?.mode !== 'ground_plane') {
+    return { plane: { mode: 'schematic' }, calibrationStatus: 'image_proxy' };
+  }
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { plane: { mode: 'schematic' }, calibrationStatus: 'calibration_rejected' };
+  }
+  const candidate: SpatialScene = {
+    schema_version: 1,
+    artifact_kind: 'live',
+    artifact_id: snapshot.id,
+    image_size: { width, height },
+    clock: snapshot.metadata.timestamp_origin === 'nominal_file_grid' ? 'session_source_aligned' : 'session_receipt',
+    plane: rawPlane,
+  };
+  if (makeSpatialPlane(candidate) === null) {
+    return { plane: { mode: 'schematic' }, calibrationStatus: 'calibration_rejected' };
+  }
+  return { plane: rawPlane, calibrationStatus: 'calibrated_ground_plane' };
+}
+
+/** Build a schema-valid SpatialScene from live session metadata without inventing calibration. */
+export function buildLiveSpatialScene(snapshot: LiveSnapshot): SpatialScene | null {
+  const width = snapshot.metadata.width ?? 0;
+  const height = snapshot.metadata.height ?? 0;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  const clock = snapshot.metadata.timestamp_origin === 'nominal_file_grid'
+    ? 'session_source_aligned'
+    : 'session_receipt';
+  const { plane } = resolveLivePlane(snapshot);
+  return {
+    schema_version: 1,
+    artifact_kind: 'live',
+    artifact_id: snapshot.id,
+    image_size: { width, height },
+    clock,
+    plane,
+  };
+}
+
+function toLiveSpatialFrame(snapshot: LiveSnapshot, frame: Measurement): SpatialFrame {
+  const width = snapshot.metadata.width ?? 1;
+  const height = snapshot.metadata.height ?? 1;
+  const sampleStep = Math.max(1, snapshot.metrics.effective_interval ?? snapshot.config.interval ?? 1);
+  const frameValid = frame.valid ?? frame.estimated_count !== null;
+  const counts = new Map<number, number>();
+  for (const item of frame.tracks) {
+    if (!Number.isInteger(item.track_id)) continue;
+    counts.set(item.track_id, (counts.get(item.track_id) ?? 0) + 1);
+  }
+  const validTracks = new Map<number, { point: ImageAnchor; box: (typeof frame.tracks)[number] }>();
+  if (frameValid) {
+    for (const item of frame.tracks) {
+      if (!Number.isInteger(item.track_id) || item.track_id < 0 || (counts.get(item.track_id) ?? 0) !== 1) continue;
+      if (item.conf !== undefined && item.conf !== null && (!Number.isFinite(item.conf) || item.conf <= 0)) continue;
+      if (!Number.isFinite(item.x) || !Number.isFinite(item.y) || !Number.isFinite(item.w) || !Number.isFinite(item.h)) continue;
+      const u = (item.x + item.w / 2) / width;
+      const v = (item.y + item.h) / height;
+      if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+      validTracks.set(item.track_id, {
+        point: { u: clampUnit(u), v: clampUnit(v) },
+        box: item,
+      });
+    }
+  }
+  const tracks = Array.from(validTracks.entries(), ([track_id, entry]) => ({ track_id, point: entry.point }));
+  const boxes = frame.fresh && frameValid ? Array.from(validTracks.values(), entry => entry.box) : [];
+  const ordinal = frame.source_frame_index ?? frame.observation;
+  return {
+    media_us: Math.round(frame.timestamp_s * 1_000_000),
+    sequence: frame.observation,
+    analysis_seconds: frame.timestamp_s,
+    count: frameValid ? frame.estimated_count : null,
+    boxes,
+    observation: {
+      ordinal,
+      epoch: frame.epoch ?? 0,
+      seconds: frame.timestamp_s,
+      sample_step: sampleStep,
+      valid: frameValid,
+      tracks,
+    },
+  };
+}
+
+/** Advance live spatial presentation safely across fresh ticks, stale pauses, gaps, and epoch resets. */
+export function advanceLiveSpatialView(
+  previous: SpatialViewFrame | null,
+  snapshot: LiveSnapshot,
+  frame: Measurement | null,
+  fresh: boolean,
+  presentedAt: number,
+): SpatialViewFrame {
+  const scene = buildLiveSpatialScene(snapshot);
+  const { calibrationStatus } = resolveLivePlane(snapshot);
+  const liveClock: 'session_receipt' | 'session_source_aligned' = snapshot.metadata.timestamp_origin === 'nominal_file_grid'
+    ? 'session_source_aligned'
+    : 'session_receipt';
+  const reconnecting = snapshot.state === 'reconnecting' || snapshot.state === 'connecting';
+  const paused = snapshot.state === 'paused';
+  const liveStatus: SpatialViewFrame['liveStatus'] = reconnecting
+    ? 'reconnecting'
+    : paused
+      ? 'paused'
+      : !fresh
+        ? 'stale'
+        : !frame || frame.valid === false || !scene
+          ? 'missing'
+          : 'fresh';
+
+  if (liveStatus !== 'fresh' || !scene || !frame) {
+    const resetHistory = reconnecting || paused || !scene;
+    return {
+      selection: null,
+      generation: (previous?.generation ?? 0) + (resetHistory ? 1 : 0),
+      history: resetHistory ? [] : (previous?.history ?? []),
+      historyScene: resetHistory ? (scene ?? undefined) : (previous?.historyScene ?? scene ?? undefined),
+      motion: undefined,
+      status: 'missing',
+      decodedMediaUs: previous?.decodedMediaUs,
+      lastObserved: resetHistory || liveStatus === 'missing' ? undefined : previous?.lastObserved,
+      presentedAt,
+      liveStatus,
+      liveClock,
+      calibrationStatus,
+    };
+  }
+
+  const curr = toLiveSpatialFrame(snapshot, frame);
+  const sameSession = previous?.historyScene?.artifact_id === scene.artifact_id
+    && previous.historyScene.plane.mode === scene.plane.mode;
+  const prev = sameSession ? previous?.lastObserved : undefined;
+
+  if (
+    previous
+    && prev
+    && prev.observation.epoch === curr.observation.epoch
+    && prev.observation.ordinal === curr.observation.ordinal
+    && prev.observation.seconds === curr.observation.seconds
+  ) {
+    return {
+      ...previous,
+      liveStatus: 'fresh',
+      liveClock,
+    };
+  }
+
+  const fps = snapshot.metadata.source_fps && snapshot.metadata.source_fps > 0
+    ? snapshot.metadata.source_fps
+    : 25;
+  const maxGap = 1.75 * curr.observation.sample_step / fps;
+  const ordinalStepOk = frame.source_frame_index !== undefined
+    ? (prev !== undefined
+      && curr.observation.sample_step === prev.observation.sample_step
+      && curr.observation.ordinal - prev.observation.ordinal === curr.observation.sample_step)
+    : (prev !== undefined && curr.observation.ordinal === prev.observation.ordinal + 1);
+  const continuous = Boolean(
+    prev
+    && prev.observation.valid
+    && curr.observation.valid
+    && prev.observation.epoch === curr.observation.epoch
+    && ordinalStepOk
+    && curr.observation.seconds > prev.observation.seconds
+    && curr.observation.seconds - prev.observation.seconds <= maxGap,
+  );
+
+  const historyBase = continuous && previous ? previous.history : [];
+  const motion: readonly [SpatialFrame, SpatialFrame] | undefined = continuous && prev ? [prev, curr] : undefined;
+  const elapsedMs = prev ? (curr.observation.seconds - prev.observation.seconds) * 850 : 120;
+  const liveWindowMs = motion ? Math.min(200, Math.max(60, elapsedMs)) : undefined;
+
+  return {
+    selection: [curr, scene, undefined],
+    generation: previous?.generation ?? 0,
+    history: [...historyBase.slice(1 - TRAIL_LIMIT), curr],
+    historyScene: scene,
+    motion,
+    status: 'exact',
+    decodedMediaUs: curr.media_us,
+    lastObserved: curr,
+    presentedAt,
+    liveStatus: 'fresh',
+    liveClock,
+    calibrationStatus,
+    livePresentedAt: motion ? presentedAt : undefined,
+    liveWindowMs,
+  };
 }

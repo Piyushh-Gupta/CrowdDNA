@@ -5,13 +5,20 @@ import json
 import logging
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
+from threading import RLock
 from time import monotonic
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid5
 
 from crowdflow_dna.api.operational_measurement import OperationalEvaluator, SpatialHeatmaps, footpoints
-from crowdflow_dna.api.operational_models import Checkpoint, Incident, Point, Shape
+from crowdflow_dna.api.operational_models import Checkpoint, Incident, PassageGateChange, Point, Shape
 from crowdflow_dna.api.operational_store import MAX_OPERATIONAL_INCIDENTS, OperationalConflict, OperationalStore, ServerProgress
+from crowdflow_dna.api.passage_intelligence import (
+    MAX_JSON_SERIES,
+    MAX_JSON_TRACKS,
+    PassageAccumulator,
+    PassageObservation,
+)
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO
 
 logger = logging.getLogger(__name__)
@@ -69,7 +76,7 @@ class MeasurementRun:
 
 
 class LiveOperationalAnalysis:
-    """Maintain per-session geometry without client polling or preview delivery."""
+    """Maintain per-session geometry and incremental passage analytics without polling."""
 
     def __init__(self, store: OperationalStore, artifact: str, clock: Callable[[], float] = monotonic) -> None:
         self.store, self.artifact, self.clock = store, artifact, clock
@@ -80,47 +87,128 @@ class LiveOperationalAnalysis:
         self.previous_interval: int | None = None
         self.spatial = SpatialHeatmaps()
         self.last_frame = 0
+        self.clock_name: str = "session_receipt"
+        self._passage_lock = RLock()
+        self._gate_revision: int | None = None
+        self._passage_acc: PassageAccumulator | None = None
+        self._passage_shapes: list[Shape] = []
+        self._passage_gates: PassageGateChange | Mapping[str, Any] | None = None
+
+    def set_clock_name(self, clock_name: str) -> None:
+        """Record whether observation timestamps follow source timing or receipt time."""
+        with self._passage_lock:
+            self.clock_name = clock_name
+            if self._passage_acc is not None:
+                self._passage_acc.clock = clock_name
+
+    def _reset_passage_accumulator(
+        self,
+        *,
+        revision: int | None,
+        gate_revision: int | None,
+        shapes: list[Shape],
+        gates: PassageGateChange | Mapping[str, Any] | None,
+    ) -> None:
+        self._gate_revision = gate_revision
+        self._passage_shapes = shapes
+        self._passage_gates = gates
+        self._passage_acc = PassageAccumulator(
+            shapes=shapes,
+            gates=gates,
+            revision=revision,
+            clock=self.clock_name,
+            series_limit=MAX_JSON_SERIES,
+            max_track_history=MAX_JSON_TRACKS,
+        )
+
+    def passage_report(self) -> dict[str, Any]:
+        """Return the current incremental passage snapshot for this live session."""
+        with self._passage_lock:
+            if self._passage_acc is None:
+                return PassageAccumulator(
+                    shapes=[],
+                    gates=None,
+                    revision=self.revision,
+                    clock=self.clock_name,
+                    series_limit=MAX_JSON_SERIES,
+                    max_track_history=MAX_JSON_TRACKS,
+                ).snapshot(include_active=True)
+            return self._passage_acc.snapshot(include_active=True)
 
     def observe(
         self, *, frame: int, ordinal: int, epoch: int, time: float, step: int, fps: float,
         tracks: Sequence[Mapping[str, Any]], width: int, height: int, valid: bool,
     ) -> None:
         """Analyze admitted observations and cut over at the next geometry refresh."""
-        if frame <= self.last_frame:
-            return
-        self.last_frame = frame
-        points = footpoints(tracks, width, height) if valid else {}
-        max_gap = 1.75 * step / fps
-        self.spatial.observe(ordinal=ordinal, epoch=epoch, time=time, step=step, max_gap=max_gap,
-                             points=points, valid=valid)
-        now = self.clock()
-        if now >= self.check_at:
-            self.check_at = now + 0.5
-            try:
-                revision = self.store.latest("live", self.artifact)
-                number = revision["revision"] if revision else None
-                if number != self.revision:
-                    if self.active:
-                        self.active.save(finished=True)
-                    self.active = MeasurementRun(self.store, "live", self.artifact, revision) if revision else None
-                    self.revision = number
-            except (DatabaseError, OperationalConflict):
-                logger.warning("operational_revision_refresh_failed artifact=%s", self.artifact)
-        if self.active:
-            # An adaptive cadence transition has no certified skipped-frame schedule.
-            if self.previous_interval is not None and step != self.previous_interval:
-                self.active.evaluator.previous = None
-            self.active.observe(frame=frame, ordinal=ordinal, epoch=epoch, time=time, step=step,
-                                max_gap=max_gap, points=points, valid=valid)
-        self.previous_interval = step
-        if now >= self.write_at:
-            self.write_at = now + 1
-            self._save_heatmaps()
-            if self.active:
+        with self._passage_lock:
+            if frame <= self.last_frame:
+                return
+            self.last_frame = frame
+            points = footpoints(tracks, width, height) if valid else {}
+            max_gap = 1.75 * step / max(fps, 1.0)
+            self.spatial.observe(ordinal=ordinal, epoch=epoch, time=time, step=step, max_gap=max_gap,
+                                 points=points, valid=valid)
+            now = self.clock()
+            if now >= self.check_at:
+                self.check_at = now + 0.5
                 try:
-                    self.active.save()
+                    revision = self.store.latest("live", self.artifact)
+                    number = revision["revision"] if revision else None
+                    gates_row = self.store.passage_gates("live", self.artifact, number) if number is not None else None
+                    gate_rev = gates_row.get("gate_revision") if gates_row else None
+                    rev_changed = number != self.revision
+                    gate_changed = gate_rev != self._gate_revision
+                    if rev_changed:
+                        if self.active:
+                            self.active.save(finished=True)
+                        self.active = MeasurementRun(self.store, "live", self.artifact, revision) if revision else None
+                        self.revision = number
+                    if self._passage_acc is None or rev_changed or gate_changed:
+                        passage_shapes = [Shape.model_validate(row) for row in revision["shapes"]] if revision else []
+                        self._reset_passage_accumulator(
+                            revision=number,
+                            gate_revision=gate_rev,
+                            shapes=passage_shapes,
+                            gates=gates_row,
+                        )
                 except (DatabaseError, OperationalConflict):
-                    logger.warning("operational_checkpoint_pending artifact=%s", self.artifact)
+                    logger.warning("operational_revision_refresh_failed artifact=%s", self.artifact)
+            elif self._passage_acc is None:
+                self._reset_passage_accumulator(
+                    revision=self.revision,
+                    gate_revision=self._gate_revision,
+                    shapes=self._passage_shapes,
+                    gates=self._passage_gates,
+                )
+
+            if self.active:
+                # An adaptive cadence transition has no certified skipped-frame schedule.
+                if self.previous_interval is not None and step != self.previous_interval:
+                    self.active.evaluator.previous = None
+                self.active.observe(frame=frame, ordinal=ordinal, epoch=epoch, time=time, step=step,
+                                    max_gap=max_gap, points=points, valid=valid)
+            if self._passage_acc is not None:
+                self._passage_acc.observe_frame(
+                    PassageObservation(
+                        ordinal=ordinal,
+                        epoch=epoch,
+                        seconds=time,
+                        media_us=None,
+                        step=step,
+                        max_gap=max_gap,
+                        points=points,
+                        valid=valid,
+                    )
+                )
+            self.previous_interval = step
+            if now >= self.write_at:
+                self.write_at = now + 1
+                self._save_heatmaps()
+                if self.active:
+                    try:
+                        self.active.save()
+                    except (DatabaseError, OperationalConflict):
+                        logger.warning("operational_checkpoint_pending artifact=%s", self.artifact)
 
     def _save_heatmaps(self) -> None:
         try:
@@ -130,13 +218,16 @@ class LiveOperationalAnalysis:
 
     def finish(self) -> None:
         """Flush a stopped session independently from recorder and socket teardown."""
-        if self.last_frame:
-            self._save_heatmaps()
-        if self.active:
-            try:
-                self.active.save(finished=True)
-            except (DatabaseError, OperationalConflict):
-                logger.warning("operational_final_checkpoint_failed artifact=%s", self.artifact)
+        with self._passage_lock:
+            if self._passage_acc is not None:
+                self._passage_acc.close_active(interrupted=False)
+            if self.last_frame:
+                self._save_heatmaps()
+            if self.active:
+                try:
+                    self.active.save(finished=True)
+                except (DatabaseError, OperationalConflict):
+                    logger.warning("operational_final_checkpoint_failed artifact=%s", self.artifact)
 
 
 def _job_frames(

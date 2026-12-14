@@ -26,6 +26,7 @@ export interface SpatialScene {
   schema_version: 1;
   artifact_id: string;
   artifact_kind: Artifact['kind'];
+  clock?: 'media_pts' | 'nominal_cfr' | 'session_receipt' | 'session_source_aligned';
   image_size: { width: number; height: number };
   plane: { mode: 'schematic' } | {
     mode: 'ground_plane';

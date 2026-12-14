@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from collections import OrderedDict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import hypot
@@ -20,7 +21,7 @@ from crowdflow_dna.api.operational_measurement import (
     footpoints,
 )
 from crowdflow_dna.api.operational_models import Incident, PassageGateChange, Shape, _cross
-from crowdflow_dna.api.operational_runner import OperationalConflict, _job_frames
+from crowdflow_dna.api.operational_store import OperationalConflict
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO
 from crowdflow_dna.api.spatial_archive import (
     MAX_BYTES,
@@ -32,6 +33,8 @@ from crowdflow_dna.api.spatial_archive import (
 
 MAX_JSON_TRACKS = 2000
 MAX_JSON_SERIES = 1200
+MAX_TRACK_IDENTITY_CACHE = 4096
+MAX_TRACK_EVENT_HISTORY = 256
 _PASSAGE_RUN_NS = uuid5(UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8"), "crowddna:m98d:passage")
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -81,6 +84,7 @@ class _TrackSegment:
     observed_samples: int = 1
     gap_interrupted: bool = False
     ambiguous_ordering: bool = False
+    events_truncated: bool = False
     last_point: Point | None = None
     entry_time_s: float | None = None
     midpoint_time_s: float | None = None
@@ -198,7 +202,7 @@ def _classify_trip(
     expected_order: tuple[str, ...],
 ) -> tuple[str, str | None]:
     """Distinguish forward/reverse complete trips, partial fragments, ambiguous hits, and unavailable states."""
-    if not has_entry_and_exit or seg.observed_samples < 2:
+    if not has_entry_and_exit or seg.observed_samples < 2 or seg.events_truncated:
         return "unavailable", None
     if seg.ambiguous_ordering or not _has_supported_direction(seg):
         return "ambiguous", None
@@ -254,6 +258,7 @@ def _finalize_segment(
         "peak_media_us": seg.peak_media_us,
         "observed_samples": seg.observed_samples,
         "gap_interrupted": seg.gap_interrupted,
+        "events_truncated": seg.events_truncated,
         "zones_visited": list(seg.zones_visited),
         "zone_ids_visited": sorted(seg.zone_ids_visited),
         "gates_crossed": list(seg.gates_crossed),
@@ -364,67 +369,137 @@ def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
     return bounded_fallback, True
 
 
-def evaluate_passage_intelligence(
-    *,
-    shapes: Sequence[Shape],
-    gates: PassageGateChange | Mapping[str, Any] | None,
-    frames: Iterable[PassageObservation],
-    revision: int | None,
-    clock: str,
-    max_tracks: int | None = None,
-) -> dict[str, Any]:
-    """Compute authoritative passage metrics, time series, and track journeys."""
-    role_sets, shape_role, gate_mode = _resolve_roles(shapes, gates)
-    required_roles = [role for role in ("entry", "midpoint", "exit") if role_sets[role]]
-    has_entry_and_exit = gate_mode == "configured" and bool(role_sets["entry"]) and bool(role_sets["exit"])
-    expected_order: tuple[str, ...] = (
-        ("entry", "midpoint", "exit") if role_sets["midpoint"] else ("entry", "exit")
-    )
-    gate_revision = gates.get("gate_revision") if isinstance(gates, Mapping) else None
-    shape_by_id = {shape.id: shape for shape in shapes}
-    zones = [shape for shape in shapes if shape.kind == "zone"]
-    lines = [shape for shape in shapes if shape.kind == "line"]
+class PassageAccumulator:
+    """Stateful single-pass accumulator for batch and bounded live incremental passage metrics."""
 
-    evaluator = OperationalEvaluator(list(shapes), _PASSAGE_RUN_NS)
-    active: dict[int, _TrackSegment] = {}
-    next_segment_idx: dict[tuple[int, int], int] = {}
-    seen_track_ever: set[int] = set()
-    resumed_after_interrupt: bool = False
-    completed_segments: list[dict[str, Any]] = []
+    def __init__(
+        self,
+        *,
+        shapes: Sequence[Shape],
+        gates: PassageGateChange | Mapping[str, Any] | None,
+        revision: int | None,
+        clock: str,
+        series_limit: int | None = None,
+        max_track_history: int | None = None,
+    ) -> None:
+        role_sets, shape_role, gate_mode = _resolve_roles(shapes, gates)
+        self.revision = revision
+        self.clock = clock
+        self.role_sets = role_sets
+        self.shape_role = shape_role
+        self.gate_mode = gate_mode
+        self.required_roles = [role for role in ("entry", "midpoint", "exit") if role_sets[role]]
+        self.has_entry_and_exit = gate_mode == "configured" and bool(role_sets["entry"]) and bool(role_sets["exit"])
+        self.expected_order: tuple[str, ...] = (
+            ("entry", "midpoint", "exit") if role_sets["midpoint"] else ("entry", "exit")
+        )
+        self.gate_revision = gates.get("gate_revision") if isinstance(gates, Mapping) else None
+        self.shape_by_id = {shape.id: shape for shape in shapes}
+        self.zones = [shape for shape in shapes if shape.kind == "zone"]
+        self.lines = [shape for shape in shapes if shape.kind == "line"]
+        self.series_limit = series_limit
+        self.max_track_history = max_track_history
+        self.identity_cache_limit = (
+            max(32, max_track_history * 2)
+            if max_track_history is not None and max_track_history < MAX_TRACK_IDENTITY_CACHE // 2
+            else (MAX_TRACK_IDENTITY_CACHE if max_track_history is not None else None)
+        )
 
-    series: list[dict[str, Any]] = []
-    analyzed_observations = 0
-    valid_observations = 0
-    observed_duration_s = 0.0
-    occupancy_sum = 0
-    peak_occupancy = 0
-    peak_occupancy_time_s: float | None = None
-    peak_occupancy_media_us: int | None = None
-    peak_passage_count = 0
-    peak_passage_time_s: float | None = None
-    peak_passage_media_us: int | None = None
-    cumulative_passages = 0
-    forward_passages = 0
-    reverse_passages = 0
-    zone_peak_time: dict[UUID, float | None] = {zone.id: None for zone in zones}
-    zone_peak_occ: dict[UUID, int] = {zone.id: 0 for zone in zones}
+        self.evaluator = OperationalEvaluator(list(shapes), _PASSAGE_RUN_NS)
+        self.active: dict[int, _TrackSegment] = {}
+        self.next_segment_idx: OrderedDict[tuple[int, int], int] = OrderedDict()
+        self.seen_track_ever: OrderedDict[int, None] = OrderedDict()
+        self._evicted_segment_floor = 0
+        self.identity_history_evictions = 0
+        self.track_events_truncated_count = 0
+        self.resumed_after_interrupt = False
+        self.completed_segments: deque[dict[str, Any]] | list[dict[str, Any]] = (
+            deque(maxlen=max_track_history) if max_track_history is not None else []
+        )
+        self._closed_counts: dict[str, int] = {
+            "complete": 0,
+            "forward_complete": 0,
+            "reverse_complete": 0,
+            "partial": 0,
+            "ambiguous": 0,
+            "unavailable": 0,
+        }
+        self._closed_total = 0
 
-    def close_active(*, interrupted: bool) -> None:
-        for seg in active.values():
+        self.series: deque[dict[str, Any]] | list[dict[str, Any]] = (
+            deque(maxlen=series_limit) if series_limit is not None else []
+        )
+        self.analyzed_observations = 0
+        self.valid_observations = 0
+        self.observed_duration_s = 0.0
+        self.occupancy_sum = 0
+        self.peak_occupancy = 0
+        self.peak_occupancy_time_s: float | None = None
+        self.peak_occupancy_media_us: int | None = None
+        self.peak_passage_count = 0
+        self.peak_passage_time_s: float | None = None
+        self.peak_passage_media_us: int | None = None
+        self.cumulative_passages = 0
+        self.forward_passages = 0
+        self.reverse_passages = 0
+        self.zone_peak_time: dict[UUID, float | None] = {zone.id: None for zone in self.zones}
+        self.zone_peak_occ: dict[UUID, int] = {zone.id: 0 for zone in self.zones}
+
+    def _record_finalized(self, row: dict[str, Any]) -> None:
+        status = row["trip_status"]
+        self._closed_total += 1
+        if status in self._closed_counts:
+            self._closed_counts[status] += 1
+        if status == "complete":
+            if row.get("trip_direction") == "forward":
+                self._closed_counts["forward_complete"] += 1
+            elif row.get("trip_direction") == "reverse":
+                self._closed_counts["reverse_complete"] += 1
+        self.completed_segments.append(row)
+
+    def close_active(self, *, interrupted: bool) -> None:
+        """Finalize any currently open track segments (e.g., at stream end, gap, or epoch reset)."""
+        for seg in self.active.values():
             if interrupted:
                 seg.gap_interrupted = True
-            completed_segments.append(
-                _finalize_segment(seg, has_entry_and_exit=has_entry_and_exit, expected_order=expected_order)
+            self._record_finalized(
+                _finalize_segment(seg, has_entry_and_exit=self.has_entry_and_exit, expected_order=self.expected_order)
             )
-        active.clear()
+        self.active.clear()
 
-    def build_gate_hit(seg: _TrackSegment, prev_point: Point | None, incident: Incident) -> _GateHit | None:
+    def _mark_events_truncated(self, seg: _TrackSegment) -> None:
+        if not seg.events_truncated:
+            seg.events_truncated = True
+            self.track_events_truncated_count += 1
+
+    def _evict_inactive_identities(self) -> None:
+        if self.identity_cache_limit is None:
+            return
+        while len(self.next_segment_idx) > self.identity_cache_limit:
+            evict_key = next((k for k in self.next_segment_idx if k[1] not in self.active), None)
+            if evict_key is None:
+                _, evicted_next = self.next_segment_idx.popitem(last=False)
+            else:
+                evicted_next = self.next_segment_idx.pop(evict_key)
+            self._evicted_segment_floor = max(self._evicted_segment_floor, evicted_next)
+            self.identity_history_evictions += 1
+        while len(self.seen_track_ever) > self.identity_cache_limit:
+            evict_tid = next((k for k in self.seen_track_ever if k not in self.active), None)
+            if evict_tid is None:
+                self.seen_track_ever.popitem(last=False)
+            else:
+                del self.seen_track_ever[evict_tid]
+
+    def _build_gate_hit(self, seg: _TrackSegment, prev_point: Point | None, incident: Incident, ordinal: int) -> _GateHit | None:
         if incident.shape_id is None:
             return None
-        shape = shape_by_id.get(incident.shape_id)
-        role = shape_role.get(incident.shape_id)
+        shape = self.shape_by_id.get(incident.shape_id)
+        role = self.shape_role.get(incident.shape_id)
         if shape and incident.type in {"A → B", "B → A"}:
-            seg.line_directions.append(incident.type)
+            if len(seg.line_directions) < MAX_TRACK_EVENT_HISTORY:
+                seg.line_directions.append(incident.type)
+            else:
+                self._mark_events_truncated(seg)
         if role is None:
             return None
         should_record = (shape and shape.kind == "line" and incident.type in {"A → B", "B → A"}) or (
@@ -451,20 +526,19 @@ def evaluate_passage_intelligence(
             shape_name=shape.name,
             shape_kind=shape.kind,
             time_s=incident.time,
-            ordinal=frame.ordinal,
+            ordinal=ordinal,
             line_direction=incident.type if shape.kind == "line" else None,
             segment_pos=segment_pos,
             hit_point=hit_point,
             move_vec=move_vec,
         )
 
-    def commit_step_hits(seg: _TrackSegment, hits: list[_GateHit]) -> None:
+    def _commit_step_hits(self, seg: _TrackSegment, hits: list[_GateHit]) -> None:
         if not hits:
             return
         if len(hits) == 1:
             ordered = hits
         else:
-            # Same-timestamp multi-gate events are ordered only when distinct line intersections establish sequence.
             all_lines_positioned = all(h.shape_kind == "line" and h.segment_pos is not None for h in hits)
             if all_lines_positioned:
                 ordered = sorted(hits, key=lambda h: float(h.segment_pos or 0.0))
@@ -483,21 +557,25 @@ def evaluate_passage_intelligence(
                 seg.ambiguous_ordering = True
 
         for hit in ordered:
-            seg.gate_hits.append(hit)
-            seg.gate_roles.append(hit.role)
-            seg.gates_crossed.append(hit.shape_name)
-            if hit.role == "entry" and seg.entry_time_s is None:
-                seg.entry_time_s = hit.time_s
-            elif hit.role == "midpoint" and seg.midpoint_time_s is None:
-                seg.midpoint_time_s = hit.time_s
-            elif hit.role == "exit" and seg.exit_time_s is None:
-                seg.exit_time_s = hit.time_s
+            if len(seg.gate_hits) < MAX_TRACK_EVENT_HISTORY:
+                seg.gate_hits.append(hit)
+                seg.gate_roles.append(hit.role)
+                seg.gates_crossed.append(hit.shape_name)
+                if hit.role == "entry" and seg.entry_time_s is None:
+                    seg.entry_time_s = hit.time_s
+                elif hit.role == "midpoint" and seg.midpoint_time_s is None:
+                    seg.midpoint_time_s = hit.time_s
+                elif hit.role == "exit" and seg.exit_time_s is None:
+                    seg.exit_time_s = hit.time_s
+            else:
+                self._mark_events_truncated(seg)
 
-    for frame in frames:
-        analyzed_observations += 1
+    def observe_frame(self, frame: PassageObservation) -> None:
+        """Ingest one analyzed or invalid frame observation without extrapolating across gaps."""
+        self.analyzed_observations += 1
         elapsed = (
             _continuous_elapsed(
-                evaluator.previous,
+                self.evaluator.previous,
                 frame.epoch,
                 frame.ordinal,
                 frame.seconds,
@@ -508,12 +586,11 @@ def evaluate_passage_intelligence(
             else 0.0
         )
         contiguous = bool(elapsed)
-        if analyzed_observations > 1 and not contiguous:
-            # Discontinuity (invalid observation, gap > max_gap, skipped ordinal, or epoch switch).
-            close_active(interrupted=True)
-            resumed_after_interrupt = True
+        if self.analyzed_observations > 1 and not contiguous:
+            self.close_active(interrupted=True)
+            self.resumed_after_interrupt = True
 
-        incidents = evaluator.observe(
+        incidents = self.evaluator.observe(
             frame=frame.ordinal,
             ordinal=frame.ordinal,
             epoch=frame.epoch,
@@ -525,7 +602,7 @@ def evaluate_passage_intelligence(
         )
 
         if not frame.valid:
-            series.append(
+            self.series.append(
                 {
                     "ordinal": frame.ordinal,
                     "epoch": frame.epoch,
@@ -535,33 +612,39 @@ def evaluate_passage_intelligence(
                     "contiguous": False,
                     "occupancy": None,
                     "midpoint_passages": 0,
-                    "cumulative_passages": cumulative_passages,
+                    "cumulative_passages": self.cumulative_passages,
                     "a_to_b": 0,
                     "b_to_a": 0,
                     "zone_occupancy": {},
                 }
             )
-            continue
+            return
 
-        valid_observations += 1
-        observed_duration_s += elapsed
+        self.valid_observations += 1
+        self.observed_duration_s += elapsed
         observed_ids = set(frame.points.keys())
 
-        for vanished_id in [tid for tid in active if tid not in observed_ids]:
-            completed_segments.append(
-                _finalize_segment(active.pop(vanished_id), has_entry_and_exit=has_entry_and_exit, expected_order=expected_order)
+        for vanished_id in [tid for tid in self.active if tid not in observed_ids]:
+            self._record_finalized(
+                _finalize_segment(
+                    self.active.pop(vanished_id),
+                    has_entry_and_exit=self.has_entry_and_exit,
+                    expected_order=self.expected_order,
+                )
             )
 
         prev_points: dict[int, Point | None] = {}
         for tid in observed_ids:
-            seg = active.get(tid)
+            seg = self.active.get(tid)
             pt = frame.points[tid]
             if seg is None:
                 key = (frame.epoch, tid)
-                seg_idx = next_segment_idx.get(key, 0)
-                next_segment_idx[key] = seg_idx + 1
-                was_seen = tid in seen_track_ever
-                seen_track_ever.add(tid)
+                seg_idx = self.next_segment_idx.get(key, self._evicted_segment_floor)
+                self.next_segment_idx[key] = seg_idx + 1
+                self.next_segment_idx.move_to_end(key)
+                was_seen = tid in self.seen_track_ever
+                self.seen_track_ever[tid] = None
+                self.seen_track_ever.move_to_end(tid)
                 seg = _TrackSegment(
                     track_id=tid,
                     epoch=frame.epoch,
@@ -572,39 +655,45 @@ def evaluate_passage_intelligence(
                     last_media_us=frame.media_us,
                     peak_media_us=frame.media_us,
                     last_point=pt,
-                    gap_interrupted=was_seen and (resumed_after_interrupt or seg_idx > 0),
+                    gap_interrupted=was_seen and (self.resumed_after_interrupt or seg_idx > 0),
                 )
-                active[tid] = seg
+                self.active[tid] = seg
                 prev_points[tid] = None
             else:
+                key = (frame.epoch, tid)
+                if key in self.next_segment_idx:
+                    self.next_segment_idx.move_to_end(key)
+                if tid in self.seen_track_ever:
+                    self.seen_track_ever.move_to_end(tid)
                 prev_points[tid] = seg.last_point
                 seg.last_point = pt
                 seg.last_time_s = frame.seconds
                 seg.last_media_us = frame.media_us
                 seg.observed_samples += 1
 
-            for zone in zones:
+            for zone in self.zones:
                 if _zone_side(pt, zone.points) >= 0:
                     zid = str(zone.id)
                     if zid not in seg.zone_ids_visited:
                         seg.zone_ids_visited.add(zid)
                         seg.zones_visited.append(zone.name)
 
-        resumed_after_interrupt = False
+        self._evict_inactive_identities()
+        self.resumed_after_interrupt = False
 
         step_midpoint = 0
         step_fwd = 0
         step_rev = 0
         step_hits: dict[int, list[_GateHit]] = {}
         for inc in incidents:
-            if inc.track is not None and inc.track in active:
-                hit = build_gate_hit(active[inc.track], prev_points.get(inc.track), inc)
+            if inc.track is not None and inc.track in self.active:
+                hit = self._build_gate_hit(self.active[inc.track], prev_points.get(inc.track), inc, frame.ordinal)
                 if hit is not None:
                     step_hits.setdefault(inc.track, []).append(hit)
             if inc.shape_id is None:
                 continue
-            role = shape_role.get(inc.shape_id)
-            shape = shape_by_id.get(inc.shape_id)
+            role = self.shape_role.get(inc.shape_id)
+            shape = self.shape_by_id.get(inc.shape_id)
             if role == "midpoint" and (
                 (shape and shape.kind == "line" and inc.type in {"A → B", "B → A"})
                 or (shape and shape.kind == "zone" and inc.type == "Entry")
@@ -616,10 +705,9 @@ def evaluate_passage_intelligence(
                     step_rev += 1
 
         for tid, hits in step_hits.items():
-            commit_step_hits(active[tid], hits)
+            self._commit_step_hits(self.active[tid], hits)
 
-        # When midpoint role has explicit zone/line OR other active lines carry directional crossings
-        if not role_sets["midpoint"] and gate_mode == "configured":
+        if not self.role_sets["midpoint"] and self.gate_mode == "configured":
             for inc in incidents:
                 if inc.shape_id is not None and inc.type in {"A → B", "B → A"}:
                     if inc.type == "A → B":
@@ -627,31 +715,33 @@ def evaluate_passage_intelligence(
                     else:
                         step_rev += 1
 
-        cumulative_passages += step_midpoint
-        forward_passages += step_fwd
-        reverse_passages += step_rev
+        self.cumulative_passages += step_midpoint
+        self.forward_passages += step_fwd
+        self.reverse_passages += step_rev
 
         occ = len(frame.points)
-        occupancy_sum += occ
-        if occ > peak_occupancy or (occ == peak_occupancy and peak_occupancy_time_s is None and valid_observations == 1):
-            peak_occupancy = occ
-            peak_occupancy_time_s = round(frame.seconds, 4)
-            peak_occupancy_media_us = frame.media_us
+        self.occupancy_sum += occ
+        if occ > self.peak_occupancy or (
+            occ == self.peak_occupancy and self.peak_occupancy_time_s is None and self.valid_observations == 1
+        ):
+            self.peak_occupancy = occ
+            self.peak_occupancy_time_s = round(frame.seconds, 4)
+            self.peak_occupancy_media_us = frame.media_us
 
-        if step_midpoint > peak_passage_count:
-            peak_passage_count = step_midpoint
-            peak_passage_time_s = round(frame.seconds, 4)
-            peak_passage_media_us = frame.media_us
+        if step_midpoint > self.peak_passage_count:
+            self.peak_passage_count = step_midpoint
+            self.peak_passage_time_s = round(frame.seconds, 4)
+            self.peak_passage_media_us = frame.media_us
 
         zone_occ_map: dict[str, int] = {}
-        for metric in evaluator.metrics:
-            if metric.shape_id in zone_peak_occ:
+        for metric in self.evaluator.metrics:
+            if metric.shape_id in self.zone_peak_occ:
                 zone_occ_map[str(metric.shape_id)] = metric.occupancy
-                if metric.occupancy > zone_peak_occ[metric.shape_id]:
-                    zone_peak_occ[metric.shape_id] = metric.occupancy
-                    zone_peak_time[metric.shape_id] = round(frame.seconds, 4)
+                if metric.occupancy > self.zone_peak_occ[metric.shape_id]:
+                    self.zone_peak_occ[metric.shape_id] = metric.occupancy
+                    self.zone_peak_time[metric.shape_id] = round(frame.seconds, 4)
 
-        series.append(
+        self.series.append(
             {
                 "ordinal": frame.ordinal,
                 "epoch": frame.epoch,
@@ -661,115 +751,178 @@ def evaluate_passage_intelligence(
                 "contiguous": contiguous,
                 "occupancy": occ,
                 "midpoint_passages": step_midpoint,
-                "cumulative_passages": cumulative_passages,
+                "cumulative_passages": self.cumulative_passages,
                 "a_to_b": step_fwd,
                 "b_to_a": step_rev,
                 "zone_occupancy": zone_occ_map,
             }
         )
 
-    close_active(interrupted=False)
+    def snapshot(self, *, max_tracks: int | None = None, include_active: bool = False) -> dict[str, Any]:
+        """Build a detached, authoritative passage intelligence report from accumulated state."""
+        active_preview = (
+            [
+                _finalize_segment(seg, has_entry_and_exit=self.has_entry_and_exit, expected_order=self.expected_order)
+                for seg in self.active.values()
+            ]
+            if include_active
+            else []
+        )
+        all_tracks = sorted(
+            [*self.completed_segments, *active_preview],
+            key=lambda row: (row["first_time_s"], row["epoch"], row["track_id"], row["segment_index"]),
+        )
+        active_fwd = sum(
+            1 for row in active_preview if row["trip_status"] == "complete" and row.get("trip_direction") == "forward"
+        )
+        active_rev = sum(
+            1 for row in active_preview if row["trip_status"] == "complete" and row.get("trip_direction") == "reverse"
+        )
+        forward_complete_trips = self._closed_counts["forward_complete"] + active_fwd
+        reverse_complete_trips = self._closed_counts["reverse_complete"] + active_rev
+        complete_trips = forward_complete_trips + reverse_complete_trips
+        partial_trips = self._closed_counts["partial"] + sum(1 for r in active_preview if r["trip_status"] == "partial")
+        ambiguous_trips = self._closed_counts["ambiguous"] + sum(1 for r in active_preview if r["trip_status"] == "ambiguous")
+        unavailable_trips = self._closed_counts["unavailable"] + sum(
+            1 for r in active_preview if r["trip_status"] == "unavailable"
+        )
 
-    completed_segments.sort(key=lambda row: (row["first_time_s"], row["epoch"], row["track_id"], row["segment_index"]))
-    forward_complete_trips = sum(
-        1 for row in completed_segments if row["trip_status"] == "complete" and row.get("trip_direction") == "forward"
-    )
-    reverse_complete_trips = sum(
-        1 for row in completed_segments if row["trip_status"] == "complete" and row.get("trip_direction") == "reverse"
-    )
-    complete_trips = forward_complete_trips + reverse_complete_trips
-    partial_trips = sum(1 for row in completed_segments if row["trip_status"] == "partial")
-    ambiguous_trips = sum(1 for row in completed_segments if row["trip_status"] == "ambiguous")
-    unavailable_trips = sum(1 for row in completed_segments if row["trip_status"] == "unavailable")
-    total_dir = forward_passages + reverse_passages
-    directional_balance = round((forward_passages - reverse_passages) / total_dir, 4) if total_dir > 0 else None
-    mean_occupancy = round(occupancy_sum / valid_observations, 2) if valid_observations > 0 else 0.0
-    passage_rate = (
-        round(cumulative_passages / (observed_duration_s / 60.0), 2) if observed_duration_s > 0 else None
-    )
-    coverage_pct = round(100.0 * valid_observations / analyzed_observations, 1) if analyzed_observations > 0 else 0.0
+        total_dir = self.forward_passages + self.reverse_passages
+        directional_balance = (
+            round((self.forward_passages - self.reverse_passages) / total_dir, 4) if total_dir > 0 else None
+        )
+        mean_occupancy = (
+            round(self.occupancy_sum / self.valid_observations, 2) if self.valid_observations > 0 else 0.0
+        )
+        passage_rate = (
+            round(self.cumulative_passages / (self.observed_duration_s / 60.0), 2)
+            if self.observed_duration_s > 0
+            else None
+        )
+        coverage_pct = (
+            round(100.0 * self.valid_observations / self.analyzed_observations, 1)
+            if self.analyzed_observations > 0
+            else 0.0
+        )
 
-    metrics_by_id = {row.shape_id: row for row in evaluator.metrics}
-    zone_rows = [
-        {
-            "id": str(zone.id),
-            "name": zone.name,
-            "role": shape_role.get(zone.id),
-            "occupancy": metrics_by_id[zone.id].occupancy,
-            "peak_occupancy": metrics_by_id[zone.id].peak_occupancy,
-            "peak_time_s": zone_peak_time.get(zone.id),
-            "entries": metrics_by_id[zone.id].entries,
-            "exits": metrics_by_id[zone.id].exits,
-            "person_seconds": round(metrics_by_id[zone.id].person_seconds, 2),
+        metrics_by_id = {row.shape_id: row for row in self.evaluator.metrics}
+        zone_rows = [
+            {
+                "id": str(zone.id),
+                "name": zone.name,
+                "role": self.shape_role.get(zone.id),
+                "occupancy": metrics_by_id[zone.id].occupancy,
+                "peak_occupancy": metrics_by_id[zone.id].peak_occupancy,
+                "peak_time_s": self.zone_peak_time.get(zone.id),
+                "entries": metrics_by_id[zone.id].entries,
+                "exits": metrics_by_id[zone.id].exits,
+                "person_seconds": round(metrics_by_id[zone.id].person_seconds, 2),
+            }
+            for zone in self.zones
+        ]
+        line_rows = [
+            {
+                "id": str(line.id),
+                "name": line.name,
+                "role": self.shape_role.get(line.id),
+                "forward": metrics_by_id[line.id].forward,
+                "reverse": metrics_by_id[line.id].reverse,
+                "total": metrics_by_id[line.id].forward + metrics_by_id[line.id].reverse,
+            }
+            for line in self.lines
+        ]
+
+        raw_series = list(self.series)
+        media_seek_supported = any(row["media_us"] is not None for row in raw_series)
+        bounded_series, series_downsampled = _bound_series(raw_series)
+        series_window_truncated = self.series_limit is not None and self.analyzed_observations > len(raw_series)
+
+        total_tracks = self._closed_total + len(active_preview)
+        returned_tracks = all_tracks[:max_tracks] if max_tracks is not None else all_tracks
+        truncated = len(returned_tracks) < total_tracks
+        track_history_truncated = (
+            self.max_track_history is not None and self._closed_total > len(self.completed_segments)
+        )
+        return {
+            "summary": {
+                "revision": self.revision,
+                "gate_revision": self.gate_revision,
+                "clock": self.clock,
+                "gate_mode": self.gate_mode,
+                "configured_roles": self.required_roles,
+                "complete_trip_evidence": "available" if self.has_entry_and_exit else "unavailable",
+                "media_seek_supported": media_seek_supported,
+                "mean_occupancy": mean_occupancy,
+                "peak_occupancy": self.peak_occupancy,
+                "peak_occupancy_time_s": self.peak_occupancy_time_s,
+                "peak_occupancy_media_us": self.peak_occupancy_media_us,
+                "total_midpoint_passages": self.cumulative_passages,
+                "peak_passage_time_s": self.peak_passage_time_s,
+                "peak_passage_media_us": self.peak_passage_media_us,
+                "peak_passage_count": self.peak_passage_count,
+                "passage_rate_per_min": passage_rate,
+                "complete_trips": complete_trips,
+                "forward_complete_trips": forward_complete_trips,
+                "reverse_complete_trips": reverse_complete_trips,
+                "partial_trips": partial_trips,
+                "ambiguous_trips": ambiguous_trips,
+                "unavailable_trips": unavailable_trips,
+                "forward_passages": self.forward_passages,
+                "reverse_passages": self.reverse_passages,
+                "directional_balance": directional_balance,
+                "observed_duration_s": round(self.observed_duration_s, 3),
+                "analyzed_observations": self.analyzed_observations,
+                "valid_observations": self.valid_observations,
+                "valid_coverage_pct": coverage_pct,
+                "total_series_observations": self.analyzed_observations,
+                "series_limit": self.series_limit,
+                "series_downsampled": series_downsampled,
+                "series_window_truncated": series_window_truncated,
+                "track_history_limit": self.max_track_history,
+                "track_history_truncated": track_history_truncated,
+                "identity_cache_limit": self.identity_cache_limit,
+                "identity_history_evictions": self.identity_history_evictions,
+                "track_event_history_limit": MAX_TRACK_EVENT_HISTORY,
+                "track_events_truncated": self.track_events_truncated_count,
+                "retained_tracks_count": len(returned_tracks),
+            },
+            "gates": {
+                "revision": self.revision,
+                "gate_revision": self.gate_revision,
+                "entry_ids": [str(item) for item in self.role_sets["entry"]],
+                "midpoint_ids": [str(item) for item in self.role_sets["midpoint"]],
+                "exit_ids": [str(item) for item in self.role_sets["exit"]],
+            },
+            "zones": zone_rows,
+            "lines": line_rows,
+            "series": bounded_series,
+            "tracks": returned_tracks,
+            "total_tracks": total_tracks,
+            "total_matching": total_tracks,
+            "truncated": truncated,
         }
-        for zone in zones
-    ]
-    line_rows = [
-        {
-            "id": str(line.id),
-            "name": line.name,
-            "role": shape_role.get(line.id),
-            "forward": metrics_by_id[line.id].forward,
-            "reverse": metrics_by_id[line.id].reverse,
-            "total": metrics_by_id[line.id].forward + metrics_by_id[line.id].reverse,
-        }
-        for line in lines
-    ]
 
-    media_seek_supported = any(row["media_us"] is not None for row in series)
-    bounded_series, series_downsampled = _bound_series(series)
-    total_tracks = len(completed_segments)
-    returned_tracks = completed_segments[:max_tracks] if max_tracks is not None else completed_segments
-    truncated = len(returned_tracks) < total_tracks
-    return {
-        "summary": {
-            "revision": revision,
-            "gate_revision": gate_revision,
-            "clock": clock,
-            "gate_mode": gate_mode,
-            "configured_roles": required_roles,
-            "complete_trip_evidence": "available" if has_entry_and_exit else "unavailable",
-            "media_seek_supported": media_seek_supported,
-            "mean_occupancy": mean_occupancy,
-            "peak_occupancy": peak_occupancy,
-            "peak_occupancy_time_s": peak_occupancy_time_s,
-            "peak_occupancy_media_us": peak_occupancy_media_us,
-            "total_midpoint_passages": cumulative_passages,
-            "peak_passage_time_s": peak_passage_time_s,
-            "peak_passage_media_us": peak_passage_media_us,
-            "peak_passage_count": peak_passage_count,
-            "passage_rate_per_min": passage_rate,
-            "complete_trips": complete_trips,
-            "forward_complete_trips": forward_complete_trips,
-            "reverse_complete_trips": reverse_complete_trips,
-            "partial_trips": partial_trips,
-            "ambiguous_trips": ambiguous_trips,
-            "unavailable_trips": unavailable_trips,
-            "forward_passages": forward_passages,
-            "reverse_passages": reverse_passages,
-            "directional_balance": directional_balance,
-            "observed_duration_s": round(observed_duration_s, 3),
-            "analyzed_observations": analyzed_observations,
-            "valid_observations": valid_observations,
-            "valid_coverage_pct": coverage_pct,
-            "total_series_observations": len(series),
-            "series_downsampled": series_downsampled,
-        },
-        "gates": {
-            "revision": revision,
-            "gate_revision": gate_revision,
-            "entry_ids": [str(item) for item in role_sets["entry"]],
-            "midpoint_ids": [str(item) for item in role_sets["midpoint"]],
-            "exit_ids": [str(item) for item in role_sets["exit"]],
-        },
-        "zones": zone_rows,
-        "lines": line_rows,
-        "series": bounded_series,
-        "tracks": returned_tracks,
-        "total_tracks": total_tracks,
-        "total_matching": total_tracks,
-        "truncated": truncated,
-    }
+
+def evaluate_passage_intelligence(
+    *,
+    shapes: Sequence[Shape],
+    gates: PassageGateChange | Mapping[str, Any] | None,
+    frames: Iterable[PassageObservation],
+    revision: int | None,
+    clock: str,
+    max_tracks: int | None = None,
+) -> dict[str, Any]:
+    """Compute authoritative passage metrics, time series, and track journeys."""
+    accumulator = PassageAccumulator(
+        shapes=shapes,
+        gates=gates,
+        revision=revision,
+        clock=clock,
+    )
+    for frame in frames:
+        accumulator.observe_frame(frame)
+    accumulator.close_active(interrupted=False)
+    return accumulator.snapshot(max_tracks=max_tracks, include_active=False)
 
 
 def filter_passage_tracks(
@@ -859,6 +1012,8 @@ def job_passage_observations(
             pass
 
     frames: list[PassageObservation] = []
+    from crowdflow_dna.api.operational_runner import _job_frames
+
     for analyzed_frame, stamp, step, frame_max_gap, points, valid in _job_frames(result, tracks):
         frames.append(
             PassageObservation(
@@ -965,6 +1120,11 @@ def passage_to_csv(report: dict[str, Any], *, kind: str, artifact: str) -> str:
         f"# total_midpoint_passages={summary.get('total_midpoint_passages')}",
         f"# observed_duration_s={summary.get('observed_duration_s')}",
         f"# valid_coverage_pct={summary.get('valid_coverage_pct')}",
+        f"# total_tracks={report.get('total_tracks', len(report['tracks']))}",
+        f"# retained_track_limit={summary.get('track_history_limit')}",
+        f"# track_history_truncated={summary.get('track_history_truncated')}",
+        f"# series_window_truncated={summary.get('series_window_truncated')}",
+        f"# track_events_truncated={summary.get('track_events_truncated')}",
         f"# exported_rows={len(report['tracks'])}",
     ]
     buf.write("\n".join(meta_lines) + "\n")

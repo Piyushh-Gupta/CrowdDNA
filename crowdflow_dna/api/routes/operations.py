@@ -39,7 +39,7 @@ from crowdflow_dna.api.passage_intelligence import (
     recording_passage_observations,
 )
 from crowdflow_dna.api.routes.inference import _completed_job, _resolved_mot_rows
-from crowdflow_dna.api.routes.live import _recording, _require_local
+from crowdflow_dna.api.routes.live import _recording, _require_local, session_if_present
 from crowdflow_dna.api.schemas.inference import JobStatusEnum
 from crowdflow_dna.api.security import Identity, security_store
 from crowdflow_dna.api.spatial_archive import (
@@ -356,36 +356,54 @@ def _passage_report(
             root = _recording(UUID(artifact))
             session_file = root / "session.json"
             obs_file = root / "observations.jsonl"
-            if not session_file.is_file() or not obs_file.is_file():
-                raise HTTPException(404, "Recording is unavailable.")
-            recording_mp4 = root / "recording.mp4"
-            content_sig = (_safe_sig(session_file), _safe_sig(obs_file), _safe_sig(recording_mp4))
-            cache_key = (kind, artifact, revision, gate_revision, content_sig)
-            with _passage_cache_lock:
-                report = _passage_cache.get(cache_key)
-                if report is not None:
-                    _passage_cache.move_to_end(cache_key)
-            if report is None:
-                media = None
-                if recording_mp4.is_file():
-                    try:
-                        media = media_index(recording_mp4, signature(recording_mp4), upload=False)
-                    except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
-                        media = None
-                frames, clock = recording_passage_observations(root, media, artifact=UUID(artifact))
-                report = evaluate_passage_intelligence(
-                    shapes=shapes,
-                    gates=gates,
-                    frames=frames,
-                    revision=revision,
-                    clock=clock,
-                    max_tracks=None,
-                )
+            active_session = session_if_present(artifact)
+            disk_ready = session_file.is_file() and obs_file.is_file()
+            live_state = active_session.snapshot(include_frame=False).get("state") if active_session else None
+            if active_session is not None and (
+                live_state in {"ready", "connecting", "streaming", "reconnecting", "paused", "stopping"}
+                or not disk_ready
+            ):
+                if active_session.operational_analysis is not None:
+                    report = active_session.operational_analysis.passage_report()
+                else:
+                    report = evaluate_passage_intelligence(
+                        shapes=shapes,
+                        gates=gates,
+                        frames=[],
+                        revision=revision,
+                        clock="session_receipt",
+                    )
+            else:
+                if not disk_ready:
+                    raise HTTPException(404, "Recording is unavailable.")
+                recording_mp4 = root / "recording.mp4"
+                content_sig = (_safe_sig(session_file), _safe_sig(obs_file), _safe_sig(recording_mp4))
+                cache_key = (kind, artifact, revision, gate_revision, content_sig)
                 with _passage_cache_lock:
-                    _passage_cache[cache_key] = report
-                    _passage_cache.move_to_end(cache_key)
-                    while len(_passage_cache) > _PASSAGE_CACHE_LIMIT:
-                        _passage_cache.popitem(last=False)
+                    report = _passage_cache.get(cache_key)
+                    if report is not None:
+                        _passage_cache.move_to_end(cache_key)
+                if report is None:
+                    media = None
+                    if recording_mp4.is_file():
+                        try:
+                            media = media_index(recording_mp4, signature(recording_mp4), upload=False)
+                        except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
+                            media = None
+                    frames, clock = recording_passage_observations(root, media, artifact=UUID(artifact))
+                    report = evaluate_passage_intelligence(
+                        shapes=shapes,
+                        gates=gates,
+                        frames=frames,
+                        revision=revision,
+                        clock=clock,
+                        max_tracks=None,
+                    )
+                    with _passage_cache_lock:
+                        _passage_cache[cache_key] = report
+                        _passage_cache.move_to_end(cache_key)
+                        while len(_passage_cache) > _PASSAGE_CACHE_LIMIT:
+                            _passage_cache.popitem(last=False)
     except OperationalConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except (OSError, KeyError, TypeError, ValueError):

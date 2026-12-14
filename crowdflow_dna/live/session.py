@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -11,7 +12,7 @@ from collections import deque
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from crowdflow_dna.intelligence.engine import explain_live_observation
 from crowdflow_dna.live.admission import inference_admission
@@ -20,6 +21,7 @@ from crowdflow_dna.live.events import ObservationEvents
 from crowdflow_dna.live.recording import Recorder
 from crowdflow_dna.live.schemas import SessionConfig
 from crowdflow_dna.live.sources import Source
+from crowdflow_dna.spatial.schemas import GroundPlane, GroundPoint, ImagePoint, ImageSize
 
 if TYPE_CHECKING:
     from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis
@@ -51,11 +53,31 @@ class LiveSession:
         self._events: deque[dict[str, Any]] = deque(maxlen=100)
         self._latest: dict[str, Any] | None = None
         self._recorder: Recorder | None = None
+        self._prestarted_capture: Capture | None = None
         self._metadata: dict[str, Any] = {}
         self._counters: dict[str, Any] = {}
         self._observation_at: float | None = None
         self._observation_sink = observation_sink
+        self._watchers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self.operational_analysis: LiveOperationalAnalysis | None = None
+
+    def subscribe(self, loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
+        """Register a WebSocket coroutine wake-up event for immediate snapshot delivery."""
+        with self._lock:
+            self._watchers.add((loop, event))
+
+    def unsubscribe(self, loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
+        """Unregister a WebSocket wake-up event."""
+        with self._lock:
+            self._watchers.discard((loop, event))
+
+    def _notify_watchers(self) -> None:
+        for loop, event in tuple(self._watchers):
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(event.set)
+                except RuntimeError:
+                    pass
 
     def _state_change(self, state: str, detail: str | None = None) -> None:
         with self._lock:
@@ -69,6 +91,7 @@ class LiveSession:
                 self._observation_at = None
             self._events.append({"type": "session", "state": state, "at": time.time(), "detail": detail})
             self._version += 1
+            self._notify_watchers()
 
     def update(self, settings: SessionConfig, source: Source) -> None:
         """Replace settings before the session starts."""
@@ -78,6 +101,7 @@ class LiveSession:
             self.settings = settings
             self.source = source
             self._version += 1
+            self._notify_watchers()
 
     def start(self) -> None:
         """Acquire the shared inference slot and launch the session."""
@@ -102,9 +126,14 @@ class LiveSession:
                 return
             self._stop.set()
             self._resumed.set()
+            prestarted = self._prestarted_capture
             if self._state != "stopping":
                 self._state_change("stopping")
             worker = self._worker
+        if prestarted is not None:
+            interrupt = getattr(prestarted, "interrupt", None)
+            if callable(interrupt):
+                interrupt()
         if worker is not None and wait:
             worker.join(timeout=wait)
 
@@ -124,7 +153,12 @@ class LiveSession:
             self._resumed.clear()
             self._pause_reset = True
             self._reconnect.set()
+            prestarted = self._prestarted_capture
             self._state_change("paused", "Inference paused; tracking continuity ended.")
+        if prestarted is not None:
+            interrupt = getattr(prestarted, "interrupt", None)
+            if callable(interrupt):
+                interrupt()
 
     def resume(self) -> None:
         """Reconnect after a pause and start a fresh tracking epoch."""
@@ -171,6 +205,9 @@ class LiveSession:
             # Exceptions from multimedia libraries may contain private input locators.
             final_state = "failed"
             detail = f"Live inference stopped ({type(exc).__name__})."
+        except BaseException as exc:
+            final_state = "failed"
+            detail = f"Live inference cancelled ({type(exc).__name__})."
         finally:
             try:
                 if self._recorder is not None:
@@ -215,6 +252,7 @@ class LiveSession:
             raise ValueError("Unsupported frame dimensions or cadence.")
 
         calibration = CalibrationConfig()
+        plane_payload: dict[str, Any] = {"mode": "schematic"}
         if settings.calibration is not None:
             width, height = metadata["width"], metadata["height"]
             corners = {(0, 0), (width, 0), (width, height), (0, height)}
@@ -222,204 +260,261 @@ class LiveSession:
             if set(points.image_points) != corners:
                 raise ValueError("Global physical density requires full-frame calibration.")
             calibration = CalibrationConfig(True, points.image_points, points.world_points_m)
+            if width <= 4096 and height <= 2160:
+                plane_payload = GroundPlane(
+                    calibration_revision=uuid5(
+                        NAMESPACE_URL,
+                        f"crowddna:live-cal:{self.id}:{points.image_points}:{points.world_points_m}",
+                    ),
+                    image_size=ImageSize(width=width, height=height),
+                    image_controls=tuple(
+                        ImagePoint(u=x / width, v=y / height) for x, y in points.image_points
+                    ),
+                    ground_controls=tuple(
+                        GroundPoint(x_m=x, y_m=y) for x, y in points.world_points_m
+                    ),
+                ).model_dump(mode="json")
         if self._stop.is_set():
             return
-        pipeline = CrowdFlowPipeline(
-            counting_mode=settings.counting_mode, calibration_config=calibration, tracker_type="botsort",
-        )
-        reasons: list[str] = []
-        graph, nominal_fps = pipeline._prepare_analysis(metadata, reasons, live=True)
-        self._metadata = {
-            "width": metadata["width"], "height": metadata["height"], "source_fps": metadata["fps"],
-            "source_fps_kind": "file_metadata" if source.kind == "replay" else "configured",
-            "timestamp_origin": "nominal_file_grid" if metadata.get("sample_in_decoder") else "frame_receipt",
-            "calibration": "PHYSICAL" if calibration.enabled else "IMAGE_PROXY",
-            "detector_device": str(pipeline._detector.device),
-            "detector_model": Path(pipeline._detector.model_path).name,
-            "detector_imgsz": pipeline._detector.imgsz, "detector_precision": "fp32",
-            "density_precision": (
-                "fp16_autocast_fp32_sum" if getattr(pipeline._density_estimator, "mixed_precision", False)
-                else "fp32" if pipeline._density_estimator is not None else None
-            ),
-            "fallback_reasons": reasons,
-        }
-
-        counter = 0
-        epoch = 0
-        retries = 0
-        total_seen = total_skips = total_overwritten = expired = 0
-        interval = settings.interval
-        start_clock = time.perf_counter()
-        analyzed_at: deque[float] = deque(maxlen=1024)
-        average = 0.0
-        prior_overwrites = 0
-        last_published_timestamp = -1.0
-        previous_row: dict[str, Any] | None = None
-        observations = ObservationEvents(settings.persistence_s, settings.hysteresis_s, settings.cooldown_s)
-        while not self._stop.is_set():
-            if not self._resumed.wait(0.05):
-                continue
+        prestarted_capture: Capture | None = None
+        try:
             with self._lock:
+                if source.kind in {"rtsp", "http", "webcam"} and self._resumed.is_set() and not self._stop.is_set():
+                    prestarted_capture = Capture(source, metadata, settings.interval)
+                    self._prestarted_capture = prestarted_capture
+            if prestarted_capture is not None:
+                prestarted_capture.start()
                 if self._stop.is_set() or not self._resumed.is_set():
-                    continue
-                self._reconnect.clear()
-                if self._pause_reset:
-                    previous_row = None
-                    analyzed_at.clear()
-                    self._pause_reset = False
-            capture = Capture(source, metadata, interval)
-            self._state_change("connecting" if epoch == 0 else "reconnecting")
-            epoch += 1
-            prior_timestamp: float | None = None
-            source_anchor: float | None = None
-            timeline_anchor: float | None = None
-            origin_receipt: float | None = None
-            if epoch > 1:
-                graph, _ = pipeline._prepare_analysis(metadata, reasons, live=True)
-                observations.invalidate()
-            try:
-                capture.start()
-                while not self._stop.is_set() and not self._reconnect.is_set():
-                    frame = capture.take(0.05)
-                    if frame is None:
-                        if capture.done.is_set() or time.perf_counter() - capture.last_receipt >= settings.timeout_s:
-                            break
+                    with self._lock:
+                        self._prestarted_capture = None
+                    prestarted_capture.close()
+                    prestarted_capture = None
+            pipeline = CrowdFlowPipeline(
+                counting_mode=settings.counting_mode, calibration_config=calibration, tracker_type="botsort",
+            )
+            reasons: list[str] = []
+            graph, nominal_fps = pipeline._prepare_analysis(metadata, reasons, live=True)
+            timestamp_origin = "nominal_file_grid" if metadata.get("sample_in_decoder") else "frame_receipt"
+            if self.operational_analysis is not None:
+                self.operational_analysis.set_clock_name(
+                    "session_source_aligned" if timestamp_origin == "nominal_file_grid" else "session_receipt"
+                )
+            self._metadata = {
+                "width": metadata["width"], "height": metadata["height"], "source_fps": metadata["fps"],
+                "source_fps_kind": "file_metadata" if source.kind == "replay" else "configured",
+                "timestamp_origin": timestamp_origin,
+                "calibration": "PHYSICAL" if calibration.enabled else "IMAGE_PROXY",
+                "plane": plane_payload,
+                "detector_device": str(pipeline._detector.device),
+                "detector_model": Path(pipeline._detector.model_path).name,
+                "detector_imgsz": pipeline._detector.imgsz, "detector_precision": "fp32",
+                "density_precision": (
+                    "fp16_autocast_fp32_sum" if getattr(pipeline._density_estimator, "mixed_precision", False)
+                    else "fp32" if pipeline._density_estimator is not None else None
+                ),
+                "fallback_reasons": reasons,
+            }
+
+            counter = 0
+            epoch = 0
+            retries = 0
+            total_seen = total_skips = total_overwritten = expired = 0
+            interval = settings.interval
+            start_clock = time.perf_counter()
+            analyzed_at: deque[float] = deque(maxlen=1024)
+            average = 0.0
+            prior_overwrites = 0
+            last_published_timestamp = -1.0
+            previous_row: dict[str, Any] | None = None
+            observations = ObservationEvents(settings.persistence_s, settings.hysteresis_s, settings.cooldown_s)
+            while not self._stop.is_set():
+                if not self._resumed.is_set():
+                    if prestarted_capture is not None:
+                        with self._lock:
+                            self._prestarted_capture = None
+                        prestarted_capture.close()
+                        prestarted_capture = None
+                    if not self._resumed.wait(0.05):
                         continue
-                    if frame.receipt_monotonic + settings.stale_after_s < time.perf_counter():
-                        expired += 1
+                with self._lock:
+                    if self._stop.is_set() or not self._resumed.is_set():
+                        if prestarted_capture is not None:
+                            self._prestarted_capture = None
                         continue
-                    timestamp = frame.receipt_monotonic - start_clock
-                    if frame.source_timestamp_s is not None:
-                        if source_anchor is None:
-                            source_anchor, timeline_anchor = frame.source_timestamp_s, timestamp
-                        timestamp = timeline_anchor + frame.source_timestamp_s - source_anchor
-                    timestamp = max(timestamp, last_published_timestamp + 1e-6)
-                    gap = timestamp - prior_timestamp if prior_timestamp is not None else 1.0 / nominal_fps
-                    if prior_timestamp is not None and gap > settings.gap_reset_s:
+                    self._reconnect.clear()
+                    if self._pause_reset:
+                        previous_row = None
+                        analyzed_at.clear()
+                        self._pause_reset = False
+                    if prestarted_capture is not None:
+                        capture = prestarted_capture
+                        prestarted_capture = None
+                        self._prestarted_capture = None
+                        already_started = True
+                    else:
+                        capture = Capture(source, metadata, interval)
+                        already_started = False
+                self._state_change("connecting" if epoch == 0 else "reconnecting")
+                epoch += 1
+                prior_timestamp: float | None = None
+                source_anchor: float | None = None
+                timeline_anchor: float | None = None
+                origin_receipt: float | None = None
+                try:
+                    if epoch > 1:
                         graph, _ = pipeline._prepare_analysis(metadata, reasons, live=True)
                         observations.invalidate()
-                        self._state_change("connecting", "Reset tracking after observation gap.")
-                        epoch += 1
-                        gap = 1.0 / nominal_fps
-                    prior_timestamp = timestamp
-                    origin_receipt = origin_receipt or frame.receipt_monotonic
-                    infer_start = time.perf_counter()
-                    _, _, count, regions, density, indicators, window, tracks = pipeline._process_frame(
-                        counter, frame.bgr, graph, metadata["width"], metadata["height"],
-                        source_frame_index=frame.index, timestamp_s=timestamp,
-                        observation_interval_s=gap, annotate=False,
-                    )
-                    inference_done = time.perf_counter()
-                    if self._pause_reset and self._reconnect.is_set():
-                        continue
-                    counter += 1
-                    if self.operational_analysis is not None:
-                        self.operational_analysis.observe(
-                            frame=counter, ordinal=frame.index, epoch=epoch, time=timestamp,
-                            step=frame.sampling_interval or interval, fps=metadata["fps"], tracks=tracks,
-                            width=metadata["width"], height=metadata["height"], valid=count is not None,
+                    if not already_started:
+                        capture.start()
+                    while not self._stop.is_set() and not self._reconnect.is_set():
+                        frame = capture.take(0.05)
+                        if frame is None:
+                            if capture.done.is_set() or time.perf_counter() - capture.last_receipt >= settings.timeout_s:
+                                break
+                            continue
+                        if frame.receipt_monotonic + settings.stale_after_s < time.perf_counter():
+                            expired += 1
+                            continue
+                        timestamp = frame.receipt_monotonic - start_clock
+                        if frame.source_timestamp_s is not None:
+                            if source_anchor is None:
+                                source_anchor, timeline_anchor = frame.source_timestamp_s, timestamp
+                            timestamp = timeline_anchor + frame.source_timestamp_s - source_anchor
+                        timestamp = max(timestamp, last_published_timestamp + 1e-6)
+                        gap = timestamp - prior_timestamp if prior_timestamp is not None else 1.0 / nominal_fps
+                        if prior_timestamp is not None and gap > settings.gap_reset_s:
+                            graph, _ = pipeline._prepare_analysis(metadata, reasons, live=True)
+                            observations.invalidate()
+                            self._state_change("connecting", "Reset tracking after observation gap.")
+                            epoch += 1
+                            gap = 1.0 / nominal_fps
+                        prior_timestamp = timestamp
+                        origin_receipt = origin_receipt or frame.receipt_monotonic
+                        infer_start = time.perf_counter()
+                        _, _, count, regions, density, indicators, window, tracks = pipeline._process_frame(
+                            counter, frame.bgr, graph, metadata["width"], metadata["height"],
+                            source_frame_index=frame.index, timestamp_s=timestamp,
+                            observation_interval_s=gap, annotate=False,
                         )
-                    analyzed_at.append(inference_done)
-                    while analyzed_at and inference_done - analyzed_at[0] > 5.0:
-                        analyzed_at.popleft()
-                    analyzed_fps = (
-                        (len(analyzed_at) - 1) / (analyzed_at[-1] - analyzed_at[0])
-                        if len(analyzed_at) > 1 else 0.0
-                    )
-                    image_ok, jpeg = cv2.imencode(".jpg", frame.bgr, [cv2.IMWRITE_JPEG_QUALITY, 73])
-                    if not image_ok:
-                        continue
-                    latency = (time.perf_counter() - frame.receipt_monotonic) * 1000
-                    fresh = count is not None and latency <= settings.stale_after_s * 1000
-                    items = [asdict(item) for item in indicators]
-                    notifications_allowed = settings.experimental_notifications and settings.sampling == "fixed"
-                    continuous = gap <= 1.5 / nominal_fps
-                    if not fresh or not continuous:
-                        observations.invalidate()
-                    events = (
-                        observations.update(items, timestamp, frame.receipt_unix, latency)
-                        if fresh and continuous and notifications_allowed else []
-                    )
-                    row = {
-                        "observation": counter, "timestamp_s": timestamp, "captured_at": frame.receipt_unix,
-                        "source_frame_index": frame.index, "source_timestamp_s": frame.source_timestamp_s,
-                        "epoch": epoch, "observed_interval_s": gap, "valid": count is not None, "fresh": fresh,
-                        "estimated_count": count.density_assisted_count if count else None,
-                        "active_tracks": count.active_track_count if count else None,
-                        "pedestrian_count": count.raw_detection_count if count else None,
-                        "density_map_count": count.density_map_count if count else None,
-                        "density_observed_at": frame.receipt_unix if count and count.density_map_count is not None else None,
-                        "density_mode": density.mode.value if density else None,
-                        "density_status": density.status.value if density else None,
-                        "physical_density_m2": density.physical_density_m2 if density else None,
-                        "regions": [asdict(item) for item in regions.values()],
-                        "window": asdict(window) if window else None, "indicators": items,
-                        "tracks": tracks, "latency_ms": round(latency, 2), "events": events,
-                    }
-                    row["insight"] = explain_live_observation(
-                        row, previous_row, settings.counting_mode, calibration.enabled
-                    ).model_dump()
-                    previous_row = {
-                        "estimated_count": row["estimated_count"],
-                        "active_tracks": row["active_tracks"],
-                        "pedestrian_count": row["pedestrian_count"],
-                    }
-                    jpeg_bytes = jpeg.tobytes()
-                    service_time = time.perf_counter() - infer_start
-                    average = service_time if not average else 0.85 * average + 0.15 * service_time
-                    if settings.sampling == "adaptive" and counter % 8 == 0:
-                        target = max(settings.interval, min(30, math.ceil(metadata["fps"] * average / 0.85)))
-                        dropped = total_overwritten + capture.overwritten
-                        if dropped - prior_overwrites >= 2 or latency > settings.stale_after_s * 750:
-                            target = min(30, max(target, interval + 1))
-                        prior_overwrites = dropped
-                        interval = max(interval - 1, min(interval + 1, target))
-                        capture.interval = interval
-                    with self._lock:
+                        inference_done = time.perf_counter()
                         if self._pause_reset and self._reconnect.is_set():
                             continue
-                        if self._state != "streaming":
-                            self._state_change("streaming")
-                        if not self._stop.is_set() and not self._reconnect.is_set():
-                            self._latest = {**row, "jpeg": base64.b64encode(jpeg_bytes).decode("ascii")}
-                            self._observation_at = frame.receipt_monotonic
-                            self._events.extend(events)
-                            self._counters = {
-                                "captured_frames": total_seen + capture.frames_seen,
-                                "sampling_skips": total_skips + capture.sampling_skips,
-                                "dropped_frames": total_overwritten + capture.overwritten + expired,
-                                "expired_before_analysis": expired,
-                                "analyzed_frames": counter, "analyzed_fps": round(analyzed_fps, 3),
-                                "effective_interval": interval, "queue_capacity": 1,
-                                "receipt_fps": round((capture.frames_seen - 1) /
-                                                     max(0.001, capture.last_receipt - origin_receipt), 2),
-                                **_resources(pipeline),
-                            }
-                            self._version += 1
-                    if self._observation_sink is not None:
-                        self._observation_sink(row, self._counters)
-                    last_published_timestamp = timestamp
-                    if self._recorder is not None and not self._stop.is_set():
-                        self._recorder.add(row, jpeg_bytes)
-                    retries = 0
-            finally:
-                capture.close()
-                total_seen += capture.frames_seen
-                total_skips += capture.sampling_skips
-                total_overwritten += capture.overwritten
-            if self._stop.is_set():
-                return
-            if self._reconnect.is_set():
-                continue
-            if source.kind == "replay" and capture.frames_seen >= metadata["frame_count"]:
-                if settings.replay_loop:
+                        counter += 1
+                        if self.operational_analysis is not None:
+                            self.operational_analysis.observe(
+                                frame=counter, ordinal=frame.index, epoch=epoch, time=timestamp,
+                                step=frame.sampling_interval or interval, fps=metadata["fps"], tracks=tracks,
+                                width=metadata["width"], height=metadata["height"], valid=count is not None,
+                            )
+                        analyzed_at.append(inference_done)
+                        while analyzed_at and inference_done - analyzed_at[0] > 5.0:
+                            analyzed_at.popleft()
+                        analyzed_fps = (
+                            (len(analyzed_at) - 1) / (analyzed_at[-1] - analyzed_at[0])
+                            if len(analyzed_at) > 1 else 0.0
+                        )
+                        image_ok, jpeg = cv2.imencode(".jpg", frame.bgr, [cv2.IMWRITE_JPEG_QUALITY, 73])
+                        if not image_ok:
+                            continue
+                        latency = (time.perf_counter() - frame.receipt_monotonic) * 1000
+                        fresh = count is not None and latency <= settings.stale_after_s * 1000
+                        items = [asdict(item) for item in indicators]
+                        notifications_allowed = settings.experimental_notifications and settings.sampling == "fixed"
+                        continuous = gap <= 1.5 / nominal_fps
+                        if not fresh or not continuous:
+                            observations.invalidate()
+                        events = (
+                            observations.update(items, timestamp, frame.receipt_unix, latency)
+                            if fresh and continuous and notifications_allowed else []
+                        )
+                        row = {
+                            "observation": counter, "timestamp_s": timestamp, "captured_at": frame.receipt_unix,
+                            "source_frame_index": frame.index, "source_timestamp_s": frame.source_timestamp_s,
+                            "epoch": epoch, "observed_interval_s": gap, "valid": count is not None, "fresh": fresh,
+                            "estimated_count": count.density_assisted_count if count else None,
+                            "active_tracks": count.active_track_count if count else None,
+                            "pedestrian_count": count.raw_detection_count if count else None,
+                            "density_map_count": count.density_map_count if count else None,
+                            "density_observed_at": frame.receipt_unix if count and count.density_map_count is not None else None,
+                            "density_mode": density.mode.value if density else None,
+                            "density_status": density.status.value if density else None,
+                            "physical_density_m2": density.physical_density_m2 if density else None,
+                            "regions": [asdict(item) for item in regions.values()],
+                            "window": asdict(window) if window else None, "indicators": items,
+                            "tracks": tracks, "latency_ms": round(latency, 2), "events": events,
+                        }
+                        row["insight"] = explain_live_observation(
+                            row, previous_row, settings.counting_mode, calibration.enabled
+                        ).model_dump()
+                        previous_row = {
+                            "estimated_count": row["estimated_count"],
+                            "active_tracks": row["active_tracks"],
+                            "pedestrian_count": row["pedestrian_count"],
+                        }
+                        jpeg_bytes = jpeg.tobytes()
+                        service_time = time.perf_counter() - infer_start
+                        average = service_time if not average else 0.85 * average + 0.15 * service_time
+                        if settings.sampling == "adaptive" and counter % 8 == 0:
+                            target = max(settings.interval, min(30, math.ceil(metadata["fps"] * average / 0.85)))
+                            dropped = total_overwritten + capture.overwritten
+                            if dropped - prior_overwrites >= 2 or latency > settings.stale_after_s * 750:
+                                target = min(30, max(target, interval + 1))
+                            prior_overwrites = dropped
+                            interval = max(interval - 1, min(interval + 1, target))
+                            capture.interval = interval
+                        with self._lock:
+                            if self._pause_reset and self._reconnect.is_set():
+                                continue
+                            if self._state != "streaming":
+                                self._state_change("streaming")
+                            if not self._stop.is_set() and not self._reconnect.is_set():
+                                self._latest = {**row, "jpeg": base64.b64encode(jpeg_bytes).decode("ascii")}
+                                self._observation_at = frame.receipt_monotonic
+                                self._events.extend(events)
+                                self._counters = {
+                                    "captured_frames": total_seen + capture.frames_seen,
+                                    "sampling_skips": total_skips + capture.sampling_skips,
+                                    "dropped_frames": total_overwritten + capture.overwritten + expired,
+                                    "expired_before_analysis": expired,
+                                    "analyzed_frames": counter, "analyzed_fps": round(analyzed_fps, 3),
+                                    "effective_interval": interval, "queue_capacity": 1,
+                                    "receipt_fps": round((capture.frames_seen - 1) /
+                                                         max(0.001, capture.last_receipt - origin_receipt), 2),
+                                    **_resources(pipeline),
+                                }
+                                self._version += 1
+                                self._notify_watchers()
+                        if self._observation_sink is not None:
+                            self._observation_sink(row, self._counters)
+                        last_published_timestamp = timestamp
+                        if self._recorder is not None and not self._stop.is_set():
+                            self._recorder.add(row, jpeg_bytes)
+                        retries = 0
+                finally:
+                    capture.close()
+                    total_seen += capture.frames_seen
+                    total_skips += capture.sampling_skips
+                    total_overwritten += capture.overwritten
+                if self._stop.is_set():
+                    return
+                if self._reconnect.is_set():
                     continue
-                return
-            if retries >= settings.retries:
-                raise RuntimeError("Capture interrupted.")
-            retries += 1
-            self._state_change("reconnecting", "Capture stopped or timed out.")
-            self._stop.wait(min(4.0, 0.25 * 2**retries))
+                if source.kind == "replay" and capture.frames_seen >= metadata["frame_count"]:
+                    if settings.replay_loop:
+                        continue
+                    return
+                if retries >= settings.retries:
+                    raise RuntimeError("Capture interrupted.")
+                retries += 1
+                self._state_change("reconnecting", "Capture stopped or timed out.")
+                self._stop.wait(min(4.0, 0.25 * 2**retries))
+        finally:
+            with self._lock:
+                if prestarted_capture is None:
+                    prestarted_capture = self._prestarted_capture
+                self._prestarted_capture = None
+            if prestarted_capture is not None:
+                prestarted_capture.close()
 
 
 def _resources(pipeline: Any) -> dict[str, float | None]:

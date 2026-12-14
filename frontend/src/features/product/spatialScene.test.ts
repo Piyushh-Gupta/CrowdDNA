@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { LiveSnapshot, Measurement } from '../live/api';
 import type { SpatialFrame, SpatialScene, SpatialSelection } from './spatialPlayback';
-import { advanceSpatialView, makeSpatialPlane, trackChords } from './spatialScene';
+import { advanceLiveSpatialView, advanceSpatialView, buildLiveSpatialScene, makeSpatialPlane, trackChords } from './spatialScene';
 import { personAnchors, personPose, presentationProgress } from './spatialPeopleModel';
 import { insideSceneArea, NEUTRAL_LAYOUT, type SceneArea } from './twinGeometry';
 
@@ -136,5 +137,115 @@ describe('spatial renderer evidence', () => {
     expect(insideSceneArea(zone, .3, .7)).toBe(true);
     expect(insideSceneArea(zone, .65, .65)).toBe(false);
     expect(NEUTRAL_LAYOUT.areas).toEqual([]);
+  });
+
+  it('tracks continuous live observations, rejects extrapolation across gaps/epochs/stale states, and clamps live motion', () => {
+    const snap: LiveSnapshot = {
+      id: '11111111-1111-1111-1111-111111111111',
+      state: 'streaming',
+      source: { id: 'cam1', kind: 'rtsp' },
+      config: { counting_mode: 'discrete_tracking', stale_after_s: 1, interval: 3 },
+      metadata: { width: 100, height: 100, source_fps: 25, timestamp_origin: 'frame_receipt' },
+      metrics: { effective_interval: 3 },
+      observation: null,
+      events: [],
+      recording: { enabled: false, exports_ready: false, dropped: 0 },
+    };
+    const scene = buildLiveSpatialScene(snap)!;
+    expect(scene.clock).toBe('session_receipt');
+
+    const m = (obs: number, ordinal: number, ts: number, epoch: number, x: number, valid = true): Measurement => ({
+      observation: obs, source_frame_index: ordinal, epoch, timestamp_s: ts, observed_interval_s: 0.12,
+      captured_at: 100 + ts, estimated_count: 1, active_tracks: 1, density_map_count: null,
+      density_mode: 'IMAGE_PROXY', density_status: null, physical_density_m2: null,
+      latency_ms: 30, fresh: true, valid, regions: [], indicators: [],
+      tracks: [{ frame: ordinal, track_id: 9, x, y: 20, w: 20, h: 40, conf: 0.9 }],
+    });
+
+    const f1 = advanceLiveSpatialView(null, snap, m(1, 1, 0.0, 1, 10), true, 1000);
+    expect(f1.status).toBe('exact');
+    expect(f1.liveStatus).toBe('fresh');
+    expect(f1.motion).toBeUndefined();
+
+    // Consecutive same-epoch observation establishes bounded transition pair without gaps
+    const f2 = advanceLiveSpatialView(f1, snap, m(2, 4, 0.12, 1, 20), true, 1120);
+    expect(f2.status).toBe('exact');
+    expect(f2.motion).toHaveLength(2);
+    expect(f2.history).toHaveLength(2);
+    expect(presentationProgress(f2, 1120)).toBe(0);
+    expect(presentationProgress(f2, 1170)).toBeGreaterThan(0);
+    expect(presentationProgress(f2, 1170)).toBeLessThan(1);
+    expect(presentationProgress(f2, 5000)).toBe(1);
+
+    // Epoch switch clears trail and breaks motion
+    const f3 = advanceLiveSpatialView(f2, snap, m(3, 7, 0.24, 2, 30), true, 1240);
+    expect(f3.motion).toBeUndefined();
+    expect(f3.history).toHaveLength(1);
+
+    // Stale feed stops animation immediately and refuses extrapolated progress
+    const stale = advanceLiveSpatialView(f3, snap, null, false, 2000);
+    expect(stale.liveStatus).toBe('stale');
+    expect(stale.status).toBe('missing');
+    expect(stale.motion).toBeUndefined();
+    expect(presentationProgress(stale, 2050)).toBeNull();
+
+    // Reconnecting / paused clears history cleanly
+    const reconnecting = advanceLiveSpatialView(f3, { ...snap, state: 'reconnecting' }, null, false, 2100);
+    expect(reconnecting.liveStatus).toBe('reconnecting');
+    expect(reconnecting.history).toEqual([]);
+  });
+
+  it('matches backend footpoints duplicate-ID exclusion, non-finite rejection, and fail-closed calibration', () => {
+    const rogueGround = {
+      mode: 'ground_plane' as const,
+      calibration_revision: '22222222-2222-2222-2222-222222222222',
+      image_size: { width: 100, height: 100 },
+      image_controls: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }],
+      ground_controls: [{ x_m: 0, y_m: 0 }, { x_m: 10, y_m: 0 }, { x_m: 10, y_m: 5 }, { x_m: 0, y_m: 5 }],
+    };
+    const proxySnap: LiveSnapshot = {
+      id: '33333333-3333-3333-3333-333333333333',
+      state: 'streaming',
+      source: { id: 'cam2', kind: 'rtsp' },
+      config: { counting_mode: 'discrete_tracking', stale_after_s: 1, interval: 3 },
+      metadata: { width: 100, height: 100, source_fps: 25, calibration: 'IMAGE_PROXY', plane: rogueGround },
+      metrics: { effective_interval: 3 },
+      observation: null,
+      events: [],
+      recording: { enabled: false, exports_ready: false, dropped: 0 },
+    };
+    expect(buildLiveSpatialScene(proxySnap)?.plane).toEqual({ mode: 'schematic' });
+
+    // Degenerate collinear homography under PHYSICAL calibration must fail closed to schematic
+    const degenerateSnap: LiveSnapshot = {
+      ...proxySnap,
+      metadata: {
+        ...proxySnap.metadata,
+        calibration: 'PHYSICAL',
+        plane: {
+          ...rogueGround,
+          ground_controls: [{ x_m: 0, y_m: 0 }, { x_m: 5, y_m: 0 }, { x_m: 10, y_m: 0 }, { x_m: 15, y_m: 0 }],
+        },
+      },
+    };
+    expect(buildLiveSpatialScene(degenerateSnap)?.plane).toEqual({ mode: 'schematic' });
+
+    const obs: Measurement = {
+      observation: 1, source_frame_index: 1, epoch: 1, timestamp_s: 0.0, captured_at: 10,
+      estimated_count: 1, active_tracks: 1, density_map_count: null, density_mode: 'IMAGE_PROXY',
+      density_status: null, physical_density_m2: null, latency_ms: 15, fresh: true, valid: true,
+      regions: [], indicators: [],
+      tracks: [
+        { frame: 1, track_id: 7, x: 10, y: 10, w: 20, h: 40, conf: 0.9 },
+        { frame: 1, track_id: 7, x: 30, y: 10, w: 20, h: 40, conf: 0.8 }, // Duplicate ID 7 -> exclude ALL occurrences
+        { frame: 1, track_id: 8, x: 40, y: 20, w: 20, h: 40, conf: 0 }, // Non-positive conf -> excluded
+        { frame: 1, track_id: 9, x: Number.NaN, y: 20, w: 20, h: 40, conf: 0.9 }, // Non-finite coord -> excluded
+        { frame: 1, track_id: 10, x: 50, y: 20, w: 20, h: 40, conf: 0.85 }, // Valid unique ID
+      ],
+    };
+    const res = advanceLiveSpatialView(null, proxySnap, obs, true, 100);
+    expect(res.calibrationStatus).toBe('image_proxy');
+    expect(res.selection?.[0].observation.tracks.map(t => t.track_id)).toEqual([10]);
+    expect(res.selection?.[0].boxes.map(b => b.track_id)).toEqual([10]);
   });
 });
