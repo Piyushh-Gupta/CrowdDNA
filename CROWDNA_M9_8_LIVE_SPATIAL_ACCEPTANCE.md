@@ -72,7 +72,7 @@ Retaining the `51902be` registered gate evaluation and unadjusted thresholds ver
 - **Root-Cause Profile:** `ffprobe` packet inspection of the frozen benchmark clip `data/raw/mot20/mot20_01_sample_60f.mp4` (`2.400 s`, `60` frames at `25 FPS`) confirmed only **1 IDR keyframe** at frame `0`, imposing a `0–2.40 s` physical H.264 IDR wait whenever an RTSP subscriber joins mid-GOP. Warm `CrowdFlowPipeline` init + `_prepare_analysis` contributed only `0.040 s` (`0.001 s` + `0.039 s`), whereas sequential capture start plus the `0.1 s` WebSocket polling loop added unnecessary first-frame and snapshot delivery delay.
 - **Changes & A/B Verification:** Overlapped `Capture.start()` ahead of pipeline setup on `rtsp`/`http`/`webcam` sources (`session.py`), replaced the `0.1 s` snapshot WebSocket sleep poll with `LiveSession.subscribe` / `asyncio.Event` push notification (`routes/live.py`), and compared unbounded default probing (`Mode B`, 5 s `analyzeduration`) vs bounded low-delay probing (`Mode A`: `-fflags nobuffer -flags low_delay -analyzeduration 250000 -probesize 262144` preserving pinned CIDR `NetworkInlet` and `-rtsp_transport tcp` in `sources.py`):
   - `Mode B` (5 warm browser RTSP trials): `[1.322, 3.552, 3.451, 3.444, 3.459]` s (**median `3.45 s`**, `min 1.322 s`, `max 3.552 s`).
-  - `Mode A` (committed, 5 warm browser RTSP trials): **`[1.122, 3.460, 1.026, 3.453, 1.034]` s** (**median `1.12 s`**, `min 1.026 s`, `max/P95 3.460 s`, `3/5` trials `<= 2.0 s`; remaining `3.45 s` outliers occur when a mid-GOP client misses initial SPS/PPS during the `250 ms` probe window and waits for the next `2.4 s` IDR).
+  - `Mode A` (committed, 5 warm browser RTSP trials): **`[1.122, 3.460, 1.026, 3.453, 1.034]` s** (**median `1.12 s`**, `min 1.026 s`, `max/P95 3.460 s`, **`3/5` trials `<= 2.0 s`**). Because 2 of 5 trials exceeded `2.0 s` (`3.453 s`, `3.460 s`) when a mid-GOP join missed initial SPS/PPS before the next `2.4 s` IDR, **RTSP warm startup is retained as an explicit partial failure (`3/5` passed)** against the unrelaxed `<= 2.0 s` threshold.
 - **Receipt-to-Display P95 Gain:** Push WebSocket delivery reduced end-to-end Receipt-to-Display P95 across every fixture: Sparse `94.34 ms` (3D Off) / `100.60 ms` (3D On), Dense `126.82 ms` (3D Off) / `143.36 ms` (3D On), RTSP `126.22 ms`, Webcam `94.95 ms`, and 30-min Soak `121.63 ms` (all well under `< 500 ms`).
 
 ### 8.2 Active Interactive Frame Timing vs Demand-Render Idle Gaps
@@ -109,3 +109,23 @@ Executed after all closure edits in `..\CrowdDNA\.venv` (with full test/simulati
 - **Frontend Build (`npm run build`):** `tsc -b && vite build` passed in `534 ms`; lazy `SpatialRenderer-CIgD-jqA.js` chunk = **`256.15 kB` gzip** (`<= 300 kB` budget)
 - **Frontend Unit & UI Tests (`npm test -- --run`):** **`22` test files passed (`123` tests passed)** including `spatialScene.test.ts` (`11` tests) and `m98e_live_spatial.test.tsx` (`1` test)
 - **Frontend Lint (`npm run lint`):** `oxlint` — **0 errors** (`14` pre-existing warnings outside M9.8E)
+
+## 9. Lifecycle & Identity Closure (`fix(m98e): guarantee capture lifecycle and bounded identity integrity`)
+- **Prestarted Capture Teardown (`crowdflow_dna/live/capture.py`, `crowdflow_dna/live/session.py`):**
+  - Added `Capture._close_lock` and non-blocking `Capture.interrupt()` plus exception-safe cleanup inside `Capture.start()` (`except BaseException: self.close(); raise`) so partial failures after `NetworkInlet.start()` close the pinned relay immediately.
+  - Managed `LiveSession._prestarted_capture` under a full `try ... finally` guard covering initialization, pause waits, reconnect transitions, `stop()`, `pause()`, initialization errors, and `BaseException` cancellation without leaking child FFmpeg processes or `NetworkInlet` handles (`test_prestarted_capture_cleanup_on_stop_pause_init_fail_and_cancel`).
+- **Non-Reusable Segment Identities & Fail-Closed Truncated Classification (`crowdflow_dna/api/passage_intelligence.py`):**
+  - Added monotonic `_evicted_segment_floor` updated on every LRU pop from `next_segment_idx`, ensuring re-appearing tracks after identity eviction receive strictly higher `(epoch, track_id, segment_index)` / `trip_id` identifiers without reusing prior segment keys (`test_passage_segment_identity_never_reused_after_lru_eviction`).
+  - Failed closed (`trip_status = "unavailable"`, `trip_direction = None`) whenever `seg.events_truncated` is set (`> MAX_TRACK_EVENT_HISTORY` gate or line events), preventing incomplete event histories from producing `"complete"` or `"partial"` trip classifications even when `Entry -> Midpoint -> Exit` preceded truncation (`test_passage_truncated_event_history_fails_closed`), and exposed `events_truncated` on serialized segment rows.
+- **Retained Partial Gate Disclosures (Unadjusted Thresholds):**
+  - **RTSP warm startup:** **Retained partial failure (`3/5` trials passed `<= 2.0 s` under Mode A: `[1.122, 3.460, 1.026, 3.453, 1.034]` s, median `1.12 s`, P95 `3.460 s`)** due to the 1-IDR `2.400 s` GOP in frozen fixture `mot20_01_sample_60f.mp4`.
+  - **Passive demand-render gaps:** Retained passive `frameloop="demand"` arrival-gap readings (`47.4 ms` Sparse 3D, `90.8 ms` shuttered Webcam) alongside `6.2 ms` active drag P95 telemetry.
+- **Registered M9.8F Follow-Up Scope:**
+  1. Full revision-aware archive parity across multi-revision live-to-archive histories.
+  2. Extreme-gap chart aggregation verification across long sparse/interrupted sequences exceeding `MAX_JSON_SERIES`.
+  3. Deployment-dependent integration tests (`deployment.pt` / `tests/test_phase9_integration.py`).
+  4. Populated physical webcam validation capturing visible pedestrian movement under lit hardware conditions.
+- **Closure Verification (`..\CrowdDNA\.venv`):**
+  - `ruff check crowdflow_dna/ tests/ training/` (`ruff 0.3.2`): **0 errors**.
+  - Targeted live & spatial suite (`test_m98e_live_spatial.py` `9/9`, `test_m98d_passage_intelligence.py` `8/8`, `test_m8_live_monitoring.py`, `test_m97e_live_lab.py`): **`42 passed`** in `15.90 s`.
+  - Complete backend suite (`pytest tests/ -rs -q`): **`1,000 passed, 9 skipped`** in `117.76 s` (`9` skipped in `test_phase9_integration.py` due to absent `deployment.pt`). Frontend unchanged since `08fbd90` (`npm run build` `534 ms` / `256.15 kB` gzip, `22` Vitest files / `123` tests, `oxlint` `0` errors).

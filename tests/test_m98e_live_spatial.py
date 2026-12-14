@@ -476,3 +476,258 @@ def test_live_calibrated_ground_plane_validation_preserves_fail_closed() -> None
         ground_controls=tuple({"x_m": x, "y_m": y} for x, y in pts.world_points_m),
     )
     assert plane.mode == "ground_plane"
+
+
+def test_prestarted_capture_cleanup_on_stop_pause_init_fail_and_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prestarted Capture and NetworkInlet close cleanly across stop, pause, init errors, and cancellation."""
+    import sys
+    import threading
+    import types
+
+    import crowdflow_dna.live.capture as capture_mod
+    import crowdflow_dna.live.session as session_mod
+    from crowdflow_dna.live.admission import inference_admission
+
+    # 1. Partial Capture.start() failure after NetworkInlet starts still closes the inlet
+    inlet_events: list[str] = []
+
+    class FakeInlet:
+        def __init__(self, locator: str) -> None:
+            self.locator = "rtsp://127.0.0.1:50001/stream"
+
+        def start(self) -> None:
+            inlet_events.append("started")
+
+        def close(self) -> None:
+            inlet_events.append("closed")
+
+    monkeypatch.setattr(capture_mod, "NetworkInlet", FakeInlet)
+    monkeypatch.setattr(capture_mod.subprocess, "Popen", lambda *a, **kw: (_ for _ in ()).throw(OSError("spawn fail")))
+    cap = capture_mod.Capture(Source("cam", "rtsp", "rtsp://127.0.0.1:18558/crowd", 640, 480, 25.0), {"width": 640, "height": 480, "fps": 25.0}, 3)
+    with pytest.raises(OSError, match="spawn fail"):
+        cap.start()
+    assert inlet_events == ["started", "closed"]
+
+    # 2. LiveSession prestarted Capture cleanup across stop, pause, init failure, and BaseException cancel
+    instances: list[FakeCapture] = []
+
+    class FakeCapture:
+        def __init__(self, source: Source, metadata: dict[str, object], interval: int) -> None:
+            self.source = source
+            self.metadata = metadata
+            self.interval = interval
+            self.frames_seen = 0
+            self.sampling_skips = 0
+            self.overwritten = 0
+            self.last_receipt = 0.0
+            self.done = threading.Event()
+            self.started = 0
+            self.interrupted = 0
+            self.closed = 0
+            instances.append(self)
+
+        def start(self) -> None:
+            self.started += 1
+
+        def interrupt(self) -> None:
+            self.interrupted += 1
+            self.done.set()
+
+        def take(self, timeout: float) -> None:
+            return None
+
+        def close(self) -> None:
+            self.closed += 1
+            self.done.set()
+
+    monkeypatch.setattr(session_mod, "Capture", FakeCapture)
+
+    class _DummyDetector:
+        device = "cpu"
+        model_path = "yolov8s.pt"
+        imgsz = 640
+
+    behavior: list[str] = ["stop"]
+    paused_seen = threading.Event()
+
+    class FakePipeline:
+        def __init__(self, **kwargs: object) -> None:
+            self._detector = _DummyDetector()
+            self._density_estimator = None
+
+        def _prepare_analysis(self, metadata: dict[str, object], reasons: list[str], *, live: bool = True) -> tuple[object, float]:
+            mode = behavior[0]
+            session = current_session[0]
+            if mode == "stop":
+                session.stop()
+            elif mode == "pause":
+                session.pause()
+                paused_seen.set()
+            elif mode == "init_fail":
+                raise RuntimeError("pipeline prepare failed")
+            elif mode == "cancel":
+                raise KeyboardInterrupt("cancelled during setup")
+            return object(), 25.0
+
+    fake_pipeline_mod = types.ModuleType("crowdflow_dna.pipeline")
+    fake_pipeline_mod.CrowdFlowPipeline = FakePipeline  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "crowdflow_dna.pipeline", fake_pipeline_mod)
+
+    current_session: list[LiveSession] = []
+    rtsp_source = Source("rtsp_test", "rtsp", "rtsp://127.0.0.1:18558/crowd", 640, 480, 25.0)
+    cfg = SessionConfig(source_id="rtsp_test", interval=3, recording=False, timeout_s=1)
+
+    for mode in ("stop", "init_fail", "cancel"):
+        behavior[0] = mode
+        instances.clear()
+        sess = LiveSession(cfg, rtsp_source, tmp_path / mode)
+        current_session[:] = [sess]
+        sess.start()
+        assert sess._worker is not None
+        sess._worker.join(timeout=5.0)
+        assert not sess._worker.is_alive()
+        assert len(instances) == 1
+        assert instances[0].started == 1
+        assert instances[0].closed >= 1
+        if mode == "stop":
+            assert instances[0].interrupted >= 1
+            assert sess.snapshot()["state"] == "stopped"
+        else:
+            assert sess.snapshot()["state"] == "failed"
+        assert inference_admission.acquire_live()
+        inference_admission.release_live()
+
+    # Pause while preparing closes prestarted capture before blocking in paused wait; stop exits cleanly
+    behavior[0] = "pause"
+    instances.clear()
+    paused_seen.clear()
+    sess_pause = LiveSession(cfg, rtsp_source, tmp_path / "pause")
+    current_session[:] = [sess_pause]
+    sess_pause.start()
+    assert paused_seen.wait(timeout=5.0)
+    deadline = threading.Event()
+    for _ in range(50):
+        if instances and instances[0].closed >= 1:
+            break
+        deadline.wait(0.02)
+    assert instances[0].interrupted >= 1
+    assert instances[0].closed >= 1
+    sess_pause.stop(wait=5.0)
+    assert sess_pause.snapshot()["state"] == "stopped"
+    assert inference_admission.acquire_live()
+    inference_admission.release_live()
+
+
+def test_passage_segment_identity_never_reused_after_lru_eviction() -> None:
+    """Evicting inactive identities from LRU cache never causes duplicate trip_id/segment_index reuse."""
+    entry, midpoint, exit_gate, zone = _gate_shapes()
+    acc = PassageAccumulator(
+        shapes=[entry, midpoint, exit_gate, zone],
+        gates=PassageGateChange(expected_revision=1, entry_ids=[entry.id], midpoint_ids=[midpoint.id], exit_ids=[exit_gate.id]),
+        revision=1,
+        clock="session_receipt",
+        series_limit=50,
+        max_track_history=10,
+    )
+
+    ordinal = 1
+    t_s = 0.0
+    # First segment for track 42 -> (epoch=1, track_id=42, segment_index=0)
+    acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={42: (0.4, 0.5)}, valid=True))
+    ordinal += 3
+    t_s += 0.2
+    acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={}, valid=True))
+
+    # Flood enough inactive track IDs to evict (1, 42) from next_segment_idx
+    for idx in range(60):
+        ordinal += 3
+        t_s += 0.2
+        acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={1000 + idx: (0.4, 0.5)}, valid=True))
+
+    assert (1, 42) not in acc.next_segment_idx
+    assert acc.identity_history_evictions >= 1
+
+    # Re-observe track 42 after eviction, then evict again, then observe a 3rd segment
+    seen_indices: list[int] = [0]
+    for round_idx in range(2):
+        for x in (0.15, 0.35, 0.60, 0.85):
+            ordinal += 3
+            t_s += 0.2
+            acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={42: (x, 0.5)}, valid=True))
+        seg = acc.active[42]
+        seen_indices.append(seg.segment_index)
+        for idx in range(60):
+            ordinal += 3
+            t_s += 0.2
+            acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={2000 + round_idx * 100 + idx: (0.4, 0.5)}, valid=True))
+
+    assert len(set(seen_indices)) == len(seen_indices)
+    assert seen_indices == sorted(seen_indices)
+    snap = acc.snapshot(include_active=True)
+    trip_ids_42 = [row["trip_id"] for row in snap["tracks"] if row["track_id"] == 42]
+    assert len(set(trip_ids_42)) == len(trip_ids_42)
+
+
+def test_passage_truncated_event_history_fails_closed() -> None:
+    """Truncating per-segment gate or line event history fails closed as unavailable."""
+    from crowdflow_dna.api.passage_intelligence import MAX_TRACK_EVENT_HISTORY
+
+    entry, midpoint, exit_gate, zone = _gate_shapes()
+    acc = PassageAccumulator(
+        shapes=[entry, midpoint, exit_gate, zone],
+        gates=PassageGateChange(expected_revision=1, entry_ids=[entry.id], midpoint_ids=[midpoint.id], exit_ids=[exit_gate.id]),
+        revision=1,
+        clock="session_receipt",
+    )
+
+    ordinal = 1
+    t_s = 0.0
+    # Cross entry (x=0.15 -> 0.35), then cross midpoint MAX_TRACK_EVENT_HISTORY + 10 times, then cross exit (0.65 -> 0.85)
+    for x in (0.15, 0.35):
+        acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={700: (x, 0.5)}, valid=True))
+        ordinal += 3
+        t_s += 0.2
+    for step_idx in range(MAX_TRACK_EVENT_HISTORY + 10):
+        x = 0.55 if step_idx % 2 == 0 else 0.45
+        acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={700: (x, 0.5)}, valid=True))
+        ordinal += 3
+        t_s += 0.2
+    acc.observe_frame(PassageObservation(ordinal=ordinal, epoch=1, seconds=t_s, media_us=None, step=3, max_gap=0.5, points={700: (0.85, 0.5)}, valid=True))
+
+    acc.close_active(interrupted=False)
+    snap = acc.snapshot(include_active=False)
+    assert snap["summary"]["track_events_truncated"] == 1
+    assert snap["summary"]["complete_trips"] == 0
+    assert snap["summary"]["unavailable_trips"] == 1
+    row = snap["tracks"][0]
+    assert row["trip_status"] == "unavailable"
+    assert row["trip_direction"] is None
+    assert row["events_truncated"] is True
+
+    # Even if Entry -> Midpoint -> Exit occurred BEFORE later crossings exceeded MAX_TRACK_EVENT_HISTORY,
+    # truncated subsequent history prevents verifying reversals/duplicates -> must still fail closed.
+    acc2 = PassageAccumulator(
+        shapes=[entry, midpoint, exit_gate, zone],
+        gates=PassageGateChange(expected_revision=1, entry_ids=[entry.id], midpoint_ids=[midpoint.id], exit_ids=[exit_gate.id]),
+        revision=1,
+        clock="session_receipt",
+    )
+    o2 = 1
+    t2 = 0.0
+    for x in (0.15, 0.35, 0.60, 0.85):
+        acc2.observe_frame(PassageObservation(ordinal=o2, epoch=1, seconds=t2, media_us=None, step=3, max_gap=0.5, points={701: (x, 0.5)}, valid=True))
+        o2 += 3
+        t2 += 0.2
+    for idx in range(MAX_TRACK_EVENT_HISTORY + 10):
+        x = 0.85 if idx % 2 == 0 else 0.65
+        acc2.observe_frame(PassageObservation(ordinal=o2, epoch=1, seconds=t2, media_us=None, step=3, max_gap=0.5, points={701: (x, 0.5)}, valid=True))
+        o2 += 3
+        t2 += 0.2
+    acc2.close_active(interrupted=False)
+    snap2 = acc2.snapshot(include_active=False)
+    assert snap2["summary"]["complete_trips"] == 0
+    assert snap2["summary"]["unavailable_trips"] == 1
+    assert snap2["tracks"][0]["trip_status"] == "unavailable"
+    assert snap2["tracks"][0]["events_truncated"] is True

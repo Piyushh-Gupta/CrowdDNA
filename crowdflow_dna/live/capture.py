@@ -40,6 +40,8 @@ class Capture:
         self.last_receipt = time.perf_counter()
         self.done = threading.Event()
         self._stop = threading.Event()
+        self._closed = False
+        self._close_lock = threading.Lock()
         self._queue: Queue[CapturedFrame] = Queue(maxsize=1)
         self._process: subprocess.Popen[bytes] | None = None
         self._reader: threading.Thread | None = None
@@ -49,25 +51,38 @@ class Capture:
         """Open the enrolled input and start the blocked-read owner."""
         width, height = self.metadata["width"], self.metadata["height"]
         resize = [] if self.source.kind == "replay" else ["-vf", f"scale={width}:{height}"]
-        if self.source.kind in {"http", "rtsp"}:
-            self._inlet = NetworkInlet(self.source.locator)
-            self._inlet.start()
-        input_args = self.source.input_args(self._inlet.locator if self._inlet else None)
-        if self.source.kind == "replay" and self.metadata.get("sample_in_decoder"):
-            # Pace decoded frames on the CFR grid, including frames drained at EOF.
-            input_args = input_args[1:]
-        command = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-            *input_args, "-map", "0:v:0", "-an", "-sn", "-dn", *resize,
-            "-fps_mode", "passthrough", "-threads:v", "2",
-            "-c:v", "rawvideo", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1",
-        ]
-        # FFmpeg diagnostics can contain passwords and signed URLs.
-        self._process = subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        )
-        self._reader = threading.Thread(target=self._read, name="live-ffmpeg-reader", daemon=True)
-        self._reader.start()
+        try:
+            with self._close_lock:
+                if self._stop.is_set():
+                    self.done.set()
+                    return
+                if self.source.kind in {"http", "rtsp"}:
+                    self._inlet = NetworkInlet(self.source.locator)
+            if self._inlet is not None:
+                self._inlet.start()
+            input_args = self.source.input_args(self._inlet.locator if self._inlet else None)
+            if self.source.kind == "replay" and self.metadata.get("sample_in_decoder"):
+                # Pace decoded frames on the CFR grid, including frames drained at EOF.
+                input_args = input_args[1:]
+            command = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+                *input_args, "-map", "0:v:0", "-an", "-sn", "-dn", *resize,
+                "-fps_mode", "passthrough", "-threads:v", "2",
+                "-c:v", "rawvideo", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1",
+            ]
+            with self._close_lock:
+                if self._stop.is_set():
+                    self.done.set()
+                    return
+                # FFmpeg diagnostics can contain passwords and signed URLs.
+                self._process = subprocess.Popen(
+                    command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+                self._reader = threading.Thread(target=self._read, name="live-ffmpeg-reader", daemon=True)
+                self._reader.start()
+        except BaseException:
+            self.close()
+            raise
 
     def _read(self) -> None:
         process = self._process
@@ -123,20 +138,39 @@ class Capture:
         except Empty:
             return None
 
+    def interrupt(self) -> None:
+        """Signal immediate cancellation and terminate active child capture without blocking."""
+        with self._close_lock:
+            self._stop.set()
+            process = self._process
+            if process is not None and process.poll() is None:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+            self.done.set()
+
     def close(self) -> None:
         """Terminate the child first to unblock the reader, then close its pipe."""
-        self._stop.set()
-        process = self._process
+        with self._close_lock:
+            self._stop.set()
+            if self._closed:
+                return
+            self._closed = True
+            process = self._process
+            reader = self._reader
+            inlet = self._inlet
+            self._inlet = None
         try:
             if process is not None:
                 if process.poll() is None:
                     process.kill()
                 process.wait(timeout=3)
-                if self._reader is not None:
-                    self._reader.join(timeout=3)
-                if process.stdout is not None:
+                if reader is not None:
+                    reader.join(timeout=3)
+                if process.stdout is not None and not getattr(process.stdout, "closed", False):
                     process.stdout.close()
         finally:
-            if self._inlet is not None:
-                self._inlet.close()
+            if inlet is not None:
+                inlet.close()
             self.done.set()

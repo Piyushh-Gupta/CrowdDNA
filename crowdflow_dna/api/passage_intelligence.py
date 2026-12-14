@@ -202,7 +202,8 @@ def _classify_trip(
     expected_order: tuple[str, ...],
 ) -> tuple[str, str | None]:
     """Distinguish forward/reverse complete trips, partial fragments, ambiguous hits, and unavailable states."""
-    if not has_entry_and_exit or seg.observed_samples < 2:
+    if not has_entry_and_exit or seg.observed_samples < 2 or seg.events_truncated:
+        return "unavailable", None
         return "unavailable", None
     if seg.ambiguous_ordering or not _has_supported_direction(seg):
         return "ambiguous", None
@@ -258,6 +259,7 @@ def _finalize_segment(
         "peak_media_us": seg.peak_media_us,
         "observed_samples": seg.observed_samples,
         "gap_interrupted": seg.gap_interrupted,
+        "events_truncated": seg.events_truncated,
         "zones_visited": list(seg.zones_visited),
         "zone_ids_visited": sorted(seg.zone_ids_visited),
         "gates_crossed": list(seg.gates_crossed),
@@ -408,6 +410,7 @@ class PassageAccumulator:
         self.active: dict[int, _TrackSegment] = {}
         self.next_segment_idx: OrderedDict[tuple[int, int], int] = OrderedDict()
         self.seen_track_ever: OrderedDict[int, None] = OrderedDict()
+        self._evicted_segment_floor = 0
         self.identity_history_evictions = 0
         self.track_events_truncated_count = 0
         self.resumed_after_interrupt = False
@@ -476,9 +479,10 @@ class PassageAccumulator:
         while len(self.next_segment_idx) > self.identity_cache_limit:
             evict_key = next((k for k in self.next_segment_idx if k[1] not in self.active), None)
             if evict_key is None:
-                self.next_segment_idx.popitem(last=False)
+                _, evicted_next = self.next_segment_idx.popitem(last=False)
             else:
-                del self.next_segment_idx[evict_key]
+                evicted_next = self.next_segment_idx.pop(evict_key)
+            self._evicted_segment_floor = max(self._evicted_segment_floor, evicted_next)
             self.identity_history_evictions += 1
         while len(self.seen_track_ever) > self.identity_cache_limit:
             evict_tid = next((k for k in self.seen_track_ever if k not in self.active), None)
@@ -558,14 +562,14 @@ class PassageAccumulator:
                 seg.gate_hits.append(hit)
                 seg.gate_roles.append(hit.role)
                 seg.gates_crossed.append(hit.shape_name)
+                if hit.role == "entry" and seg.entry_time_s is None:
+                    seg.entry_time_s = hit.time_s
+                elif hit.role == "midpoint" and seg.midpoint_time_s is None:
+                    seg.midpoint_time_s = hit.time_s
+                elif hit.role == "exit" and seg.exit_time_s is None:
+                    seg.exit_time_s = hit.time_s
             else:
                 self._mark_events_truncated(seg)
-            if hit.role == "entry" and seg.entry_time_s is None:
-                seg.entry_time_s = hit.time_s
-            elif hit.role == "midpoint" and seg.midpoint_time_s is None:
-                seg.midpoint_time_s = hit.time_s
-            elif hit.role == "exit" and seg.exit_time_s is None:
-                seg.exit_time_s = hit.time_s
 
     def observe_frame(self, frame: PassageObservation) -> None:
         """Ingest one analyzed or invalid frame observation without extrapolating across gaps."""
@@ -636,7 +640,7 @@ class PassageAccumulator:
             pt = frame.points[tid]
             if seg is None:
                 key = (frame.epoch, tid)
-                seg_idx = self.next_segment_idx.get(key, 0)
+                seg_idx = self.next_segment_idx.get(key, self._evicted_segment_floor)
                 self.next_segment_idx[key] = seg_idx + 1
                 self.next_segment_idx.move_to_end(key)
                 was_seen = tid in self.seen_track_ever
