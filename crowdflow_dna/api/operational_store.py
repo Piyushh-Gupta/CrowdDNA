@@ -131,6 +131,15 @@ class OperationalStore:
             row = self._latest(db, kind, artifact)
             return self._revision(row) if row else None
 
+    def revision(self, kind: str, artifact: str, revision: int) -> dict[str, Any] | None:
+        """Read one explicit immutable geometry revision by number."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT revision,created_at,author,shapes FROM ops_revisions WHERE kind=? AND artifact=? AND revision=?",
+                (kind, artifact, revision),
+            ).fetchone()
+            return self._revision(row) if row else None
+
     @staticmethod
     def _scene_layout(db: sqlite3.Connection, kind: str, artifact: str) -> dict[str, Any] | None:
         row = db.execute(

@@ -410,6 +410,11 @@ def delete_recording(session_id: UUID, request: Request) -> Response:
         except OSError:
             raise HTTPException(409, "The recording could not be removed.") from None
         _sessions.pop(str(session_id), None)
+    from crowdflow_dna.api.routes.operations import invalidate_passage_cache
+    from crowdflow_dna.api.spatial_archive import invalidate_media_cache
+
+    invalidate_passage_cache("live", str(session_id))
+    invalidate_media_cache(path)
     security_store().remove_artifact("live", str(session_id), actor(request).username, "recording_deleted")
     return Response(status_code=204)
 

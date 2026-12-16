@@ -931,5 +931,11 @@ def purge_job(
     deleted = job_manager.delete_job(job_id)
     if not deleted:
         raise HTTPException(409, "Cleanup is pending or the stored job could not be removed.")
+    from crowdflow_dna.api.routes.operations import invalidate_passage_cache
+    from crowdflow_dna.api.spatial_archive import invalidate_media_cache
+
+    invalidate_passage_cache("job", job_id)
+    if job_manager._storage_dir is not None:
+        invalidate_media_cache(job_manager._storage_dir / job_id)
     security_store().remove_artifact("job", job_id, actor(request).username, "job_deleted")
     return {"job_id": job_id, "purged": deleted}

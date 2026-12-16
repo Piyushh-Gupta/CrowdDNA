@@ -277,6 +277,13 @@ _passage_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 _passage_cache_lock = Lock()
 
 
+def invalidate_passage_cache(kind: str, artifact: str) -> None:
+    """Evict cached passage reports when an artifact is deleted or purged."""
+    with _passage_cache_lock:
+        for key in [k for k in _passage_cache if k[0] == kind and k[1] == artifact]:
+            del _passage_cache[key]
+
+
 def _safe_sig(path: Path | None) -> tuple[int, int, int] | None:
     if path is None:
         return None
@@ -291,6 +298,8 @@ def _passage_report(
     artifact: str,
     request: Request,
     *,
+    requested_revision: int | None = None,
+    requested_gate_revision: int | None = None,
     zone_id: str | None = None,
     direction: str | None = None,
     trip_status: str | None = None,
@@ -299,10 +308,23 @@ def _passage_report(
     offset: int = 0,
 ) -> dict:
     store = security_store().operations
-    active = store.latest(kind, artifact)
+    if requested_revision is not None:
+        active = store.revision(kind, artifact, requested_revision)
+        if active is None:
+            raise HTTPException(404, "Geometry revision not found.")
+    else:
+        active = store.latest(kind, artifact)
     shapes = [Shape.model_validate(item) for item in active["shapes"]] if active else []
     revision = active["revision"] if active else None
-    gates = store.passage_gates(kind, artifact, revision) if revision is not None else None
+    if requested_gate_revision is not None:
+        if revision is None:
+            raise HTTPException(404, "Gate revision not found.")
+        gate_hist = store.passage_gate_history(kind, artifact, revision)
+        gates = next((row for row in gate_hist if row.get("gate_revision") == requested_gate_revision), None)
+        if gates is None:
+            raise HTTPException(404, "Gate revision not found.")
+    else:
+        gates = store.passage_gates(kind, artifact, revision) if revision is not None else None
     gate_revision = gates.get("gate_revision") if gates else None
 
     try:
@@ -359,9 +381,14 @@ def _passage_report(
             active_session = session_if_present(artifact)
             disk_ready = session_file.is_file() and obs_file.is_file()
             live_state = active_session.snapshot(include_frame=False).get("state") if active_session else None
-            if active_session is not None and (
-                live_state in {"ready", "connecting", "streaming", "reconnecting", "paused", "stopping"}
-                or not disk_ready
+            if (
+                requested_revision is None
+                and requested_gate_revision is None
+                and active_session is not None
+                and (
+                    live_state in {"ready", "connecting", "streaming", "reconnecting", "paused", "stopping"}
+                    or not disk_ready
+                )
             ):
                 if active_session.operational_analysis is not None:
                     report = active_session.operational_analysis.passage_report()
@@ -391,6 +418,30 @@ def _passage_report(
                         except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
                             media = None
                     frames, clock = recording_passage_observations(root, media, artifact=UUID(artifact))
+                    has_rev_provenance = any(
+                        f.geometry_revision is not None or f.gate_revision is not None for f in frames
+                    )
+                    if has_rev_provenance and revision is not None:
+                        matched_frames = [
+                            f for f in frames
+                            if (f.geometry_revision, f.gate_revision) == (revision, gate_revision)
+                        ]
+                        has_later_rev = any(
+                            (f.geometry_revision or 0, f.gate_revision or 0) > (revision, gate_revision or 0)
+                            for f in frames
+                            if f.geometry_revision is not None
+                        )
+                        change_time = max(
+                            float(active["created_at"]) if active else 0.0,
+                            float(gates["updated_at"]) if gates else 0.0,
+                        )
+                        is_post_stop_edit = (
+                            not has_later_rev
+                            and not matched_frames
+                            and change_time >= obs_file.stat().st_mtime
+                        )
+                        if not is_post_stop_edit:
+                            frames = matched_frames
                     report = evaluate_passage_intelligence(
                         shapes=shapes,
                         gates=gates,
@@ -399,6 +450,8 @@ def _passage_report(
                         clock=clock,
                         max_tracks=None,
                     )
+                    if report.get("summary") is not None:
+                        report["summary"]["gate_revision"] = gate_revision
                     with _passage_cache_lock:
                         _passage_cache[cache_key] = report
                         _passage_cache.move_to_end(cache_key)
@@ -423,6 +476,8 @@ def _passage_report(
 @router.get("/{kind}/{artifact}/passage")
 def passage(
     request: Request,
+    revision: int | None = Query(default=None, ge=1),
+    gate_revision: int | None = Query(default=None, ge=1),
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
     trip_status: Literal["complete", "partial", "ambiguous", "unavailable"] | None = Query(default=None),
@@ -437,6 +492,8 @@ def passage(
         kind,
         artifact,
         request,
+        requested_revision=revision,
+        requested_gate_revision=gate_revision,
         zone_id=zone_id,
         direction=direction,
         trip_status=trip_status,
@@ -482,6 +539,8 @@ def save_passage_gates(
 @router.get("/{kind}/{artifact}/passage.csv")
 def export_passage_csv(
     request: Request,
+    revision: int | None = Query(default=None, ge=1),
+    gate_revision: int | None = Query(default=None, ge=1),
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
     trip_status: Literal["complete", "partial", "ambiguous", "unavailable"] | None = Query(default=None),
@@ -494,6 +553,8 @@ def export_passage_csv(
         kind,
         artifact,
         request,
+        requested_revision=revision,
+        requested_gate_revision=gate_revision,
         zone_id=zone_id,
         direction=direction,
         trip_status=trip_status,

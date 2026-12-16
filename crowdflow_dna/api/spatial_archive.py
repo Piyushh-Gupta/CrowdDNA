@@ -89,6 +89,14 @@ def _clear_media_cache() -> None:
         _media_cache.clear()
 
 
+def invalidate_media_cache(target: Path) -> None:
+    """Evict cached media index entries associated with a deleted artifact path."""
+    resolved = target.resolve()
+    with _media_lock:
+        for key in [k for k in _media_cache if k[0] == resolved or k[0].is_relative_to(resolved)]:
+            del _media_cache[key]
+
+
 def media_index(path: Path, _signature: tuple[int, int, int], *, upload: bool) -> MediaIndex:
     """Probe immutable media with bounded single-flight deduplication and VFR alignment."""
     key = (path.resolve(), _signature, upload)
@@ -204,13 +212,14 @@ def recording_index(path: Path, _signature: tuple[int, int, int]) -> tuple[tuple
 def _frame(
     *, scene: Scene, media_us: int, sequence: int, ordinal: int, epoch: int, seconds: float,
     analysis_seconds: float, step: int, valid: bool, boxes: list[dict[str, Any]], count: int | None,
-    track_ordinal: int | None = None,
+    track_ordinal: int | None = None, geometry_revision: int | None = None,
 ) -> dict[str, Any]:
     if any(int(box["frame"]) != (track_ordinal or ordinal) for box in boxes):
         raise ArchiveUnavailable("Track ordinals do not match the retained observation.")
     points = footpoints(boxes, scene.image_size.width, scene.image_size.height) if valid else {}
     observation = Observation.model_validate(dict(
         ordinal=ordinal, epoch=epoch, seconds=seconds, sample_step=step, valid=valid,
+        geometry_revision=geometry_revision,
         tracks=[{"track_id": track, "point": {"u": p[0], "v": p[1]}} for track, p in points.items()],
     ))
     return {
@@ -306,7 +315,8 @@ def recording_frames(
                 yield _frame(scene=scene, media_us=media.ticks[pos], sequence=sequence,
                              ordinal=row["source_frame_index"], epoch=row["epoch"], seconds=stamp,
                              analysis_seconds=stamp, step=config["interval"], valid=row["valid"],
-                             boxes=row["tracks"], count=row.get("estimated_count"))
+                             boxes=row["tracks"], count=row.get("estimated_count"),
+                             geometry_revision=row.get("geometry_revision"))
 
     return scene, rows()
 

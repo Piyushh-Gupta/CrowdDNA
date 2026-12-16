@@ -75,6 +75,20 @@ class TorchScriptBackend(InferenceBackend):
         try:
             self.model = torch.jit.load(path, map_location=self.device)
             self.model.eval()
+            # Warm up CUDA/cuDNN handles without triggering dynamic-shape TorchScript JIT recompilation.
+            with torch.no_grad(), torch.jit.optimized_execution(False):
+                dummy_x = torch.zeros((4, 5), dtype=torch.float32, device=self.device)
+                dummy_ei = torch.tensor([[0, 1, 2, 3], [1, 0, 3, 2]], dtype=torch.long, device=self.device)
+                dummy_ea = torch.zeros((4, 4), dtype=torch.float32, device=self.device)
+                dummy_batch = torch.tensor([0, 0, 1, 1], dtype=torch.long, device=self.device)
+                dummy_seq = torch.tensor([2], dtype=torch.long, device=self.device)
+                try:
+                    for _ in range(3):
+                        self.model(dummy_x, dummy_ei, dummy_ea, dummy_batch, dummy_seq)
+                except RuntimeError:
+                    pass
+                if self.device.type == "cuda" and torch.cuda.is_available():
+                    torch.cuda.synchronize(self.device)
         except Exception as e:
             raise InferenceExecutionError(f"Failed to load TorchScript model: {e}") from e
 
@@ -91,7 +105,7 @@ class TorchScriptBackend(InferenceBackend):
             raise InferenceExecutionError("Model not loaded.")
         
         try:
-            with torch.no_grad():
+            with torch.no_grad(), torch.jit.optimized_execution(False):
                 logits = self.model(
                     x.to(self.device),
                     edge_index.to(self.device),

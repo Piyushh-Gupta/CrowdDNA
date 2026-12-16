@@ -51,6 +51,8 @@ class PassageObservation:
     max_gap: float
     points: Mapping[int, Point]
     valid: bool = True
+    geometry_revision: int | None = None
+    gate_revision: int | None = None
 
 
 @dataclass(frozen=True)
@@ -328,6 +330,7 @@ def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
         starts_new = (
             idx == 0
             or row["valid"] != raw_series[idx - 1]["valid"]
+            or row["epoch"] != raw_series[idx - 1]["epoch"]
             or (row["valid"] and not row["contiguous"])
         )
         if starts_new:
@@ -361,11 +364,42 @@ def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
                 bounded.append(_aggregate_bucket(run[start : start + step], is_valid=is_valid))
         return bounded, True
 
-    step = (len(raw_series) + MAX_JSON_SERIES - 1) // MAX_JSON_SERIES
+    # Extreme-gap regime: coalesce into <= MAX_JSON_SERIES // 2 coarse windows and separate
+    # valid vs invalid rows so unsupported intervals are never merged into valid buckets or continuous lines.
+    max_windows = max(1, MAX_JSON_SERIES // 2)
+    step = (len(raw_series) + max_windows - 1) // max_windows
     bounded_fallback: list[dict[str, Any]] = []
+    must_break_next = False
     for start in range(0, len(raw_series), step):
-        bucket = raw_series[start : start + step]
-        bounded_fallback.append(_aggregate_bucket(bucket, is_valid=any(row["valid"] for row in bucket)))
+        window = raw_series[start : start + step]
+        valid_rows = [row for row in window if row["valid"]]
+        invalid_rows = [row for row in window if not row["valid"]]
+        single_epoch = len({row["epoch"] for row in window}) == 1
+        fully_contiguous = (
+            bool(valid_rows)
+            and not invalid_rows
+            and single_epoch
+            and all(row["contiguous"] for row in window[1:])
+        )
+        if fully_contiguous:
+            bucket = _aggregate_bucket(window, is_valid=True)
+            if must_break_next:
+                bucket["contiguous"] = False
+                must_break_next = False
+            bounded_fallback.append(bucket)
+            continue
+
+        if not valid_rows:
+            bounded_fallback.append(_aggregate_bucket(window, is_valid=False))
+            must_break_next = True
+            continue
+
+        valid_bucket = _aggregate_bucket(valid_rows, is_valid=True)
+        valid_bucket["contiguous"] = False
+        bounded_fallback.append(valid_bucket)
+        if invalid_rows:
+            bounded_fallback.append(_aggregate_bucket(invalid_rows, is_valid=False))
+        must_break_next = True
     return bounded_fallback, True
 
 
@@ -1046,6 +1080,18 @@ def recording_passage_observations(
     max_gap = 1.75 * step / max(fps, 1.0)
     clock = "session_source_aligned" if meta.get("timestamp_origin") == "nominal_file_grid" else "session_receipt"
 
+    rev_by_obs: dict[int, tuple[int | None, int | None]] = {}
+    source = root / "observations.jsonl"
+    raw_rows: list[dict[str, Any]] = []
+    with source.open("rb") as stream:
+        while line := stream.readline(MAX_BYTES):
+            row = json.loads(line)
+            raw_rows.append(row)
+            rev_by_obs[int(row["observation"])] = (
+                row.get("geometry_revision"),
+                row.get("gate_revision"),
+            )
+
     if media is not None and media.ticks:
         try:
             scene, rows = recording_frames(
@@ -1058,6 +1104,8 @@ def recording_passage_observations(
             verified: list[PassageObservation] = []
             for row in rows:
                 obs = row["observation"]
+                seq_num = int(row["sequence"])
+                g_rev, gt_rev = rev_by_obs.get(seq_num, (obs.get("geometry_revision"), None))
                 verified.append(
                     PassageObservation(
                         ordinal=int(obs["ordinal"]),
@@ -1068,6 +1116,8 @@ def recording_passage_observations(
                         max_gap=max_gap,
                         points=_points_from_spatial_tracks(obs["tracks"]),
                         valid=bool(obs["valid"]),
+                        geometry_revision=g_rev,
+                        gate_revision=gt_rev,
                     )
                 )
             if verified:
@@ -1076,24 +1126,23 @@ def recording_passage_observations(
             pass
 
     frames: list[PassageObservation] = []
-    source = root / "observations.jsonl"
-    with source.open("rb") as stream:
-        while line := stream.readline(MAX_BYTES):
-            row = json.loads(line)
-            valid = bool(row.get("valid", True))
-            points = footpoints(row.get("tracks", []), width, height) if valid else {}
-            frames.append(
-                PassageObservation(
-                    ordinal=int(row["source_frame_index"]),
-                    epoch=int(row["epoch"]),
-                    seconds=float(row["timestamp_s"]),
-                    media_us=None,
-                    step=step,
-                    max_gap=max_gap,
-                    points=points,
-                    valid=valid,
-                )
+    for row in raw_rows:
+        valid = bool(row.get("valid", True))
+        points = footpoints(row.get("tracks", []), width, height) if valid else {}
+        frames.append(
+            PassageObservation(
+                ordinal=int(row["source_frame_index"]),
+                epoch=int(row["epoch"]),
+                seconds=float(row["timestamp_s"]),
+                media_us=None,
+                step=step,
+                max_gap=max_gap,
+                points=points,
+                valid=valid,
+                geometry_revision=row.get("geometry_revision"),
+                gate_revision=row.get("gate_revision"),
             )
+        )
     if not frames:
         raise OperationalConflict("No analyzed observations exist in this recording.")
     return frames, clock
