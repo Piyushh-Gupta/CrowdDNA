@@ -8,7 +8,12 @@ import { MetricCard } from '../../../components/ui/MetricCard';
 import { endpoint, loadLiveSessions, sessionPath, type LiveSnapshot, type LiveSource, type Measurement } from '../api';
 import { LiveRecordingList } from '../components/LiveRecordingList';
 import { ObservationStage } from '../../product/ObservationStage';
-import type { OperationalTelemetry } from '../../product/operationalArchive';
+import {
+  operationalPath,
+  readSnapshotHistory,
+  type OperationalSnapshotHistory,
+  type OperationalTelemetry,
+} from '../../product/operationalArchive';
 import type { PassageGateConfig, SelectedTrackIdentity } from '../../product/passageAnalytics';
 import { PassageWorkspace } from '../../product/PassageWorkspace';
 import { useSpatialPlayback, type SpatialFrame } from '../../product/spatialPlayback';
@@ -199,6 +204,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   const [archiveTime, setArchiveTime] = useState(0);
   const [selectedTrack, setSelectedTrack] = useState<SelectedTrackIdentity | null>(null);
   const [telemetry, setTelemetry] = useState<OperationalTelemetry>({});
+  const [opsHistory, setOpsHistory] = useState<OperationalSnapshotHistory | null>(null);
   const [telemetryReady, setTelemetryReady] = useState(false);
   const [gates, setGates] = useState<PassageGateConfig | null>(null);
   const [livePassageTick, setLivePassageTick] = useState(0);
@@ -208,11 +214,25 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
     setSelectedTrack(null);
     setGates(null);
     setTelemetry({});
+    setOpsHistory(null);
     setTelemetryReady(false);
     setLivePassageTick(0);
     setArchiveMediaTick(0);
     lastPassagePoll.current = 0;
   }, [current?.id]);
+  const telemetryRev = telemetry.active?.revision;
+  useEffect(() => {
+    if (!archivedPlayback || !current?.id) return;
+    const controller = new AbortController();
+    readSnapshotHistory(operationalPath({ kind: 'live', id: current.id }), controller.signal)
+      .then(snap => {
+        if (!controller.signal.aborted) setOpsHistory(snap);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setOpsHistory(null);
+      });
+    return () => controller.abort();
+  }, [archivedPlayback, current?.id, telemetryRev, archiveMediaTick]);
   const handleTelemetry = useCallback((nextTelemetry: OperationalTelemetry, ready: boolean) => {
     setTelemetry(nextTelemetry);
     setTelemetryReady(ready);
@@ -220,17 +240,41 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   const maxSpatialGap = current?.metadata.source_fps && (current.metrics.effective_interval ?? current.config.interval)
     ? 1.75 * (current.metrics.effective_interval ?? current.config.interval ?? 3) / current.metadata.source_fps
     : 0.25;
+  const archivedSelection = archiveFrame?.id === current?.id ? archiveFrame?.frame : undefined;
+  const observedGeoRev = archivedPlayback ? (archivedSelection?.observation.geometry_revision ?? null) : null;
+  const observedGateRev = archivedPlayback ? (archivedSelection?.observation.gate_revision ?? null) : null;
+  const overlayRevision = observedGeoRev ?? telemetry.active?.revision ?? null;
+  const overlayShapes = useMemo(() => {
+    if (archivedPlayback && overlayRevision != null && opsHistory?.revisions?.length) {
+      const matched = opsHistory.revisions.find(item => item.revision === overlayRevision);
+      if (matched) return matched.shapes;
+    }
+    return telemetry.active?.shapes;
+  }, [archivedPlayback, overlayRevision, opsHistory?.revisions, telemetry.active?.shapes]);
+  const overlayGates = useMemo(() => {
+    if (archivedPlayback && overlayRevision != null && opsHistory?.gate_revisions?.length) {
+      const matched = opsHistory.gate_revisions.find(
+        item => item.revision === overlayRevision && (observedGateRev == null || item.gate_revision === observedGateRev),
+      );
+      if (matched) return matched;
+    }
+    return gates;
+  }, [archivedPlayback, overlayRevision, observedGateRev, opsHistory?.gate_revisions, gates]);
+  const overlayIncidents = useMemo(
+    () => (archivedPlayback && opsHistory?.incidents ? opsHistory.incidents : telemetry.incidents),
+    [archivedPlayback, opsHistory?.incidents, telemetry.incidents],
+  );
   const spatial = useSpatialPanel(
     maxSpatialGap,
     current?.id,
     {
       media: archivedPlayback ? archiveVideo : undefined,
       selectedTrack: selectedTrack?.track_id ?? null,
-      shapes: telemetry.active?.shapes,
-      gates,
+      shapes: overlayShapes,
+      gates: overlayGates,
       heatmaps: telemetry.heatmaps,
-      incidents: telemetry.incidents,
-      telemetryRevision: telemetry.active?.revision,
+      incidents: overlayIncidents,
+      telemetryRevision: overlayRevision,
       currentSeconds: archivedPlayback ? archiveTime : (frame?.timestamp_s ?? 0),
       onSelect: id => setSelectedTrack({
         track_id: id,
@@ -283,7 +327,6 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
       publishSpatial(selected, generation, decoded);
       if (spatialOpen && decoded) setArchiveTime(decoded.mediaUs / 1e6);
     });
-  const archivedSelection = archiveFrame?.id === current?.id ? archiveFrame?.frame : undefined;
   const effectiveInterval = current?.metrics.effective_interval ?? interval;
   const liveExactFrame = useMemo<SpatialFrame | undefined>(() => {
     if (archivedPlayback || !frame || !sceneSize) return undefined;
@@ -471,6 +514,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           <ObservationStage key={`${current?.id ?? 'idle'}:${archivedPlayback}`} live={!archivedPlayback} recorded={archivedPlayback}
             synchronized={archivedPlayback && spatialOpen}
             onTelemetryChange={handleTelemetry}
+            overlayShapes={archivedPlayback ? overlayShapes : undefined}
             operationalLayout={Boolean(sourcePicker)} fresh={fresh} showBoxes={showBoxes} recordOperations={!viewer}
             artifact={current ? { kind: 'live', id: current.id } : undefined} observation={archivedPlayback ? null : preview}
             fallbackVideo={archivedPlayback && current ? <video ref={archiveVideo} className="monitor-video-fallback" controls preload="auto"
@@ -505,6 +549,10 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           artifact={{ kind: 'live', id: current.id }}
           shapes={telemetry.active?.shapes ?? []}
           revision={telemetry.active?.revision}
+          observationRevision={observedGeoRev}
+          observationGateRevision={observedGateRev}
+          revisions={opsHistory?.revisions}
+          gateRevisions={opsHistory?.gate_revisions}
           telemetryReady={telemetryReady}
           refreshToken={archivedPlayback ? archiveMediaTick : livePassageTick}
           liveActive={!archivedPlayback}

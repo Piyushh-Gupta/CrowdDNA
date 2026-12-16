@@ -117,6 +117,7 @@ class LiveOperationalAnalysis:
             gates=gates,
             revision=revision,
             clock=self.clock_name,
+            evaluation_mode="live_incremental",
             series_limit=MAX_JSON_SERIES,
             max_track_history=MAX_JSON_TRACKS,
         )
@@ -130,6 +131,7 @@ class LiveOperationalAnalysis:
                     gates=None,
                     revision=self.revision,
                     clock=self.clock_name,
+                    evaluation_mode="live_incremental",
                     series_limit=MAX_JSON_SERIES,
                     max_track_history=MAX_JSON_TRACKS,
                 ).snapshot(include_active=True)
@@ -138,11 +140,11 @@ class LiveOperationalAnalysis:
     def observe(
         self, *, frame: int, ordinal: int, epoch: int, time: float, step: int, fps: float,
         tracks: Sequence[Mapping[str, Any]], width: int, height: int, valid: bool,
-    ) -> None:
-        """Analyze admitted observations and cut over at the next geometry refresh."""
+    ) -> tuple[int | None, int | None]:
+        """Analyze admitted observations, cut over on revision changes, and return active revisions."""
         with self._passage_lock:
             if frame <= self.last_frame:
-                return
+                return self.revision, self._gate_revision
             self.last_frame = frame
             points = footpoints(tracks, width, height) if valid else {}
             max_gap = 1.75 * step / max(fps, 1.0)
@@ -209,6 +211,7 @@ class LiveOperationalAnalysis:
                         self.active.save()
                     except (DatabaseError, OperationalConflict):
                         logger.warning("operational_checkpoint_pending artifact=%s", self.artifact)
+            return self.revision, self._gate_revision
 
     def _save_heatmaps(self) -> None:
         try:

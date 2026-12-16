@@ -14,6 +14,8 @@ export interface SpatialFrame {
     epoch: number;
     seconds: number;
     sample_step: number;
+    geometry_revision?: number | null;
+    gate_revision?: number | null;
     valid: boolean;
     tracks: { track_id: number; point: { u: number; v: number } }[];
   };

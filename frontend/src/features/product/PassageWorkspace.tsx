@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Artifact, Incident } from './operationalArchive';
+import type { Artifact, GateRevisionHistoryEntry, GeometryRevision, Incident } from './operationalArchive';
 import type { Shape } from './operations';
 import {
   assignShapeGateRole,
@@ -32,6 +32,10 @@ export function PassageWorkspace({
   artifact,
   shapes,
   revision,
+  observationRevision,
+  observationGateRevision,
+  revisions,
+  gateRevisions,
   telemetryReady = true,
   refreshToken = 0,
   liveActive = false,
@@ -46,6 +50,10 @@ export function PassageWorkspace({
   artifact: Artifact;
   shapes: readonly Shape[];
   revision?: number | null;
+  observationRevision?: number | null;
+  observationGateRevision?: number | null;
+  revisions?: readonly GeometryRevision[];
+  gateRevisions?: readonly GateRevisionHistoryEntry[];
   telemetryReady?: boolean;
   refreshToken?: number;
   liveActive?: boolean;
@@ -61,6 +69,8 @@ export function PassageWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filters, setFilters] = useState<PassageFilters>({ limit: PAGE_SIZE, offset: 0 });
+  const [windowChoice, setWindowChoice] = useState<string>('follow');
+  const [retrospectiveMode, setRetrospectiveMode] = useState<boolean>(false);
   const [trackInput, setTrackInput] = useState('');
   const [draftGates, setDraftGates] = useState<PassageGateConfig>({
     revision: revision ?? null,
@@ -76,6 +86,28 @@ export function PassageWorkspace({
   gatesSavedRef.current = onGatesSaved;
   const { kind: artifactKind, id: artifactId } = artifact;
   const { zoneId, direction, tripStatus, trackId, limit, offset } = filters;
+
+  const manualSelection = useMemo(() => {
+    if (windowChoice === 'follow') return null;
+    const [rStr, gStr] = windowChoice.split(':');
+    return {
+      rev: rStr ? Number(rStr) : null,
+      gateRev: gStr ? Number(gStr) : null,
+    };
+  }, [windowChoice]);
+
+  const queryRevision = !liveActive && artifactKind === 'live'
+    ? (manualSelection ? manualSelection.rev : (observationRevision ?? null))
+    : null;
+  const queryGateRevision = !liveActive && artifactKind === 'live'
+    ? (manualSelection ? manualSelection.gateRev : (observationRevision != null ? (observationGateRevision ?? null) : null))
+    : null;
+  const queryRetrospective = !liveActive && retrospectiveMode;
+
+  useEffect(() => {
+    setWindowChoice('follow');
+    setRetrospectiveMode(false);
+  }, [artifactKind, artifactId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -93,7 +125,17 @@ export function PassageWorkspace({
     setError('');
     fetchPassageReport(
       { kind: artifactKind, id: artifactId },
-      { zoneId, direction, tripStatus, trackId, limit, offset },
+      {
+        revision: queryRevision,
+        gateRevision: queryGateRevision,
+        retrospective: queryRetrospective,
+        zoneId,
+        direction,
+        tripStatus,
+        trackId,
+        limit,
+        offset,
+      },
       controller.signal,
     )
       .then(data => {
@@ -110,7 +152,7 @@ export function PassageWorkspace({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [artifactKind, artifactId, revision, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
+  }, [artifactKind, artifactId, revision, queryRevision, queryGateRevision, queryRetrospective, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
 
   const series = report?.series ?? EMPTY_SERIES;
   const maxOccupancy = useMemo(
@@ -200,20 +242,55 @@ export function PassageWorkspace({
     onSeek(seekUs / 1e6);
   }
 
-  const lineShapes = shapes.filter(shape => shape.kind === 'line');
-  const exportHref = passageCsvUrl(artifact, filters);
+  const evaluatedRevision = summary?.revision ?? queryRevision ?? revision ?? null;
+  const activeRevisionShapes = useMemo(
+    () => (revisions?.find(item => item.revision === evaluatedRevision)?.shapes ?? shapes),
+    [revisions, evaluatedRevision, shapes],
+  );
+  const lineShapes = activeRevisionShapes.filter(shape => shape.kind === 'line');
+  const exportFilters: PassageFilters = {
+    ...filters,
+    revision: queryRevision ?? undefined,
+    gateRevision: queryGateRevision ?? undefined,
+    retrospective: queryRetrospective || undefined,
+  };
+  const exportHref = passageCsvUrl(artifact, exportFilters);
   const totalMatching = report?.total_matching ?? report?.tracks.length ?? 0;
   const totalTracks = report?.total_tracks ?? totalMatching;
   const currentOffset = report?.offset ?? offset ?? 0;
   const pageEnd = currentOffset + (report?.tracks.length ?? 0);
+  const windowChoices = useMemo(() => {
+    if (!revisions?.length) return [];
+    const out: Array<{ key: string; label: string }> = [];
+    for (const rev of revisions) {
+      const gatesForRev = gateRevisions?.filter(g => g.revision === rev.revision) ?? [];
+      if (!gatesForRev.length) {
+        out.push({ key: `${rev.revision}:`, label: `Geometry rev ${rev.revision}` });
+      } else {
+        for (const g of gatesForRev) {
+          out.push({
+            key: `${rev.revision}:${g.gate_revision ?? 1}`,
+            label: `Geometry rev ${rev.revision} · Gate rev ${g.gate_revision ?? 1}`,
+          });
+        }
+      }
+    }
+    return out;
+  }, [revisions, gateRevisions]);
 
   return (
     <section className="m98d-workspace" aria-label="Spatial passage intelligence">
       <div className="m98d-header">
         <div>
           <h3>Spatial &amp; Passage Intelligence</h3>
-          <p className="m98d-sub">
-            {liveActive ? 'Live incremental evaluation from analyzed observations' : 'Derived strictly from analyzed observations'}
+          <p className="m98d-sub" data-testid="passage-provenance-summary">
+            {summary?.evaluation_mode === 'historical_window'
+              ? `Historical live measurement (${summary.analyzed_observations} of ${summary.total_recording_observations ?? summary.analyzed_observations} recording obs)`
+              : summary?.evaluation_mode === 'retrospective'
+                ? `Retrospective analysis (all ${summary.total_recording_observations ?? summary.analyzed_observations} obs re-evaluated)`
+                : liveActive
+                  ? 'Live incremental evaluation from analyzed observations'
+                  : 'Derived strictly from analyzed observations'}
             {summary ? ` · Clock: ${summary.clock}` : ''}
             {summary?.revision ? ` · Geometry rev ${summary.revision}` : ''}
             {summary?.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ''}
@@ -221,6 +298,29 @@ export function PassageWorkspace({
           </p>
         </div>
         <div className="m98d-actions">
+          {!liveActive && artifactKind === 'live' && windowChoices.length > 0 && (
+            <>
+              <select
+                aria-label="Passage revision window"
+                value={windowChoice}
+                onChange={event => setWindowChoice(event.target.value)}
+              >
+                <option value="follow">Follow frame revision{observationRevision ? ` (rev ${observationRevision}${observationGateRevision ? ` · gate ${observationGateRevision}` : ''})` : ''}</option>
+                {windowChoices.map(item => (
+                  <option key={item.key} value={item.key}>{item.label}</option>
+                ))}
+              </select>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px' }}>
+                <input
+                  type="checkbox"
+                  checked={retrospectiveMode || summary?.evaluation_mode === 'retrospective'}
+                  disabled={summary?.evaluation_mode === 'retrospective' && !retrospectiveMode}
+                  onChange={event => setRetrospectiveMode(event.target.checked)}
+                />
+                Retrospective full-recording
+              </label>
+            </>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -320,7 +420,9 @@ export function PassageWorkspace({
               <p>
                 {activePoint
                   ? activePoint.aggregated
-                    ? `Bucket ${(activePoint.bucket_start_s ?? activePoint.seconds).toFixed(2)}–${(activePoint.bucket_end_s ?? activePoint.seconds).toFixed(2)}s (${activePoint.valid_sample_count ?? activePoint.sample_count ?? 0}/${activePoint.sample_count ?? 0} obs): ${
+                    ? (activePoint.homogeneous === false || activePoint.mixed_epochs || activePoint.mixed_revisions)
+                      ? `Bucket ${(activePoint.bucket_start_s ?? activePoint.seconds).toFixed(2)}–${(activePoint.bucket_end_s ?? activePoint.seconds).toFixed(2)}s (${activePoint.valid_sample_count ?? activePoint.sample_count ?? 0}/${activePoint.sample_count ?? 0} obs): Mixed epochs/revisions bucket (heterogeneous evidence, not continuous)`
+                      : `Bucket ${(activePoint.bucket_start_s ?? activePoint.seconds).toFixed(2)}–${(activePoint.bucket_end_s ?? activePoint.seconds).toFixed(2)}s (${activePoint.valid_sample_count ?? activePoint.sample_count ?? 0}/${activePoint.sample_count ?? 0} obs): ${
                         activePoint.valid
                           ? `${(activePoint.mean_occupancy ?? activePoint.occupancy ?? 0).toFixed(1)} avg (${activePoint.peak_occupancy ?? '—'} peak) · ${activePoint.midpoint_passages} crossings in bucket`
                           : 'Invalid / unavailable bucket'
@@ -432,7 +534,7 @@ export function PassageWorkspace({
           <strong>Configure Entry / Midpoint / Exit Gates &amp; View Shape Measurements</strong>
           <span>
             {summary?.revision
-              ? `Geometry rev ${summary.revision}${summary.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ' · Unconfigured'} (${shapes.length} shapes)`
+              ? `Geometry rev ${summary.revision}${summary.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ' · Unconfigured'} (${activeRevisionShapes.length} shapes)`
               : 'No saved geometry revision'}
           </span>
         </summary>
@@ -443,13 +545,13 @@ export function PassageWorkspace({
                 <h4>Entry / Midpoint / Exit Gates</h4>
                 <p>Appends immutable gate configurations bound to geometry revisions.</p>
               </div>
-              {canEdit && revision && lineShapes.length >= 2 && (
+              {canEdit && revision && lineShapes.length >= 2 && (evaluatedRevision == null || evaluatedRevision === revision) && (
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   disabled={savingGates}
                   onClick={() => {
-                    const preset = autoAssignOrderedLineGates(shapes);
+                    const preset = autoAssignOrderedLineGates(activeRevisionShapes);
                     setDraftGates({ revision, gate_revision: draftGates.gate_revision, ...preset });
                     void persistGates(preset);
                   }}
@@ -458,11 +560,11 @@ export function PassageWorkspace({
                 </button>
               )}
             </div>
-            {!shapes.length ? (
+            {!activeRevisionShapes.length ? (
               <p className="empty-state">Draw counting lines or zones in Geometry above to enable gate roles and trip tracking.</p>
             ) : (
               <div className="m98d-gates-list">
-                {shapes.map(shape => {
+                {activeRevisionShapes.map(shape => {
                   const role = shapeRoleFor(shape.id, draftGates);
                   return (
                     <div className="m98d-gate-row" key={shape.id}>
@@ -473,7 +575,7 @@ export function PassageWorkspace({
                       <select
                         aria-label={`Gate role for ${shape.name}`}
                         value={role}
-                        disabled={!canEdit || !revision || savingGates}
+                        disabled={!canEdit || !revision || savingGates || (evaluatedRevision != null && evaluatedRevision !== revision)}
                         onChange={event => {
                           const nextRole = event.target.value as PassageGateRole | '';
                           const updated = assignShapeGateRole(draftGates, shape.id, nextRole);

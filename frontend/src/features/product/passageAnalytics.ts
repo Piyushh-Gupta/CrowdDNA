@@ -13,9 +13,13 @@ export interface PassageGateConfig {
   exit_ids: string[];
 }
 
+export type PassageEvaluationMode = 'live_incremental' | 'historical_window' | 'retrospective';
+
 export interface PassageSummary {
   revision: number | null;
   gate_revision?: number | null;
+  evaluation_mode?: PassageEvaluationMode;
+  retrospective?: boolean;
   clock: string;
   gate_mode: 'configured' | 'implicit_lines' | 'no_gates';
   configured_roles: PassageGateRole[];
@@ -41,6 +45,7 @@ export interface PassageSummary {
   directional_balance: number | null;
   observed_duration_s: number;
   analyzed_observations: number;
+  total_recording_observations?: number | null;
   valid_observations: number;
   valid_coverage_pct: number;
   total_series_observations?: number;
@@ -76,7 +81,15 @@ export interface PassageLineSummary {
 
 export interface PassageSeriesPoint {
   ordinal: number | null;
-  epoch: number;
+  epoch: number | null;
+  epochs?: number[];
+  geometry_revision?: number | null;
+  geometry_revisions?: number[];
+  gate_revision?: number | null;
+  gate_revisions?: number[];
+  homogeneous?: boolean;
+  mixed_epochs?: boolean;
+  mixed_revisions?: boolean;
   seconds: number;
   media_us: number | null;
   valid: boolean;
@@ -141,6 +154,9 @@ export interface PassageReport {
 }
 
 export interface PassageFilters {
+  revision?: number | null;
+  gateRevision?: number | null;
+  retrospective?: boolean;
   zoneId?: string;
   direction?: 'A → B' | 'B → A' | 'mixed' | 'none' | '';
   tripStatus?: TripStatus | '';
@@ -159,6 +175,9 @@ export interface SelectedTrackIdentity {
 function buildFilterQuery(filters?: PassageFilters, includePagination = true): string {
   if (!filters) return '';
   const params = new URLSearchParams();
+  if (filters.revision != null) params.set('revision', String(filters.revision));
+  if (filters.gateRevision != null) params.set('gate_revision', String(filters.gateRevision));
+  if (filters.retrospective) params.set('retrospective', 'true');
   if (filters.zoneId) params.set('zone_id', filters.zoneId);
   if (filters.direction) params.set('direction', filters.direction);
   if (filters.tripStatus) params.set('trip_status', filters.tripStatus);
@@ -320,9 +339,11 @@ export function segmentedLinePaths(
   const gapIntervals: Array<{ startX: number; endX: number }> = [];
   let current: string[] = [];
   let gapStart: number | null = null;
+  let prevHeterogeneous = false;
 
   for (let i = 0; i < series.length; i++) {
     const pt = series[i];
+    const heterogeneous = pt.homogeneous === false || Boolean(pt.mixed_epochs) || Boolean(pt.mixed_revisions);
     const value = pt.valid ? pick(pt) : null;
     const x = xScale(i);
 
@@ -332,13 +353,14 @@ export function segmentedLinePaths(
         current = [];
       }
       if (gapStart === null) gapStart = i > 0 ? xScale(i - 1) : x;
+      prevHeterogeneous = false;
       continue;
     }
 
     if (gapStart !== null) {
       gapIntervals.push({ startX: gapStart, endX: x });
       gapStart = null;
-    } else if (i > 0 && !pt.contiguous) {
+    } else if (i > 0 && (!pt.contiguous || heterogeneous || prevHeterogeneous)) {
       if (current.length) {
         paths.push(current.join(' '));
         current = [];
@@ -346,6 +368,13 @@ export function segmentedLinePaths(
       gapIntervals.push({ startX: xScale(i - 1), endX: x });
     }
 
+    if (heterogeneous) {
+      paths.push(`M ${x.toFixed(1)} ${yScale(value).toFixed(1)} L ${(x + 0.5).toFixed(1)} ${yScale(value).toFixed(1)}`);
+      prevHeterogeneous = true;
+      continue;
+    }
+
+    prevHeterogeneous = false;
     const command = current.length === 0 ? `M ${x.toFixed(1)} ${yScale(value).toFixed(1)}` : `L ${x.toFixed(1)} ${yScale(value).toFixed(1)}`;
     current.push(command);
   }

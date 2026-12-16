@@ -400,12 +400,16 @@ class LiveSession:
                         if self._pause_reset and self._reconnect.is_set():
                             continue
                         counter += 1
+                        geo_rev: int | None = None
+                        gate_rev: int | None = None
                         if self.operational_analysis is not None:
-                            self.operational_analysis.observe(
+                            obs_revs = self.operational_analysis.observe(
                                 frame=counter, ordinal=frame.index, epoch=epoch, time=timestamp,
                                 step=frame.sampling_interval or interval, fps=metadata["fps"], tracks=tracks,
                                 width=metadata["width"], height=metadata["height"], valid=count is not None,
                             )
+                            if isinstance(obs_revs, tuple):
+                                geo_rev, gate_rev = obs_revs
                         analyzed_at.append(inference_done)
                         while analyzed_at and inference_done - analyzed_at[0] > 5.0:
                             analyzed_at.popleft()
@@ -431,6 +435,7 @@ class LiveSession:
                             "observation": counter, "timestamp_s": timestamp, "captured_at": frame.receipt_unix,
                             "source_frame_index": frame.index, "source_timestamp_s": frame.source_timestamp_s,
                             "epoch": epoch, "observed_interval_s": gap, "valid": count is not None, "fresh": fresh,
+                            "geometry_revision": geo_rev, "gate_revision": gate_rev,
                             "estimated_count": count.density_assisted_count if count else None,
                             "active_tracks": count.active_track_count if count else None,
                             "pedestrian_count": count.raw_detection_count if count else None,
