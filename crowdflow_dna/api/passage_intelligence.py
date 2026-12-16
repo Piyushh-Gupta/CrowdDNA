@@ -267,19 +267,66 @@ def _finalize_segment(
     }
 
 
+def _row_revision_key(row: dict[str, Any]) -> tuple[int | None, int | None]:
+    return (row.get("geometry_revision"), row.get("gate_revision"))
+
+
+def _split_runs(rows: Sequence[dict[str, Any]], *, split_on_discontinuity: bool = True) -> list[list[dict[str, Any]]]:
+    """Group series observations into homogeneous chronological runs."""
+    runs: list[list[dict[str, Any]]] = []
+    for idx, row in enumerate(rows):
+        prev = rows[idx - 1] if idx > 0 else None
+        starts_new = (
+            prev is None
+            or row["valid"] != prev["valid"]
+            or row["epoch"] != prev["epoch"]
+            or _row_revision_key(row) != _row_revision_key(prev)
+            or (split_on_discontinuity and row["valid"] and not row["contiguous"])
+        )
+        if starts_new:
+            runs.append([row])
+        else:
+            runs[-1].append(row)
+    return runs
+
+
 def _aggregate_bucket(bucket: Sequence[dict[str, Any]], *, is_valid: bool) -> dict[str, Any]:
-    """Aggregate one slice into a time-bucket summary without masquerading as an exact observation."""
+    """Aggregate one slice into a time-bucket summary without masquerading as homogeneous or exact evidence."""
     start_s = float(bucket[0]["seconds"])
     end_s = float(bucket[-1]["seconds"])
     mid_s = round((start_s + end_s) / 2.0, 4)
     cum = int(bucket[-1]["cumulative_passages"])
+    epochs = sorted({int(r["epoch"]) for r in bucket if r.get("epoch") is not None})
+    geo_revs = sorted({int(r["geometry_revision"]) for r in bucket if r.get("geometry_revision") is not None})
+    gate_revs = sorted({int(r["gate_revision"]) for r in bucket if r.get("gate_revision") is not None})
+    mixed_epochs = len(epochs) > 1
+    mixed_revisions = len(geo_revs) > 1 or len(gate_revs) > 1
+    homogeneous = (
+        not mixed_epochs
+        and not mixed_revisions
+        and all(bool(r["valid"]) == is_valid for r in bucket)
+        and all(bool(r["contiguous"]) for r in bucket[1:])
+    )
+    is_contiguous = (
+        homogeneous
+        and is_valid
+        and bool(bucket[0]["contiguous"])
+    )
     base: dict[str, Any] = {
         "ordinal": None,
-        "epoch": bucket[0]["epoch"],
+        "epoch": None if mixed_epochs else (epochs[0] if epochs else bucket[0].get("epoch")),
+        "epochs": epochs,
+        "geometry_revision": None if len(geo_revs) > 1 else (geo_revs[0] if geo_revs else None),
+        "geometry_revisions": geo_revs,
+        "gate_revision": None if len(gate_revs) > 1 else (gate_revs[0] if gate_revs else None),
+        "gate_revisions": gate_revs,
+        "homogeneous": homogeneous,
+        "mixed_epochs": mixed_epochs,
+        "mixed_revisions": mixed_revisions,
         "seconds": mid_s,
         "media_us": None,
         "valid": is_valid,
-        "contiguous": bool(bucket[0]["contiguous"]) if is_valid and all(r["contiguous"] for r in bucket[1:]) else False,
+        "contiguous": is_contiguous,
         "zone_occupancy": {},
         "aggregated": True,
         "bucket_start_s": round(start_s, 4),
@@ -321,22 +368,11 @@ def _aggregate_bucket(bucket: Sequence[dict[str, Any]], *, is_valid: bool) -> di
 
 
 def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
-    """Bound oversized series into time-bucket aggregates while preserving gap breaks."""
+    """Bound oversized series into time-bucket aggregates while preserving gap, epoch, and revision provenance."""
     if len(raw_series) <= MAX_JSON_SERIES:
         return [{**row, "aggregated": False} for row in raw_series], False
 
-    runs: list[list[dict[str, Any]]] = []
-    for idx, row in enumerate(raw_series):
-        starts_new = (
-            idx == 0
-            or row["valid"] != raw_series[idx - 1]["valid"]
-            or row["epoch"] != raw_series[idx - 1]["epoch"]
-            or (row["valid"] and not row["contiguous"])
-        )
-        if starts_new:
-            runs.append([row])
-        else:
-            runs[-1].append(row)
+    runs = _split_runs(raw_series, split_on_discontinuity=True)
 
     if len(runs) <= MAX_JSON_SERIES:
         budgets = [1] * len(runs)
@@ -364,8 +400,36 @@ def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
                 bounded.append(_aggregate_bucket(run[start : start + step], is_valid=is_valid))
         return bounded, True
 
-    # Extreme-gap regime: coalesce into <= MAX_JSON_SERIES // 2 coarse windows and separate
-    # valid vs invalid rows so unsupported intervals are never merged into valid buckets or continuous lines.
+    # Extreme-gap regime: first attempt chronological sub-splitting across coarse windows so
+    # epochs, revisions, and unsupported intervals remain segregated within MAX_JSON_SERIES.
+    split_windows = max(1, MAX_JSON_SERIES // 3)
+    split_step = (len(raw_series) + split_windows - 1) // split_windows
+    chron_subruns = [
+        sub
+        for start in range(0, len(raw_series), split_step)
+        for sub in _split_runs(raw_series[start : start + split_step], split_on_discontinuity=False)
+    ]
+    if len(chron_subruns) <= MAX_JSON_SERIES:
+        bounded_chron: list[dict[str, Any]] = []
+        break_next = False
+        prev_identity: tuple[int | None, int | None, int | None] | None = None
+        for sub in chron_subruns:
+            is_valid = bool(sub[0]["valid"])
+            bucket = _aggregate_bucket(sub, is_valid=is_valid)
+            identity = (sub[0]["epoch"], sub[0].get("geometry_revision"), sub[0].get("gate_revision"))
+            if not is_valid:
+                break_next = True
+                prev_identity = None
+            else:
+                if break_next or (prev_identity is not None and identity != prev_identity):
+                    bucket["contiguous"] = False
+                break_next = False
+                prev_identity = identity
+            bounded_chron.append(bucket)
+        return bounded_chron, True
+
+    # Pathological (>1,200 alternating epoch/revision transitions): coalesce into <= MAX_JSON_SERIES // 2
+    # windows and explicitly mark mixed-epoch / mixed-revision buckets as non-homogeneous.
     max_windows = max(1, MAX_JSON_SERIES // 2)
     step = (len(raw_series) + max_windows - 1) // max_windows
     bounded_fallback: list[dict[str, Any]] = []
@@ -375,10 +439,12 @@ def _bound_series(raw_series: list[dict[str, Any]]) -> tuple[list[dict[str, Any]
         valid_rows = [row for row in window if row["valid"]]
         invalid_rows = [row for row in window if not row["valid"]]
         single_epoch = len({row["epoch"] for row in window}) == 1
+        single_rev = len({_row_revision_key(row) for row in window}) == 1
         fully_contiguous = (
             bool(valid_rows)
             and not invalid_rows
             and single_epoch
+            and single_rev
             and all(row["contiguous"] for row in window[1:])
         )
         if fully_contiguous:
@@ -413,12 +479,16 @@ class PassageAccumulator:
         gates: PassageGateChange | Mapping[str, Any] | None,
         revision: int | None,
         clock: str,
+        evaluation_mode: str = "retrospective",
+        total_recording_observations: int | None = None,
         series_limit: int | None = None,
         max_track_history: int | None = None,
     ) -> None:
         role_sets, shape_role, gate_mode = _resolve_roles(shapes, gates)
         self.revision = revision
         self.clock = clock
+        self.evaluation_mode = evaluation_mode
+        self.total_recording_observations = total_recording_observations
         self.role_sets = role_sets
         self.shape_role = shape_role
         self.gate_mode = gate_mode
@@ -640,6 +710,8 @@ class PassageAccumulator:
                 {
                     "ordinal": frame.ordinal,
                     "epoch": frame.epoch,
+                    "geometry_revision": frame.geometry_revision,
+                    "gate_revision": frame.gate_revision,
                     "seconds": round(frame.seconds, 4),
                     "media_us": frame.media_us,
                     "valid": False,
@@ -779,6 +851,8 @@ class PassageAccumulator:
             {
                 "ordinal": frame.ordinal,
                 "epoch": frame.epoch,
+                "geometry_revision": frame.geometry_revision,
+                "gate_revision": frame.gate_revision,
                 "seconds": round(frame.seconds, 4),
                 "media_us": frame.media_us,
                 "valid": True,
@@ -881,6 +955,8 @@ class PassageAccumulator:
             "summary": {
                 "revision": self.revision,
                 "gate_revision": self.gate_revision,
+                "evaluation_mode": self.evaluation_mode,
+                "retrospective": self.evaluation_mode == "retrospective",
                 "clock": self.clock,
                 "gate_mode": self.gate_mode,
                 "configured_roles": self.required_roles,
@@ -906,6 +982,11 @@ class PassageAccumulator:
                 "directional_balance": directional_balance,
                 "observed_duration_s": round(self.observed_duration_s, 3),
                 "analyzed_observations": self.analyzed_observations,
+                "total_recording_observations": (
+                    self.total_recording_observations
+                    if self.total_recording_observations is not None
+                    else self.analyzed_observations
+                ),
                 "valid_observations": self.valid_observations,
                 "valid_coverage_pct": coverage_pct,
                 "total_series_observations": self.analyzed_observations,
@@ -944,6 +1025,8 @@ def evaluate_passage_intelligence(
     frames: Iterable[PassageObservation],
     revision: int | None,
     clock: str,
+    evaluation_mode: str = "retrospective",
+    total_recording_observations: int | None = None,
     max_tracks: int | None = None,
 ) -> dict[str, Any]:
     """Compute authoritative passage metrics, time series, and track journeys."""
@@ -952,6 +1035,8 @@ def evaluate_passage_intelligence(
         gates=gates,
         revision=revision,
         clock=clock,
+        evaluation_mode=evaluation_mode,
+        total_recording_observations=total_recording_observations,
     )
     for frame in frames:
         accumulator.observe_frame(frame)
@@ -1156,6 +1241,9 @@ def passage_to_csv(report: dict[str, Any], *, kind: str, artifact: str) -> str:
         f"# artifact={_safe_csv_cell(f'{kind}/{artifact}')}",
         f"# geometry_revision={summary.get('revision')}",
         f"# gate_revision={summary.get('gate_revision')}",
+        f"# evaluation_mode={_safe_csv_cell(summary.get('evaluation_mode'))}",
+        f"# retrospective={summary.get('retrospective')}",
+        f"# total_recording_observations={summary.get('total_recording_observations')}",
         f"# clock={_safe_csv_cell(summary.get('clock'))}",
         f"# gate_mode={_safe_csv_cell(summary.get('gate_mode'))}",
         f"# complete_trip_evidence={_safe_csv_cell(summary.get('complete_trip_evidence'))}",

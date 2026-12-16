@@ -63,7 +63,7 @@ function saveScreenshot(canvas: HTMLCanvasElement) {
 const layers = ['Tracking', 'Zones', 'Heatmap', 'Dwell heatmap', 'Trajectories', 'Direction'] as const;
 type Layer = typeof layers[number];
 
-export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false, synchronized = false, sourceOverlay, onTelemetryChange }: {
+export function ObservationStage({ observation, fresh, artifact, live = false, recorded = false, showBoxes = true, recordOperations = true, operationalLayout = true, overlayShapes, videoActions, measurements, outlook, kpis, sidebar, fallbackVideo, keepFallbackVideo = false, synchronized = false, sourceOverlay, onTelemetryChange }: {
   observation: Observation | null;
   fresh: boolean;
   artifact?: Artifact;
@@ -72,6 +72,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   showBoxes?: boolean;
   recordOperations?: boolean;
   operationalLayout?: boolean;
+  overlayShapes?: Shape[];
   videoActions?: ReactNode;
   measurements?: ReactNode;
   outlook?: ReactNode;
@@ -300,7 +301,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
             }
           }
         }
-        const paths = visible.includes('Zones') ? shapes : [];
+        const paths = visible.includes('Zones') ? (overlayShapes ?? shapes) : [];
         for (const shape of [...paths, ...(drawing && draft.length ? [{ kind: 'draft', points: draft }] : [])]) {
           context.beginPath();
           context.moveTo(...px(shape.points[0]));
@@ -334,7 +335,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
       image.src = `data:image/jpeg;base64,${jpeg}`;
     }
     return () => { active = false; window.cancelAnimationFrame(paint); };
-  }, [frame, visible, drawing, draft, shapes, showBoxes, fresh, displayPaused, live, heatLayer]);
+  }, [frame, visible, drawing, draft, shapes, overlayShapes, showBoxes, fresh, displayPaused, live, heatLayer]);
 
   async function revise(next: Shape[]) {
     setSaving(true);

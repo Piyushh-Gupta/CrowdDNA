@@ -120,4 +120,36 @@ describe('passageAnalytics helpers', () => {
     expect(result.xScale(0)).toBeCloseTo(50, 1);
     expect(result.xScale(1)).toBeCloseTo(370, 1);
   });
+
+  it('breaks line continuity across mixed-epoch/mixed-revision buckets and encodes provenance query params', () => {
+    const mixedSeries: PassageSeriesPoint[] = [
+      {
+        ordinal: null, epoch: 1, seconds: 1.0, media_us: null, valid: true, contiguous: true,
+        occupancy: 4, midpoint_passages: 0, cumulative_passages: 0, a_to_b: 0, b_to_a: 0, zone_occupancy: {},
+        aggregated: true, homogeneous: true, mixed_epochs: false, mixed_revisions: false,
+      },
+      {
+        ordinal: null, epoch: null, epochs: [1, 2], geometry_revision: null, geometry_revisions: [1, 2],
+        seconds: 5.0, media_us: null, valid: true, contiguous: false,
+        occupancy: 6, midpoint_passages: 2, cumulative_passages: 2, a_to_b: 2, b_to_a: 0, zone_occupancy: {},
+        aggregated: true, homogeneous: false, mixed_epochs: true, mixed_revisions: true,
+      },
+      {
+        ordinal: null, epoch: 2, seconds: 9.0, media_us: null, valid: true, contiguous: true,
+        occupancy: 8, midpoint_passages: 1, cumulative_passages: 3, a_to_b: 1, b_to_a: 0, zone_occupancy: {},
+        aggregated: true, homogeneous: true, mixed_epochs: false, mixed_revisions: false,
+      },
+    ];
+    const segmented = segmentedLinePaths(mixedSeries, 420, 140, 10, 10, 10, pt => pt.occupancy);
+    expect(segmented.paths).toHaveLength(3);
+    expect(segmented.gapIntervals.length).toBeGreaterThanOrEqual(2);
+
+    const url = passageCsvUrl(
+      { kind: 'live', id: 'rec-1' },
+      { revision: 1, gateRevision: 2, retrospective: true },
+    );
+    expect(url).toContain('revision=1');
+    expect(url).toContain('gate_revision=2');
+    expect(url).toContain('retrospective=true');
+  });
 });

@@ -213,6 +213,7 @@ def _frame(
     *, scene: Scene, media_us: int, sequence: int, ordinal: int, epoch: int, seconds: float,
     analysis_seconds: float, step: int, valid: bool, boxes: list[dict[str, Any]], count: int | None,
     track_ordinal: int | None = None, geometry_revision: int | None = None,
+    gate_revision: int | None = None,
 ) -> dict[str, Any]:
     if any(int(box["frame"]) != (track_ordinal or ordinal) for box in boxes):
         raise ArchiveUnavailable("Track ordinals do not match the retained observation.")
@@ -220,6 +221,7 @@ def _frame(
     observation = Observation.model_validate(dict(
         ordinal=ordinal, epoch=epoch, seconds=seconds, sample_step=step, valid=valid,
         geometry_revision=geometry_revision,
+        gate_revision=gate_revision,
         tracks=[{"track_id": track, "point": {"u": p[0], "v": p[1]}} for track, p in points.items()],
     ))
     return {
@@ -316,7 +318,8 @@ def recording_frames(
                              ordinal=row["source_frame_index"], epoch=row["epoch"], seconds=stamp,
                              analysis_seconds=stamp, step=config["interval"], valid=row["valid"],
                              boxes=row["tracks"], count=row.get("estimated_count"),
-                             geometry_revision=row.get("geometry_revision"))
+                             geometry_revision=row.get("geometry_revision"),
+                             gate_revision=row.get("gate_revision"))
 
     return scene, rows()
 

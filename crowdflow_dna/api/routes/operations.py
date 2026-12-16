@@ -300,6 +300,7 @@ def _passage_report(
     *,
     requested_revision: int | None = None,
     requested_gate_revision: int | None = None,
+    retrospective: bool = False,
     zone_id: str | None = None,
     direction: str | None = None,
     trip_status: str | None = None,
@@ -342,7 +343,7 @@ def _passage_report(
                     source_path = candidate
             mot_path = storage.resolve() / artifact / "predictions_mot.txt" if storage is not None else None
             content_sig = (_safe_sig(source_path), _safe_sig(mot_path), len(result.timeline))
-            cache_key = (kind, artifact, revision, gate_revision, content_sig)
+            cache_key = (kind, artifact, revision, gate_revision, retrospective, content_sig)
             with _passage_cache_lock:
                 report = _passage_cache.get(cache_key)
                 if report is not None:
@@ -366,6 +367,8 @@ def _passage_report(
                     frames=frames,
                     revision=revision,
                     clock=clock,
+                    evaluation_mode="retrospective",
+                    total_recording_observations=len(frames),
                     max_tracks=None,
                 )
                 with _passage_cache_lock:
@@ -384,6 +387,7 @@ def _passage_report(
             if (
                 requested_revision is None
                 and requested_gate_revision is None
+                and not retrospective
                 and active_session is not None
                 and (
                     live_state in {"ready", "connecting", "streaming", "reconnecting", "paused", "stopping"}
@@ -399,13 +403,15 @@ def _passage_report(
                         frames=[],
                         revision=revision,
                         clock="session_receipt",
+                        evaluation_mode="live_incremental",
+                        total_recording_observations=0,
                     )
             else:
                 if not disk_ready:
                     raise HTTPException(404, "Recording is unavailable.")
                 recording_mp4 = root / "recording.mp4"
                 content_sig = (_safe_sig(session_file), _safe_sig(obs_file), _safe_sig(recording_mp4))
-                cache_key = (kind, artifact, revision, gate_revision, content_sig)
+                cache_key = (kind, artifact, revision, gate_revision, retrospective, content_sig)
                 with _passage_cache_lock:
                     report = _passage_cache.get(cache_key)
                     if report is not None:
@@ -418,10 +424,14 @@ def _passage_report(
                         except (ArchiveUnavailable, OSError, KeyError, TypeError, ValueError):
                             media = None
                     frames, clock = recording_passage_observations(root, media, artifact=UUID(artifact))
+                    total_recording_obs = len(frames)
                     has_rev_provenance = any(
                         f.geometry_revision is not None or f.gate_revision is not None for f in frames
                     )
-                    if has_rev_provenance and revision is not None:
+                    eval_mode = "retrospective"
+                    if retrospective:
+                        eval_mode = "retrospective"
+                    elif has_rev_provenance and revision is not None:
                         matched_frames = [
                             f for f in frames
                             if (f.geometry_revision, f.gate_revision) == (revision, gate_revision)
@@ -440,14 +450,19 @@ def _passage_report(
                             and not matched_frames
                             and change_time >= obs_file.stat().st_mtime
                         )
-                        if not is_post_stop_edit:
+                        if is_post_stop_edit:
+                            eval_mode = "retrospective"
+                        else:
                             frames = matched_frames
+                            eval_mode = "historical_window"
                     report = evaluate_passage_intelligence(
                         shapes=shapes,
                         gates=gates,
                         frames=frames,
                         revision=revision,
                         clock=clock,
+                        evaluation_mode=eval_mode,
+                        total_recording_observations=total_recording_obs,
                         max_tracks=None,
                     )
                     if report.get("summary") is not None:
@@ -478,6 +493,7 @@ def passage(
     request: Request,
     revision: int | None = Query(default=None, ge=1),
     gate_revision: int | None = Query(default=None, ge=1),
+    retrospective: bool = Query(default=False),
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
     trip_status: Literal["complete", "partial", "ambiguous", "unavailable"] | None = Query(default=None),
@@ -494,6 +510,7 @@ def passage(
         request,
         requested_revision=revision,
         requested_gate_revision=gate_revision,
+        retrospective=retrospective,
         zone_id=zone_id,
         direction=direction,
         trip_status=trip_status,
@@ -541,6 +558,7 @@ def export_passage_csv(
     request: Request,
     revision: int | None = Query(default=None, ge=1),
     gate_revision: int | None = Query(default=None, ge=1),
+    retrospective: bool = Query(default=False),
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
     trip_status: Literal["complete", "partial", "ambiguous", "unavailable"] | None = Query(default=None),
@@ -555,6 +573,7 @@ def export_passage_csv(
         request,
         requested_revision=revision,
         requested_gate_revision=gate_revision,
+        retrospective=retrospective,
         zone_id=zone_id,
         direction=direction,
         trip_status=trip_status,

@@ -117,6 +117,7 @@ class LiveOperationalAnalysis:
             gates=gates,
             revision=revision,
             clock=self.clock_name,
+            evaluation_mode="live_incremental",
             series_limit=MAX_JSON_SERIES,
             max_track_history=MAX_JSON_TRACKS,
         )
@@ -130,6 +131,7 @@ class LiveOperationalAnalysis:
                     gates=None,
                     revision=self.revision,
                     clock=self.clock_name,
+                    evaluation_mode="live_incremental",
                     series_limit=MAX_JSON_SERIES,
                     max_track_history=MAX_JSON_TRACKS,
                 ).snapshot(include_active=True)

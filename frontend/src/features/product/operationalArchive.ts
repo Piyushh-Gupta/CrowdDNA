@@ -29,6 +29,24 @@ export interface OperationalTelemetry {
   heatmaps?: HeatmapGrids;
 }
 
+export interface GateRevisionHistoryEntry {
+  revision: number | null;
+  gate_revision?: number | null;
+  updated_at?: number;
+  author?: string;
+  entry_ids: string[];
+  midpoint_ids: string[];
+  exit_ids: string[];
+}
+
+export interface OperationalSnapshotHistory {
+  active?: GeometryRevision;
+  revisions?: GeometryRevision[];
+  gate_revisions?: GateRevisionHistoryEntry[];
+  runs?: OperationalTelemetry['run'][];
+  incidents?: Incident[];
+}
+
 export const operationalPath = (artifact: Artifact) => `/api/operations/${artifact.kind}/${encodeURIComponent(artifact.id)}`;
 export const incidentPath = (row: Incident) => operationalPath({ kind: row.kind, id: row.artifact }) + '/incidents/' + row.id;
 export const incidentEvidence = (row: Incident) => buildUrl(incidentPath(row) + '/evidence');
@@ -42,6 +60,10 @@ export async function operationalPut<T>(path: string, payload: object | Blob) {
 
 export function readTelemetry(path: string, signal: AbortSignal) {
   return apiClient.get<OperationalTelemetry>(path + '/telemetry', signal);
+}
+
+export function readSnapshotHistory(path: string, signal: AbortSignal) {
+  return apiClient.get<OperationalSnapshotHistory>(path + '?history=true', signal);
 }
 
 export async function frameEvidence(jpeg: string) {

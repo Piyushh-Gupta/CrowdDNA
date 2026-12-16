@@ -127,6 +127,49 @@ def test_extreme_gap_chart_aggregation_preserves_unsupported_intervals() -> None
         # Never claim continuous transitions immediately after an invalid bucket
         if i > 0 and not series[i - 1]["valid"] and pt["valid"]:
             assert pt["contiguous"] is False
+        # Homogeneous buckets must actually span only one epoch and one revision pair
+        if pt.get("homogeneous", True) and pt["valid"]:
+            assert len(pt.get("epochs", [pt["epoch"]])) <= 1
+            assert len(pt.get("geometry_revisions", [])) <= 1
+            assert len(pt.get("gate_revisions", [])) <= 1
+
+    # Pathological mixed-epoch + mixed-revision fragmentation (> 1,200 alternating epoch/revision changes)
+    # Must never stamp a single epoch/revision or claim homogeneous=True or contiguous=True on mixed buckets
+    acc_mixed = PassageAccumulator(shapes=[line], gates=gates, revision=2, clock="source")
+    for idx in range(1800):
+        acc_mixed.observe_frame(
+            PassageObservation(
+                ordinal=idx + 1,
+                epoch=idx + 1,  # new epoch every single observation (> MAX_JSON_SERIES=1200)
+                seconds=idx * 0.2,
+                media_us=None,
+                step=1,
+                max_gap=0.5,
+                points={1: (0.4 if idx % 2 == 0 else 0.6, 0.5)},
+                valid=True,
+                geometry_revision=1 if idx < 900 else 2,
+                gate_revision=1 if idx < 1350 else 2,
+            )
+        )
+    acc_mixed.close_active(interrupted=False)
+    mixed_series = acc_mixed.snapshot(include_active=False)["series"]
+    assert len(mixed_series) <= MAX_JSON_SERIES
+    mixed_epoch_buckets = [pt for pt in mixed_series if len(pt.get("epochs", [])) > 1]
+    assert mixed_epoch_buckets, "Pathological compression should produce mixed-epoch buckets rather than silently overflowing"
+    for pt in mixed_epoch_buckets:
+        assert pt["homogeneous"] is False
+        assert pt["mixed_epochs"] is True
+        assert pt["epoch"] is None
+        assert pt["contiguous"] is False
+    mixed_rev_buckets = [pt for pt in mixed_series if len(pt.get("geometry_revisions", [])) > 1 or len(pt.get("gate_revisions", [])) > 1]
+    for pt in mixed_rev_buckets:
+        assert pt["homogeneous"] is False
+        assert pt["mixed_revisions"] is True
+        assert pt["contiguous"] is False
+        if len(pt.get("geometry_revisions", [])) > 1:
+            assert pt["geometry_revision"] is None
+        if len(pt.get("gate_revisions", [])) > 1:
+            assert pt["gate_revision"] is None
 
 
 def test_full_revision_aware_live_to_archive_parity_multiple_cutovers(
@@ -264,19 +307,31 @@ def test_full_revision_aware_live_to_archive_parity_multiple_cutovers(
     assert arch_default["summary"]["analyzed_observations"] == live_final["summary"]["analyzed_observations"]
     assert [t["track_id"] for t in arch_default["tracks"]] == [30]
 
-    # Historical revision + gate windows reproduce each earlier cutover exactly
+    # Historical revision + gate windows reproduce each earlier cutover cleanly and are marked historical
     arch_rev1 = secured_live.get(f"/api/operations/live/{session.id}/passage?revision=1&gate_revision=1").json()
     assert arch_rev1["summary"]["forward_complete_trips"] == 1
     assert arch_rev1["summary"]["analyzed_observations"] == 4
+    assert arch_rev1["summary"]["total_recording_observations"] == 11
+    assert arch_rev1["summary"]["evaluation_mode"] == "historical_window"
+    assert arch_rev1["summary"]["retrospective"] is False
     assert [t["track_id"] for t in arch_rev1["tracks"]] == [10]
 
     arch_rev2_g1 = secured_live.get(f"/api/operations/live/{session.id}/passage?revision=2&gate_revision=1").json()
     assert arch_rev2_g1["summary"]["complete_trips"] == 0
     assert arch_rev2_g1["summary"]["total_midpoint_passages"] == 1
     assert arch_rev2_g1["summary"]["analyzed_observations"] == 3
+    assert arch_rev2_g1["summary"]["total_recording_observations"] == 11
+    assert arch_rev2_g1["summary"]["evaluation_mode"] == "historical_window"
     assert [t["track_id"] for t in arch_rev2_g1["tracks"]] == [20]
 
-    # Spatial archive frames preserve per-frame live geometry_revision tags
+    # Explicit retrospective mode evaluates all 11 observations under historical revision 1 & gate 1
+    retro_rev1 = secured_live.get(f"/api/operations/live/{session.id}/passage?revision=1&gate_revision=1&retrospective=true").json()
+    assert retro_rev1["summary"]["evaluation_mode"] == "retrospective"
+    assert retro_rev1["summary"]["retrospective"] is True
+    assert retro_rev1["summary"]["analyzed_observations"] == 11
+    assert retro_rev1["summary"]["total_recording_observations"] == 11
+
+    # Spatial archive frames preserve per-frame live geometry_revision and gate_revision tags
     from crowdflow_dna.api.spatial_archive import MediaIndex, recording_frames
     from crowdflow_dna.spatial.schemas import ImageSize
 
@@ -289,6 +344,13 @@ def test_full_revision_aware_live_to_archive_parity_multiple_cutovers(
     frames = list(frames_iter)
     assert [f["observation"]["geometry_revision"] for f in frames[:4]] == [1, 1, 1, 1]
     assert [f["observation"]["geometry_revision"] for f in frames[4:7]] == [2, 2, 2]
+    assert [f["observation"]["gate_revision"] for f in frames[:7]] == [1] * 7
+    assert [f["observation"]["gate_revision"] for f in frames[7:11]] == [2] * 4
+
+    # History snapshot exposes all immutable geometry revisions and gate revisions
+    hist = secured_live.get(f"/api/operations/live/{session.id}?history=true").json()
+    assert [r["revision"] for r in hist["revisions"]] == [1, 2]
+    assert [(g["revision"], g["gate_revision"]) for g in hist["gate_revisions"]] == [(1, 1), (2, 1), (2, 2)]
 
     # Post-stop retrospective geometry revision evaluates across the full recording while
     # preserving earlier historical live cutover windows via ?revision=1&gate_revision=1.
@@ -301,9 +363,15 @@ def test_full_revision_aware_live_to_archive_parity_multiple_cutovers(
     r_post.raise_for_status()
     retrospective = secured_live.get(f"/api/operations/live/{session.id}/passage?revision=3").json()
     assert retrospective["summary"]["revision"] == 3
+    assert retrospective["summary"]["evaluation_mode"] == "retrospective"
+    assert retrospective["summary"]["retrospective"] is True
     assert retrospective["summary"]["analyzed_observations"] == 11
+    csv_retro = secured_live.get(f"/api/operations/live/{session.id}/passage.csv?revision=3").text
+    assert "# evaluation_mode=retrospective" in csv_retro
+    assert "# retrospective=True" in csv_retro
     arch_rev1_still = secured_live.get(f"/api/operations/live/{session.id}/passage?revision=1&gate_revision=1").json()
     assert arch_rev1_still["summary"]["analyzed_observations"] == 4
+    assert arch_rev1_still["summary"]["evaluation_mode"] == "historical_window"
 
 
 def test_cache_invalidation_on_recording_deletion(

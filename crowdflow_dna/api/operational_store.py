@@ -460,13 +460,27 @@ class OperationalStore:
                 "SELECT revision,created_at,author,shapes FROM ops_revisions WHERE kind=? AND artifact=? ORDER BY revision",
                 (kind, artifact),
             )]
+            gate_revisions = [
+                self._gate_entry(row[0], row[1:])
+                for row in db.execute(
+                    "SELECT revision,gate_revision,created_at,author,gates FROM ops_passage_gate_history "
+                    "WHERE kind=? AND artifact=? ORDER BY revision ASC, gate_revision ASC",
+                    (kind, artifact),
+                )
+            ]
             runs = [self._run(row) for row in db.execute(
                 self._run_query() + " ORDER BY ops_runs.rowid", (kind, artifact),
             )]
             incidents = [self._incident(row) for row in db.execute(
                 self._incident_query() + " AND i.kind=? AND i.artifact=? ORDER BY i.created_at", (kind, artifact),
             )]
-        return {"active": active, "revisions": revisions, "runs": runs, "incidents": incidents}
+        return {
+            "active": active,
+            "revisions": revisions,
+            "gate_revisions": gate_revisions,
+            "runs": runs,
+            "incidents": incidents,
+        }
 
     def change_incident(
         self, kind: str, artifact: str, incident: str, author: str, *,

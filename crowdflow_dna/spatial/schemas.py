@@ -107,6 +107,7 @@ class Observation(SpatialDTO):
     seconds: Seconds
     sample_step: PositiveInt
     geometry_revision: PositiveInt | None = None
+    gate_revision: PositiveInt | None = None
     valid: bool = Field(strict=True)
     tracks: tuple[ObservedFootpoint, ...] = Field(max_length=1000)
 
