@@ -16,6 +16,10 @@ MAX_FILE_SIZE_MB = 200
 MAX_DURATION_SECONDS = 300
 FRAME_SAMPLE_RATE = 3  # Process every 3rd frame (e.g., 8.33 FPS at 25 FPS)
 
+# Live Multi-Camera Admission Bounds (M9.9A)
+MAX_LIVE_SESSIONS_DEFAULT = 1
+MAX_LIVE_SESSIONS_EXPERIMENTAL_LIMIT = 2
+
 # Detection & Tracking
 DETECTOR_MODEL_PATH = "yolov8s.pt"
 DETECTOR_FALLBACK_MODEL_PATH = "yolov8n.pt"

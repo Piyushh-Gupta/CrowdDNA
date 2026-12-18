@@ -9,10 +9,12 @@ produces a List[TrackItem] for the Pipeline orchestrator, which is the
 stable handshake contract consumed by downstream modules.
 """
 
+from contextlib import contextmanager
 import logging
 import sys
+import threading
 import types
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -61,9 +63,12 @@ class _Track:
 
     _id_counter: int = 0
 
-    def __init__(self, bbox: np.ndarray) -> None:
-        _Track._id_counter += 1
-        self.track_id: int = _Track._id_counter
+    def __init__(self, bbox: np.ndarray, track_id: Optional[int] = None) -> None:
+        if track_id is None:
+            _Track._id_counter += 1
+            self.track_id = _Track._id_counter
+        else:
+            self.track_id = int(track_id)
         self.bbox: np.ndarray = bbox.copy()
         self.prev_centroid: Optional[Tuple[float, float]] = None
 
@@ -110,6 +115,7 @@ class ByteTracker:
         self._iou_threshold: float = float(config.IOU_THRESHOLD)
         self._active_tracks: Dict[int, _Track] = {}
         self._velocity_initialized_ids: Set[int] = set()
+        self._next_track_id: int = 0
         logger.info(
             "ByteTracker initialised (iou_threshold=%.2f)", self._iou_threshold
         )
@@ -211,7 +217,8 @@ class ByteTracker:
         by the caller (_update) after all state mutations are complete.
         """
         for box in det_boxes:
-            track = _Track(box)
+            self._next_track_id += 1
+            track = _Track(box, track_id=self._next_track_id)
             self._active_tracks[track.track_id] = track
 
     def _build_track_items(self) -> List[TrackItem]:
@@ -322,6 +329,24 @@ def _ensure_lap_module() -> None:
     sys.modules["lap"] = shim
 
 
+_ULTRALYTICS_ID_LOCK = threading.Lock()
+
+
+@contextmanager
+def _isolated_ultralytics_ids(cursor: list[int]) -> Iterator[None]:
+    """Isolate Ultralytics' global BaseTrack._count counter per tracker instance."""
+    from ultralytics.trackers.basetrack import BaseTrack
+
+    with _ULTRALYTICS_ID_LOCK:
+        saved_global = int(getattr(BaseTrack, "_count", 0))
+        BaseTrack._count = int(cursor[0])
+        try:
+            yield
+        finally:
+            cursor[0] = int(getattr(BaseTrack, "_count", 0))
+            BaseTrack._count = saved_global
+
+
 class TwoStageByteTracker:
     """Production two-stage Kalman BYTETracker (Zhang et al. ECCV 2022).
 
@@ -381,7 +406,9 @@ class TwoStageByteTracker:
             match_thresh=self.match_thresh,
             fuse_score=True,
         )
-        self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
+        self._id_cursor: list[int] = [0]
+        with _isolated_ultralytics_ids(self._id_cursor):
+            self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
         self._prev_centroids: Dict[int, Tuple[float, float]] = {}
         self._last_seen: Dict[int, int] = {}
         self._velocity_initialized_ids: Set[int] = set()
@@ -397,7 +424,9 @@ class TwoStageByteTracker:
 
     def reset(self) -> None:
         """Reset internal Kalman tracker state cleanly between independent sequences."""
-        self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
+        self._id_cursor[0] = 0
+        with _isolated_ultralytics_ids(self._id_cursor):
+            self._tracker = self._ultra_cls(self._args, frame_rate=self.frame_rate)
         self._prev_centroids.clear()
         self._last_seen.clear()
         self._velocity_initialized_ids.clear()
@@ -426,7 +455,8 @@ class TwoStageByteTracker:
     def _update(self, detections: List[BoundingBox]) -> List[TrackItem]:
         self._frame_count += 1
         adapter = _DetResultsAdapter(detections)
-        raw_tracks = self._tracker.update(adapter)
+        with _isolated_ultralytics_ids(self._id_cursor):
+            raw_tracks = self._tracker.update(adapter)
 
         items: List[TrackItem] = []
         active_tids: set[int] = set()
@@ -579,7 +609,9 @@ class BoTSORTTracker:
             gmc_method=self.gmc_method,
             fuse_score=self.fuse_score,
         )
-        self._tracker = self._bot_cls(self._args, frame_rate=self.frame_rate)
+        self._id_cursor: list[int] = [0]
+        with _isolated_ultralytics_ids(self._id_cursor):
+            self._tracker = self._bot_cls(self._args, frame_rate=self.frame_rate)
         self._prev_centroids: Dict[int, Tuple[float, float]] = {}
         self._velocity_initialized_ids: Set[int] = set()
         logger.info(
@@ -593,8 +625,10 @@ class BoTSORTTracker:
         )
 
     def reset(self) -> None:
-        """Reset internal BoT-SORT tracker state cleanly between sequences."""
-        self._tracker = self._bot_cls(self._args, frame_rate=self.frame_rate)
+        """Reset internal BoT-SORT tracker state cleanly between independent sequences."""
+        self._id_cursor[0] = 0
+        with _isolated_ultralytics_ids(self._id_cursor):
+            self._tracker = self._bot_cls(self._args, frame_rate=self.frame_rate)
         self._prev_centroids.clear()
         self._velocity_initialized_ids.clear()
 
@@ -620,7 +654,8 @@ class BoTSORTTracker:
         """Update tracker with current frame detections and return TrackItem list."""
         try:
             adapter = _DetResultsAdapter(detections)
-            raw_tracks = self._tracker.update(adapter, img=img)
+            with _isolated_ultralytics_ids(self._id_cursor):
+                raw_tracks = self._tracker.update(adapter, img=img)
             items: List[TrackItem] = []
             self._velocity_initialized_ids.clear()
             for row in raw_tracks:

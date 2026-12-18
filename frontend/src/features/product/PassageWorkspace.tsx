@@ -90,23 +90,37 @@ export function PassageWorkspace({
   const manualSelection = useMemo(() => {
     if (windowChoice === 'follow') return null;
     const [rStr, gStr] = windowChoice.split(':');
+    const rev = rStr ? Number(rStr) : null;
+    if (gStr === 'unconfigured' || gStr === '') {
+      return { rev, gateRev: null, gateUnconfigured: true };
+    }
     return {
-      rev: rStr ? Number(rStr) : null,
+      rev,
       gateRev: gStr ? Number(gStr) : null,
+      gateUnconfigured: false,
     };
   }, [windowChoice]);
 
   const queryRevision = !liveActive && artifactKind === 'live'
     ? (manualSelection ? manualSelection.rev : (observationRevision ?? null))
     : null;
-  const queryGateRevision = !liveActive && artifactKind === 'live'
+  const queryGateUnconfigured = !liveActive && artifactKind === 'live'
+    ? (manualSelection
+      ? manualSelection.gateUnconfigured
+      : (observationRevision != null && observationGateRevision == null))
+    : false;
+  const queryGateRevision = !liveActive && artifactKind === 'live' && !queryGateUnconfigured
     ? (manualSelection ? manualSelection.gateRev : (observationRevision != null ? (observationGateRevision ?? null) : null))
     : null;
   const queryRetrospective = !liveActive && retrospectiveMode;
+  const historicalFollowUnresolved =
+    !liveActive && artifactKind === 'live' && !manualSelection && !queryRetrospective && observationRevision == null;
 
   useEffect(() => {
     setWindowChoice('follow');
     setRetrospectiveMode(false);
+    setReport(null);
+    setError('');
   }, [artifactKind, artifactId]);
 
   useEffect(() => {
@@ -118,16 +132,35 @@ export function PassageWorkspace({
 
   useEffect(() => {
     if (!telemetryReady) return;
+    if (historicalFollowUnresolved) {
+      abortRef.current?.abort();
+      setLoading(false);
+      setReport(null);
+      setDraftGates({ revision: null, gate_revision: null, entry_ids: [], midpoint_ids: [], exit_ids: [] });
+      setError('');
+      return;
+    }
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    if (!liveActive) setLoading(true);
+    if (!liveActive) {
+      setLoading(true);
+      setReport(null);
+      setDraftGates({
+        revision: queryRevision ?? null,
+        gate_revision: queryGateRevision ?? null,
+        entry_ids: [],
+        midpoint_ids: [],
+        exit_ids: [],
+      });
+    }
     setError('');
     fetchPassageReport(
       { kind: artifactKind, id: artifactId },
       {
         revision: queryRevision,
         gateRevision: queryGateRevision,
+        gateUnconfigured: queryGateUnconfigured,
         retrospective: queryRetrospective,
         zoneId,
         direction,
@@ -146,13 +179,23 @@ export function PassageWorkspace({
       })
       .catch(cause => {
         if (controller.signal.aborted) return;
+        if (!liveActive) {
+          setReport(null);
+          setDraftGates({
+            revision: queryRevision ?? null,
+            gate_revision: queryGateRevision ?? null,
+            entry_ids: [],
+            midpoint_ids: [],
+            exit_ids: [],
+          });
+        }
         setError(cause instanceof Error ? cause.message : 'Passage analytics could not be loaded.');
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [artifactKind, artifactId, revision, queryRevision, queryGateRevision, queryRetrospective, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
+  }, [artifactKind, artifactId, revision, queryRevision, queryGateRevision, queryGateUnconfigured, queryRetrospective, historicalFollowUnresolved, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
 
   const series = report?.series ?? EMPTY_SERIES;
   const maxOccupancy = useMemo(
@@ -242,16 +285,22 @@ export function PassageWorkspace({
     onSeek(seekUs / 1e6);
   }
 
-  const evaluatedRevision = summary?.revision ?? queryRevision ?? revision ?? null;
-  const activeRevisionShapes = useMemo(
-    () => (revisions?.find(item => item.revision === evaluatedRevision)?.shapes ?? shapes),
-    [revisions, evaluatedRevision, shapes],
-  );
+  const evaluatedRevision = !liveActive && artifactKind === 'live'
+    ? (summary?.revision ?? queryRevision ?? null)
+    : (summary?.revision ?? queryRevision ?? revision ?? null);
+  const activeRevisionShapes = useMemo(() => {
+    if (!liveActive && artifactKind === 'live') {
+      if (evaluatedRevision == null) return [];
+      return revisions?.find(item => item.revision === evaluatedRevision)?.shapes ?? [];
+    }
+    return revisions?.find(item => item.revision === evaluatedRevision)?.shapes ?? shapes;
+  }, [liveActive, artifactKind, revisions, evaluatedRevision, shapes]);
   const lineShapes = activeRevisionShapes.filter(shape => shape.kind === 'line');
   const exportFilters: PassageFilters = {
     ...filters,
     revision: queryRevision ?? undefined,
     gateRevision: queryGateRevision ?? undefined,
+    gateUnconfigured: queryGateUnconfigured || undefined,
     retrospective: queryRetrospective || undefined,
   };
   const exportHref = passageCsvUrl(artifact, exportFilters);
@@ -264,19 +313,18 @@ export function PassageWorkspace({
     const out: Array<{ key: string; label: string }> = [];
     for (const rev of revisions) {
       const gatesForRev = gateRevisions?.filter(g => g.revision === rev.revision) ?? [];
-      if (!gatesForRev.length) {
-        out.push({ key: `${rev.revision}:`, label: `Geometry rev ${rev.revision}` });
-      } else {
-        for (const g of gatesForRev) {
-          out.push({
-            key: `${rev.revision}:${g.gate_revision ?? 1}`,
-            label: `Geometry rev ${rev.revision} · Gate rev ${g.gate_revision ?? 1}`,
-          });
-        }
+      if (!gatesForRev.length || (observationRevision === rev.revision && observationGateRevision == null)) {
+        out.push({ key: `${rev.revision}:unconfigured`, label: `Geometry rev ${rev.revision} · Pre-gate / No gates` });
+      }
+      for (const g of gatesForRev) {
+        out.push({
+          key: `${rev.revision}:${g.gate_revision ?? 1}`,
+          label: `Geometry rev ${rev.revision} · Gate rev ${g.gate_revision ?? 1}`,
+        });
       }
     }
     return out;
-  }, [revisions, gateRevisions]);
+  }, [revisions, gateRevisions, observationRevision, observationGateRevision]);
 
   return (
     <section className="m98d-workspace" aria-label="Spatial passage intelligence">
@@ -284,13 +332,15 @@ export function PassageWorkspace({
         <div>
           <h3>Spatial &amp; Passage Intelligence</h3>
           <p className="m98d-sub" data-testid="passage-provenance-summary">
-            {summary?.evaluation_mode === 'historical_window'
-              ? `Historical live measurement (${summary.analyzed_observations} of ${summary.total_recording_observations ?? summary.analyzed_observations} recording obs)`
-              : summary?.evaluation_mode === 'retrospective'
-                ? `Retrospective analysis (all ${summary.total_recording_observations ?? summary.analyzed_observations} obs re-evaluated)`
-                : liveActive
-                  ? 'Live incremental evaluation from analyzed observations'
-                  : 'Derived strictly from analyzed observations'}
+            {historicalFollowUnresolved
+              ? 'Historical geometry provenance is unavailable for follow-frame selection; latest passage analytics and CSV export are withheld until you select a revision window or enable Retrospective full-recording.'
+              : summary?.evaluation_mode === 'historical_window'
+                ? `Historical live measurement (${summary.analyzed_observations} of ${summary.total_recording_observations ?? summary.analyzed_observations} recording obs)`
+                : summary?.evaluation_mode === 'retrospective'
+                  ? `Retrospective analysis (all ${summary.total_recording_observations ?? summary.analyzed_observations} obs re-evaluated)`
+                  : liveActive
+                    ? 'Live incremental evaluation from analyzed observations'
+                    : 'Derived strictly from analyzed observations'}
             {summary ? ` · Clock: ${summary.clock}` : ''}
             {summary?.revision ? ` · Geometry rev ${summary.revision}` : ''}
             {summary?.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ''}
@@ -298,18 +348,20 @@ export function PassageWorkspace({
           </p>
         </div>
         <div className="m98d-actions">
-          {!liveActive && artifactKind === 'live' && windowChoices.length > 0 && (
+          {!liveActive && artifactKind === 'live' && (
             <>
-              <select
-                aria-label="Passage revision window"
-                value={windowChoice}
-                onChange={event => setWindowChoice(event.target.value)}
-              >
-                <option value="follow">Follow frame revision{observationRevision ? ` (rev ${observationRevision}${observationGateRevision ? ` · gate ${observationGateRevision}` : ''})` : ''}</option>
-                {windowChoices.map(item => (
-                  <option key={item.key} value={item.key}>{item.label}</option>
-                ))}
-              </select>
+              {windowChoices.length > 0 && (
+                <select
+                  aria-label="Passage revision window"
+                  value={windowChoice}
+                  onChange={event => setWindowChoice(event.target.value)}
+                >
+                  <option value="follow">Follow frame revision{observationRevision ? ` (rev ${observationRevision}${observationGateRevision ? ` · gate ${observationGateRevision}` : ' · pre-gate'})` : ' (provenance unavailable)'}</option>
+                  {windowChoices.map(item => (
+                    <option key={item.key} value={item.key}>{item.label}</option>
+                  ))}
+                </select>
+              )}
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px' }}>
                 <input
                   type="checkbox"
@@ -343,13 +395,24 @@ export function PassageWorkspace({
               ? `Peak passage (${summary.peak_passage_time_s.toFixed(1)}s)`
               : 'Peak passage'}
           </button>
-          <a
-            className="btn btn-primary btn-sm"
-            href={exportHref}
-            download={`crowddna-${artifact.kind}-${artifact.id}-passage.csv`}
-          >
-            Export Passage CSV
-          </a>
+          {historicalFollowUnresolved ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled
+              title="Authoritative historical geometry provenance is unavailable; select a revision window or retrospective mode to export CSV."
+            >
+              Export Passage CSV
+            </button>
+          ) : (
+            <a
+              className="btn btn-primary btn-sm"
+              href={exportHref}
+              download={`crowddna-${artifact.kind}-${artifact.id}-passage.csv`}
+            >
+              Export Passage CSV
+            </a>
+          )}
         </div>
       </div>
 

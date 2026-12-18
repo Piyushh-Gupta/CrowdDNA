@@ -6,6 +6,7 @@ Tracking module.
 """
 
 import logging
+import threading
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -35,6 +36,7 @@ BoundingBox = Tuple[float, float, float, float, float, int]
 # COCO class index for "person". Detections with any other class_id are
 # discarded by this module and never passed downstream.
 _PERSON_CLASS_ID: int = 0
+_TORCH_LOAD_LOCK = threading.Lock()
 
 
 class Yolov8Detector:
@@ -103,23 +105,25 @@ class Yolov8Detector:
         self.model_path: str = str(model_path)
 
         # PyTorch defaults to weights_only=True which breaks older YOLO weights.
-        # We temporarily wrap torch.load to force weights_only=False.
-        _original_load = torch.load
-
-        def _safe_load(*args, **kwargs):
-            if "weights_only" not in kwargs:
-                kwargs["weights_only"] = False
-            return _original_load(*args, **kwargs)
-
+        # Guard the temporary torch.load wrapper under a lock for concurrent startup.
         try:
-            torch.load = _safe_load
-            self._model: YOLO = YOLO(model_path)
+            with _TORCH_LOAD_LOCK:
+                _original_load = torch.load
+
+                def _safe_load(*args, **kwargs):
+                    if "weights_only" not in kwargs:
+                        kwargs["weights_only"] = False
+                    return _original_load(*args, **kwargs)
+
+                try:
+                    torch.load = _safe_load
+                    self._model: YOLO = YOLO(model_path)
+                finally:
+                    torch.load = _original_load
         except Exception as exc:
             raise ModelInferenceError(
                 f"Failed to load YOLO model from '{model_path}': {exc}"
             ) from exc
-        finally:
-            torch.load = _original_load
 
         logger.info(
             "Yolov8Detector initialised with model=%s, imgsz=%d, conf=%.2f, nms_iou=%.2f, max_det=%d, device=%s",
