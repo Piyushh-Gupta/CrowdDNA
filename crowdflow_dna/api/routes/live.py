@@ -216,39 +216,99 @@ def list_sessions(request: Request) -> list[dict[str, Any]]:
     return [{**record, "observation": None, "events": []} for record in ordered]
 
 
+def _allocate_session_locked(
+    settings: SessionConfig,
+    source: Source,
+    *,
+    owner_username: str,
+    actor_username: str,
+    camera_id: str | None = None,
+) -> LiveSession:
+    if len(_sessions) >= 16:
+        removable = next(
+            (key for key, item in _sessions.items()
+             if item.snapshot(include_frame=False)["state"] in {"completed", "stopped", "failed"}),
+            None,
+        )
+        if removable is None:
+            raise HTTPException(429, "Live session limit reached.")
+        del _sessions[removable]
+    reserved = sum(
+        item.settings.recording and not item.recording_root.exists() for item in _sessions.values()
+    )
+    if settings.recording and sum(1 for p in _root().glob("*") if p.is_dir()) + reserved >= 16:
+        raise HTTPException(409, "Local recording limit reached.")
+    if settings.recording:
+        try:
+            check_storage((reserved + 1) * 256 * 1024**2)
+        except StorageLimitError as error:
+            raise HTTPException(507, str(error)) from None
+    item = LiveSession(settings, source, _root(), camera_id=camera_id)
+    store = security_store()
+    store.claim("live", item.id, owner_username)
+    item.operational_analysis = LiveOperationalAnalysis(store.operations, item.id)
+    store.audit("live_session_created", actor_username, item.id)
+    _sessions[item.id] = item
+    return item
+
+
 @router.post("/sessions", status_code=201)
 def create_session(settings: SessionConfig, request: Request) -> dict[str, Any]:
     """Create a stopped session for an enrolled input."""
     _require_local(request)
     source = _source(settings.source_id)
+    identity = actor(request)
     with _lock:
-        if len(_sessions) >= 16:
-            removable = next(
-                (key for key, item in _sessions.items()
-                 if item.snapshot(include_frame=False)["state"] in {"completed", "stopped", "failed"}),
-                None,
-            )
-            if removable is None:
-                raise HTTPException(429, "Live session limit reached.")
-            del _sessions[removable]
-        reserved = sum(
-            item.settings.recording and not item.recording_root.exists() for item in _sessions.values()
+        item = _allocate_session_locked(
+            settings, source, owner_username=identity.username, actor_username=identity.username,
         )
-        if settings.recording and sum(1 for p in _root().glob("*") if p.is_dir()) + reserved >= 16:
-            raise HTTPException(409, "Local recording limit reached.")
-        if settings.recording:
-            try:
-                check_storage((reserved + 1) * 256 * 1024**2)
-            except StorageLimitError as error:
-                raise HTTPException(507, str(error)) from None
-        item = LiveSession(settings, source, _root())
-        identity = actor(request)
-        store = security_store()
-        store.claim("live", item.id, identity.username)
-        item.operational_analysis = LiveOperationalAnalysis(store.operations, item.id)
-        store.audit("live_session_created", identity.username, item.id)
-        _sessions[item.id] = item
     return item.snapshot(include_frame=False)
+
+
+def start_session_for_camera(
+    settings: SessionConfig,
+    *,
+    owner_username: str,
+    actor_username: str,
+    camera_id: str,
+) -> LiveSession:
+    """Create and immediately start a bounded live session bound to a persistent camera."""
+    source = _source(settings.source_id)
+    with _lock:
+        item = _allocate_session_locked(
+            settings, source, owner_username=owner_username, actor_username=actor_username, camera_id=camera_id,
+        )
+        try:
+            item.start()
+        except ValueError as exc:
+            _sessions.pop(item.id, None)
+            security_store().remove_artifact("live", item.id, actor_username, "live_session_start_rejected")
+            raise HTTPException(409, str(exc)) from None
+        return item
+
+
+def camera_session_snapshot(camera_id: str, last_session_id: str | None = None) -> tuple[LiveSession | None, dict[str, Any] | None]:
+    """Return active LiveSession (if any) and latest snapshot on memory or disk for camera_id."""
+    active_states = {"connecting", "streaming", "reconnecting", "paused", "stopping"}
+    with _lock:
+        matches: list[tuple[LiveSession, dict[str, Any]]] = []
+        for item in _sessions.values():
+            if item.camera_id == camera_id or (last_session_id and item.id == last_session_id):
+                matches.append((item, item.snapshot(include_frame=False)))
+    if matches:
+        for item, snap in matches:
+            if snap["state"] in active_states:
+                return item, snap
+        _, latest = max(matches, key=lambda pair: pair[1]["created_at"])
+        return None, latest
+    if last_session_id:
+        try:
+            path = _recording(UUID(last_session_id)) / "session.json"
+            if path.is_file():
+                return None, json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError, HTTPException):
+            return None, None
+    return None, None
 
 
 @router.get("/sessions/{session_id}")

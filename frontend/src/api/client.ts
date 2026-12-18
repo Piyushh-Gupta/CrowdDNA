@@ -84,6 +84,21 @@ export async function del<T = unknown>(path: string, signal?: AbortSignal): Prom
   return withRetry(() => fetch(url, config).then((res) => responseInterceptor<T>(res)), 1, false);
 }
 
+/**
+ * Perform an HTTP PATCH request.
+ */
+export async function patch<T = unknown>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
+  const url = buildUrl(path);
+  const headers: Record<string, string> = {};
+  let body: BodyInit | undefined;
+  if (data !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(data);
+  }
+  const config = requestInterceptor({ method: 'PATCH', headers, body, signal });
+  return withRetry(() => fetch(url, config).then((res) => responseInterceptor<T>(res)), 1, false);
+}
+
 // ============================================================================
 // System API
 // ============================================================================
@@ -351,6 +366,7 @@ export const apiClient = {
   buildUrl,
   get,
   post,
+  patch,
   delete: del,
   getHealth,
   getLive,
