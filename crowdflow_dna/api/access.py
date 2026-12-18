@@ -201,7 +201,7 @@ class AccessBoundary:
                 if path.startswith("/api/admin") and identity.role != "admin":
                     await deny(403, "Administrator access required.")
                     return
-                if path == "/system/diagnostics" and identity.role == "viewer":
+                if path in {"/system/diagnostics", "/api/live/diagnostics"} and identity.role == "viewer":
                     await deny(403, "Operator access required.")
                     return
                 if method not in _SAFE and not websocket and not path.startswith("/api/auth/") and identity.role == "viewer":

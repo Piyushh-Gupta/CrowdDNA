@@ -60,13 +60,72 @@ export interface LiveSnapshot {
   metrics: {
     captured_frames?: number; analyzed_frames?: number; analyzed_fps?: number; dropped_frames?: number;
     receipt_fps?: number; effective_interval?: number; rss_mib?: number; vram_mib?: number;
-    sampling_skips?: number; expired_before_analysis?: number;
+    vram_reserved_mib?: number | null; cpu_pct?: number | null; gpu_utilization_pct?: number | null;
+    inference_ms?: number | null; scheduler_wait_ms?: number | null;
+    sampling_skips?: number; expired_before_analysis?: number; overwritten_before_analysis?: number;
   };
   observation: Measurement | null;
   events: LiveEvent[];
   recording: { enabled: boolean; exports_ready: boolean; dropped: number; limited_reason?: string };
 }
 
+export interface LiveAdmissionDiagnostics {
+  mode: 'single_stream' | 'experimental_two_stream';
+  configured_max_live_sessions: number;
+  experimental_limit: number;
+  config_error?: string | null;
+  active_live_sessions: number;
+  available_live_slots: number;
+  offline_active: number;
+  offline_excluded: boolean;
+  rejected_live: number;
+  rejected_offline: number;
+  last_rejection_reason?: string | null;
+}
+
+export interface LiveDiagnosticsResponse {
+  admission: LiveAdmissionDiagnostics;
+  scheduler: {
+    max_concurrent: number;
+    active: number;
+    queue_depth: number;
+    max_queue_depth: number;
+    turns_completed: number;
+    avg_wait_ms: number;
+    max_wait_ms: number;
+    last_wait_ms: number;
+  };
+  resources: {
+    rss_mib: number | null;
+    system_ram_used_mib: number | null;
+    system_ram_total_mib: number | null;
+    cpu_pct: number | null;
+    gpu_supported: boolean;
+    vram_mib: number | null;
+    vram_allocated_mib: number | null;
+    vram_reserved_mib: number | null;
+    vram_total_mib: number | null;
+    gpu_utilization_pct: number | null;
+  };
+  sessions: Array<{
+    id: string;
+    state: string;
+    source: LiveSource;
+    counting_mode: string;
+    sampling: string;
+    source_fps?: number | null;
+    analyzed_fps?: number | null;
+    receipt_fps?: number | null;
+    dropped_frames?: number | null;
+    fresh: boolean;
+    age_ms?: number | null;
+    latency_ms?: number | null;
+    inference_ms?: number | null;
+    scheduler_wait_ms?: number | null;
+  }>;
+}
+
 export const endpoint = '/api/live';
 export const loadLiveSessions = (signal?: AbortSignal) => apiClient.get<LiveSnapshot[]>(endpoint + '/sessions', signal);
+export const loadLiveDiagnostics = (signal?: AbortSignal) => apiClient.get<LiveDiagnosticsResponse>(endpoint + '/diagnostics', signal);
 export const sessionPath = (id: string) => endpoint + '/sessions/' + encodeURIComponent(id);

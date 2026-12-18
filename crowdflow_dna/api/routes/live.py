@@ -30,15 +30,40 @@ from crowdflow_dna.intelligence.pdf_report import render_diagnostic_pdf
 from crowdflow_dna.intelligence.schemas import CombinedDiagnosticReport
 from crowdflow_dna.live.admission import inference_admission
 from crowdflow_dna.live.recording import Recorder
+from crowdflow_dna.live.scheduler import inference_scheduler
 from crowdflow_dna.live.schemas import SessionConfig
-from crowdflow_dna.live.session import LiveSession
+from crowdflow_dna.live.session import LiveSession, probe_runtime_resources
 from crowdflow_dna.live.sources import Source, available_sources
 
 router = APIRouter(prefix="/api/live", tags=["Live monitoring"])
 _sessions: dict[str, LiveSession] = {}
 _lock = threading.RLock()
-_subscribers = threading.BoundedSemaphore(4)
+_active_ws_per_session: dict[str, int] = {}
+_active_ws_total = 0
 _video_export = threading.Lock()
+
+
+def _acquire_ws(sid: str) -> bool:
+    global _active_ws_total
+    with _lock:
+        per_session = _active_ws_per_session.get(sid, 0)
+        global_cap = 4 * inference_admission.max_live
+        if per_session >= 4 or _active_ws_total >= global_cap:
+            return False
+        _active_ws_per_session[sid] = per_session + 1
+        _active_ws_total += 1
+        return True
+
+
+def _release_ws(sid: str) -> None:
+    global _active_ws_total
+    with _lock:
+        per_session = _active_ws_per_session.get(sid, 0)
+        if per_session <= 1:
+            _active_ws_per_session.pop(sid, None)
+        else:
+            _active_ws_per_session[sid] = per_session - 1
+        _active_ws_total = max(0, _active_ws_total - 1)
 
 
 def _is_local(peer: str | None, host: str, origin: str | None) -> bool:
@@ -108,6 +133,65 @@ def list_sources(request: Request) -> list[dict[str, str]]:
         return [source.public() for source in available_sources().values()]
     except ValueError as exc:
         raise HTTPException(503, str(exc)) from None
+
+
+@router.get("/diagnostics")
+def live_diagnostics(request: Request) -> dict[str, Any]:
+    """Return authorized aggregate admission, scheduler, hardware, and visible per-session diagnostics."""
+    _require_local(request)
+    identity = actor(request)
+    if identity.role == "viewer":
+        raise HTTPException(403, "Operator access required.")
+
+    visible = security_store().visible(identity, "live")
+    with _lock:
+        sessions_copy = [(key, value) for key, value in _sessions.items() if key in visible]
+
+    session_rows: list[dict[str, Any]] = []
+    for _, item in sessions_copy:
+        snap = item.snapshot(include_frame=False)
+        metrics = snap.get("metrics") or {}
+        obs = snap.get("observation") or {}
+        meta = snap.get("metadata") or {}
+        rec = snap.get("recording") or {}
+        session_rows.append(
+            {
+                "id": snap["id"],
+                "state": snap["state"],
+                "created_at": snap["created_at"],
+                "source": snap["source"],
+                "counting_mode": snap["config"]["counting_mode"],
+                "sampling": snap["config"]["sampling"],
+                "source_fps": meta.get("source_fps"),
+                "analyzed_fps": metrics.get("analyzed_fps"),
+                "receipt_fps": metrics.get("receipt_fps"),
+                "captured_frames": metrics.get("captured_frames"),
+                "analyzed_frames": metrics.get("analyzed_frames"),
+                "dropped_frames": metrics.get("dropped_frames"),
+                "overwritten_before_analysis": metrics.get("overwritten_before_analysis"),
+                "expired_before_analysis": metrics.get("expired_before_analysis"),
+                "fresh": bool(obs.get("fresh")) if obs else False,
+                "age_ms": obs.get("age_ms") if obs else None,
+                "latency_ms": obs.get("latency_ms") if obs else None,
+                "inference_ms": metrics.get("inference_ms"),
+                "scheduler_wait_ms": metrics.get("scheduler_wait_ms"),
+                "rss_mib": metrics.get("rss_mib"),
+                "cpu_pct": metrics.get("cpu_pct"),
+                "vram_mib": metrics.get("vram_mib"),
+                "vram_reserved_mib": metrics.get("vram_reserved_mib"),
+                "gpu_utilization_pct": metrics.get("gpu_utilization_pct"),
+                "recording_enabled": rec.get("enabled", False),
+                "recording_dropped": rec.get("dropped", 0),
+            }
+        )
+    session_rows.sort(key=lambda row: row["created_at"], reverse=True)
+
+    return {
+        "admission": inference_admission.snapshot(),
+        "scheduler": inference_scheduler.snapshot(),
+        "resources": probe_runtime_resources(),
+        "sessions": session_rows,
+    }
 
 
 @router.get("/sessions")
@@ -231,9 +315,10 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
                      socket.headers.get("origin")):
         await socket.close(code=1008)
         return
+    sid = str(session_id)
     with _lock:
-        item = _sessions.get(str(session_id))
-    if item is None or not _subscribers.acquire(blocking=False):
+        item = _sessions.get(sid)
+    if item is None or not _acquire_ws(sid):
         await socket.close(code=1013)
         return
     notify = asyncio.Event()
@@ -297,7 +382,7 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
                 await recv_task
             except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError, OSError):
                 pass
-        _subscribers.release()
+        _release_ws(sid)
 
 
 def _stream_record(path: Path, operations: dict[str, Any]) -> Iterator[str]:
@@ -420,8 +505,10 @@ def delete_recording(session_id: UUID, request: Request) -> Response:
 
 
 def stop_live_sessions() -> None:
-    """Terminate live capture during local API shutdown."""
+    """Terminate all active live sessions concurrently during local API shutdown."""
     with _lock:
         sessions = list(_sessions.values())
+    for session in sessions:
+        session.stop(wait=0)
     for session in sessions:
         session.stop(wait=5)

@@ -242,11 +242,16 @@ export function PassageWorkspace({
     onSeek(seekUs / 1e6);
   }
 
-  const evaluatedRevision = summary?.revision ?? queryRevision ?? revision ?? null;
-  const activeRevisionShapes = useMemo(
-    () => (revisions?.find(item => item.revision === evaluatedRevision)?.shapes ?? shapes),
-    [revisions, evaluatedRevision, shapes],
-  );
+  const evaluatedRevision = !liveActive && artifactKind === 'live'
+    ? (summary?.revision ?? queryRevision ?? null)
+    : (summary?.revision ?? queryRevision ?? revision ?? null);
+  const activeRevisionShapes = useMemo(() => {
+    if (!liveActive && artifactKind === 'live') {
+      if (evaluatedRevision == null) return [];
+      return revisions?.find(item => item.revision === evaluatedRevision)?.shapes ?? [];
+    }
+    return revisions?.find(item => item.revision === evaluatedRevision)?.shapes ?? shapes;
+  }, [liveActive, artifactKind, revisions, evaluatedRevision, shapes]);
   const lineShapes = activeRevisionShapes.filter(shape => shape.kind === 'line');
   const exportFilters: PassageFilters = {
     ...filters,

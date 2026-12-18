@@ -5,9 +5,10 @@ import { apiClient, buildUrl } from '../../../api/client';
 import type { CombinedDiagnosticReport } from '../../../api/types';
 import { SubBar } from '../../../components/layout/SubBar';
 import { MetricCard } from '../../../components/ui/MetricCard';
-import { endpoint, loadLiveSessions, sessionPath, type LiveSnapshot, type LiveSource, type Measurement } from '../api';
+import { endpoint, loadLiveDiagnostics, loadLiveSessions, sessionPath, type LiveDiagnosticsResponse, type LiveSnapshot, type LiveSource, type Measurement } from '../api';
 import { LiveRecordingList } from '../components/LiveRecordingList';
 import { ObservationStage } from '../../product/ObservationStage';
+import { resolveHistoricalOverlays } from '../../product/historicalOverlays';
 import {
   operationalPath,
   readSnapshotHistory,
@@ -108,6 +109,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   const [cooldown, setCooldown] = useState(15);
   const [current, setCurrent] = useState<LiveSnapshot | null>(null);
   const [history, setHistory] = useState<LiveSnapshot[]>([]);
+  const [liveDiag, setLiveDiag] = useState<LiveDiagnosticsResponse | null>(null);
   const [observations, setObservations] = useState<Measurement[]>([]);
   const [frame, setFrame] = useState<Measurement | null>(null);
   const [archivedReport, setArchivedReport] = useState<CombinedDiagnosticReport | null>(null);
@@ -137,8 +139,11 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
         setCurrent((prior) => prior ?? sessions.find((session) => activeStates.has(session.state)) ?? null);
       }
     }).catch(() => {});
+    if (!viewer) {
+      loadLiveDiagnostics(controller.signal).then(d => { if (d?.admission) setLiveDiag(d); }).catch(() => {});
+    }
     return () => controller.abort();
-  }, [archivedId, sourceKind, sourceRefresh]);
+  }, [archivedId, sourceKind, sourceRefresh, viewer]);
 
   const completedArchiveId = current && !activeStates.has(current.state) && current.recording.exports_ready
     ? current.id : null;
@@ -243,23 +248,24 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   const archivedSelection = archiveFrame?.id === current?.id ? archiveFrame?.frame : undefined;
   const observedGeoRev = archivedPlayback ? (archivedSelection?.observation.geometry_revision ?? null) : null;
   const observedGateRev = archivedPlayback ? (archivedSelection?.observation.gate_revision ?? null) : null;
-  const overlayRevision = observedGeoRev ?? telemetry.active?.revision ?? null;
-  const overlayShapes = useMemo(() => {
-    if (archivedPlayback && overlayRevision != null && opsHistory?.revisions?.length) {
-      const matched = opsHistory.revisions.find(item => item.revision === overlayRevision);
-      if (matched) return matched.shapes;
-    }
-    return telemetry.active?.shapes;
-  }, [archivedPlayback, overlayRevision, opsHistory?.revisions, telemetry.active?.shapes]);
-  const overlayGates = useMemo(() => {
-    if (archivedPlayback && overlayRevision != null && opsHistory?.gate_revisions?.length) {
-      const matched = opsHistory.gate_revisions.find(
-        item => item.revision === overlayRevision && (observedGateRev == null || item.gate_revision === observedGateRev),
-      );
-      if (matched) return matched;
-    }
-    return gates;
-  }, [archivedPlayback, overlayRevision, observedGateRev, opsHistory?.gate_revisions, gates]);
+  const {
+    overlayRevision,
+    shapes: overlayShapes,
+    gates: overlayGates,
+    missingGeometryRevision,
+    missingGateRevision,
+  } = useMemo(
+    () =>
+      resolveHistoricalOverlays({
+        archivedPlayback,
+        archivedSelection,
+        opsHistory,
+        activeRevision: telemetry.active?.revision,
+        activeShapes: telemetry.active?.shapes,
+        activeGates: gates,
+      }),
+    [archivedPlayback, archivedSelection, opsHistory, telemetry.active?.revision, telemetry.active?.shapes, gates],
+  );
   const overlayIncidents = useMemo(
     () => (archivedPlayback && opsHistory?.incidents ? opsHistory.incidents : telemetry.incidents),
     [archivedPlayback, opsHistory?.incidents, telemetry.incidents],
@@ -420,7 +426,14 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           <p>Flow Alignment Order {data?.window?.mean_flow_order_param?.toFixed(2) ?? '—'} · BBox union coverage {data?.regions[0]?.bbox_union_coverage_proxy != null ? (100 * data.regions[0].bbox_union_coverage_proxy).toFixed(1) + '%' : '—'}</p>
           <p>{data?.density_mode === 'PHYSICAL' ? `${data.physical_density_m2 ?? '—'} pedestrians/m²` : 'Image-space measurements · physical calibration required'}</p>
           <p className="live-muted">Analyzed {current?.metrics.analyzed_fps ?? '—'} FPS · capture {current?.metrics.receipt_fps ?? '—'} FPS · interval {current?.metrics.effective_interval ?? '—'} · planned skips {current?.metrics.sampling_skips ?? '—'} · overload drops {overwritten} · expired {expired ?? '—'}</p>
-          <p className="live-muted">Capture to result {frame?.latency_ms ?? '—'} ms · freshness {fresh ? `${age?.toFixed(0)} ms` : 'Unavailable'} · RAM {current?.metrics.rss_mib?.toFixed(0) ?? '—'} MiB · VRAM {current?.metrics.vram_mib?.toFixed(0) ?? '—'} MiB</p>
+          <p className="live-muted">
+            Capture to result {frame?.latency_ms ?? '—'} ms · inference {current?.metrics.inference_ms ?? '—'} ms · scheduler wait {current?.metrics.scheduler_wait_ms ?? '—'} ms · freshness {fresh ? `${age?.toFixed(0)} ms` : 'Unavailable'} · CPU {current?.metrics.cpu_pct ?? '—'}% · RAM {current?.metrics.rss_mib?.toFixed(0) ?? '—'} MiB · VRAM {current?.metrics.vram_mib != null ? `${current.metrics.vram_mib.toFixed(0)} MiB` : 'Unavailable'}
+          </p>
+          {liveDiag?.admission && (
+            <p className="live-muted" data-testid="live-admission-diagnostics">
+              Admission: {liveDiag.admission.active_live_sessions}/{liveDiag.admission.configured_max_live_sessions} active live ({liveDiag.admission.mode}) · queue {liveDiag.scheduler?.queue_depth ?? 0} · offline {liveDiag.admission.offline_excluded ? 'excluded' : 'idle'}
+            </p>
+          )}
           {data?.observed_interval_s != null && <p className="live-muted">Last observation interval {data.observed_interval_s.toFixed(3)} s</p>}
           {(current?.config.counting_mode ?? mode) !== 'discrete_tracking' && (
             <p className="live-muted">CSRNet {data?.density_map_count?.toFixed(2) ?? '—'} ·
@@ -498,7 +511,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
         </details>
       </section>
       {sourcePicker && <section className="panel camera-workspace">
-        <div className="panel-heading"><div><h2>Camera workspace</h2><p>One live source can run at a time.</p></div>
+        <div className="panel-heading"><div><h2>Camera workspace</h2><p>{liveDiag?.admission ? `Configured concurrent live capacity: ${liveDiag.admission.configured_max_live_sessions} (${liveDiag.admission.active_live_sessions} active).` : 'Bounded live inference capacity.'}</p></div>
           <button type="button" className="text-button" onClick={() => setSourceRefresh(value => value + 1)}>Refresh sources</button>
         </div>
         <div className="camera-list">
@@ -540,6 +553,11 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           {editableScene && sceneEditor.editing && <SceneEditor {...sceneEditor} busy={sceneEditor.saving}
             save={() => void sceneEditor.save()} />}
           {editableScene && sceneEditor.status && <p role="status">{sceneEditor.status}</p>}
+          {archivedPlayback && (missingGeometryRevision || missingGateRevision) && (
+            <p className="live-muted" role="status">
+              Authoritative historical {missingGeometryRevision ? 'geometry' : 'gate'} revision metadata is unavailable for this frame; active overlays are withheld.
+            </p>
+          )}
         </div>
         {current && spatialPanel}
       </div>

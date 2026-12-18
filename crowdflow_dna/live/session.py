@@ -19,6 +19,7 @@ from crowdflow_dna.live.admission import inference_admission
 from crowdflow_dna.live.capture import Capture
 from crowdflow_dna.live.events import ObservationEvents
 from crowdflow_dna.live.recording import Recorder
+from crowdflow_dna.live.scheduler import inference_scheduler
 from crowdflow_dna.live.schemas import SessionConfig
 from crowdflow_dna.live.sources import Source
 from crowdflow_dna.spatial.schemas import GroundPlane, GroundPoint, ImagePoint, ImageSize
@@ -108,14 +109,14 @@ class LiveSession:
         with self._lock:
             if self._state != "ready":
                 raise ValueError("Only ready sessions can be started.")
-            if not inference_admission.acquire_live():
-                raise ValueError("Inference is busy with an offline job or another live session.")
+            if not inference_admission.acquire_live(self.id):
+                raise ValueError("Live inference capacity reached or offline inference is active.")
             self._state_change("connecting")
             self._worker = threading.Thread(target=self._run, name=f"live-{self.id}", daemon=True)
             try:
                 self._worker.start()
             except RuntimeError:
-                inference_admission.release_live()
+                inference_admission.release_live(self.id)
                 self._state_change("failed", "Unable to start the inference worker.")
                 raise
 
@@ -229,7 +230,7 @@ class LiveSession:
                         finally:
                             temporary.unlink(missing_ok=True)
             finally:
-                inference_admission.release_live()
+                inference_admission.release_live(self.id)
 
     def _analyze(self) -> None:
         import cv2
@@ -391,12 +392,15 @@ class LiveSession:
                         prior_timestamp = timestamp
                         origin_receipt = origin_receipt or frame.receipt_monotonic
                         infer_start = time.perf_counter()
-                        _, _, count, regions, density, indicators, window, tracks = pipeline._process_frame(
-                            counter, frame.bgr, graph, metadata["width"], metadata["height"],
-                            source_frame_index=frame.index, timestamp_s=timestamp,
-                            observation_interval_s=gap, annotate=False,
-                        )
-                        inference_done = time.perf_counter()
+                        with inference_scheduler.turn(self.id) as scheduler_wait_ms:
+                            infer_exec_start = time.perf_counter()
+                            _, _, count, regions, density, indicators, window, tracks = pipeline._process_frame(
+                                counter, frame.bgr, graph, metadata["width"], metadata["height"],
+                                source_frame_index=frame.index, timestamp_s=timestamp,
+                                observation_interval_s=gap, annotate=False,
+                            )
+                            inference_done = time.perf_counter()
+                        inference_ms = round((inference_done - infer_exec_start) * 1000.0, 2)
                         if self._pause_reset and self._reconnect.is_set():
                             continue
                         counter += 1
@@ -480,9 +484,12 @@ class LiveSession:
                                     "captured_frames": total_seen + capture.frames_seen,
                                     "sampling_skips": total_skips + capture.sampling_skips,
                                     "dropped_frames": total_overwritten + capture.overwritten + expired,
+                                    "overwritten_before_analysis": total_overwritten + capture.overwritten,
                                     "expired_before_analysis": expired,
                                     "analyzed_frames": counter, "analyzed_fps": round(analyzed_fps, 3),
                                     "effective_interval": interval, "queue_capacity": 1,
+                                    "inference_ms": inference_ms,
+                                    "scheduler_wait_ms": round(scheduler_wait_ms, 2),
                                     "receipt_fps": round((capture.frames_seen - 1) /
                                                          max(0.001, capture.last_receipt - origin_receipt), 2),
                                     **_resources(pipeline),
@@ -522,16 +529,59 @@ class LiveSession:
                 prestarted_capture.close()
 
 
-def _resources(pipeline: Any) -> dict[str, float | None]:
-    rss = vram = None
+def probe_runtime_resources(*, cuda_enabled: bool | None = None) -> dict[str, Any]:
+    """Return actual host CPU/RAM and supported GPU/VRAM telemetry; unsupported fields stay None."""
+    rss_mib = system_ram_used_mib = system_ram_total_mib = cpu_pct = None
     try:
         import psutil
 
-        rss = psutil.Process().memory_info().rss / 2**20
+        rss_mib = round(psutil.Process().memory_info().rss / 2**20, 2)
+        vm = psutil.virtual_memory()
+        system_ram_used_mib = round(vm.used / 2**20, 2)
+        system_ram_total_mib = round(vm.total / 2**20, 2)
+        cpu_pct = round(float(psutil.cpu_percent(interval=None)), 1)
     except (ImportError, OSError):
         pass
-    if str(pipeline._detector.device).startswith("cuda"):
+
+    gpu_supported = False
+    vram_allocated_mib = vram_reserved_mib = vram_total_mib = gpu_utilization_pct = None
+    try:
         import torch
 
-        vram = torch.cuda.memory_allocated() / 2**20
-    return {"rss_mib": rss, "vram_mib": vram}
+        use_cuda = bool(torch.cuda.is_available()) if cuda_enabled is None else bool(cuda_enabled and torch.cuda.is_available())
+        if use_cuda:
+            gpu_supported = True
+            vram_allocated_mib = round(float(torch.cuda.memory_allocated()) / 2**20, 2)
+            vram_reserved_mib = round(float(torch.cuda.memory_reserved()) / 2**20, 2)
+            vram_total_mib = round(float(torch.cuda.get_device_properties(0).total_memory) / 2**20, 2)
+            try:
+                gpu_utilization_pct = round(float(torch.cuda.utilization()), 1)
+            except Exception:
+                gpu_utilization_pct = None
+    except Exception:
+        pass
+
+    return {
+        "rss_mib": rss_mib,
+        "system_ram_used_mib": system_ram_used_mib,
+        "system_ram_total_mib": system_ram_total_mib,
+        "cpu_pct": cpu_pct,
+        "gpu_supported": gpu_supported,
+        "vram_mib": vram_allocated_mib,
+        "vram_allocated_mib": vram_allocated_mib,
+        "vram_reserved_mib": vram_reserved_mib,
+        "vram_total_mib": vram_total_mib,
+        "gpu_utilization_pct": gpu_utilization_pct,
+    }
+
+
+def _resources(pipeline: Any) -> dict[str, Any]:
+    cuda = str(pipeline._detector.device).startswith("cuda")
+    info = probe_runtime_resources(cuda_enabled=cuda)
+    return {
+        "rss_mib": info["rss_mib"],
+        "cpu_pct": info["cpu_pct"],
+        "vram_mib": info["vram_allocated_mib"],
+        "vram_reserved_mib": info["vram_reserved_mib"],
+        "gpu_utilization_pct": info["gpu_utilization_pct"],
+    }
