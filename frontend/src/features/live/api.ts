@@ -59,8 +59,10 @@ export interface LiveSnapshot {
   };
   metrics: {
     captured_frames?: number; analyzed_frames?: number; analyzed_fps?: number; dropped_frames?: number;
-    receipt_fps?: number; effective_interval?: number; rss_mib?: number; vram_mib?: number;
-    vram_reserved_mib?: number | null; cpu_pct?: number | null; gpu_utilization_pct?: number | null;
+    receipt_fps?: number; effective_interval?: number; resource_scope?: string; rss_mib?: number; process_rss_mib?: number;
+    vram_mib?: number; process_vram_allocated_mib?: number | null;
+    vram_reserved_mib?: number | null; process_vram_reserved_mib?: number | null;
+    cpu_pct?: number | null; system_cpu_pct?: number | null; gpu_utilization_pct?: number | null;
     inference_ms?: number | null; scheduler_wait_ms?: number | null;
     sampling_skips?: number; expired_before_analysis?: number; overwritten_before_analysis?: number;
   };
@@ -96,14 +98,19 @@ export interface LiveDiagnosticsResponse {
     last_wait_ms: number;
   };
   resources: {
+    scope?: string;
     rss_mib: number | null;
+    process_rss_mib?: number | null;
     system_ram_used_mib: number | null;
     system_ram_total_mib: number | null;
     cpu_pct: number | null;
+    system_cpu_pct?: number | null;
     gpu_supported: boolean;
     vram_mib: number | null;
     vram_allocated_mib: number | null;
+    process_vram_allocated_mib?: number | null;
     vram_reserved_mib: number | null;
+    process_vram_reserved_mib?: number | null;
     vram_total_mib: number | null;
     gpu_utilization_pct: number | null;
   };

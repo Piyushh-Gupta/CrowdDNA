@@ -90,16 +90,26 @@ export function PassageWorkspace({
   const manualSelection = useMemo(() => {
     if (windowChoice === 'follow') return null;
     const [rStr, gStr] = windowChoice.split(':');
+    const rev = rStr ? Number(rStr) : null;
+    if (gStr === 'unconfigured' || gStr === '') {
+      return { rev, gateRev: null, gateUnconfigured: true };
+    }
     return {
-      rev: rStr ? Number(rStr) : null,
+      rev,
       gateRev: gStr ? Number(gStr) : null,
+      gateUnconfigured: false,
     };
   }, [windowChoice]);
 
   const queryRevision = !liveActive && artifactKind === 'live'
     ? (manualSelection ? manualSelection.rev : (observationRevision ?? null))
     : null;
-  const queryGateRevision = !liveActive && artifactKind === 'live'
+  const queryGateUnconfigured = !liveActive && artifactKind === 'live'
+    ? (manualSelection
+      ? manualSelection.gateUnconfigured
+      : (observationRevision != null && observationGateRevision == null))
+    : false;
+  const queryGateRevision = !liveActive && artifactKind === 'live' && !queryGateUnconfigured
     ? (manualSelection ? manualSelection.gateRev : (observationRevision != null ? (observationGateRevision ?? null) : null))
     : null;
   const queryRetrospective = !liveActive && retrospectiveMode;
@@ -107,6 +117,8 @@ export function PassageWorkspace({
   useEffect(() => {
     setWindowChoice('follow');
     setRetrospectiveMode(false);
+    setReport(null);
+    setError('');
   }, [artifactKind, artifactId]);
 
   useEffect(() => {
@@ -121,13 +133,24 @@ export function PassageWorkspace({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    if (!liveActive) setLoading(true);
+    if (!liveActive) {
+      setLoading(true);
+      setReport(null);
+      setDraftGates({
+        revision: queryRevision ?? null,
+        gate_revision: queryGateRevision ?? null,
+        entry_ids: [],
+        midpoint_ids: [],
+        exit_ids: [],
+      });
+    }
     setError('');
     fetchPassageReport(
       { kind: artifactKind, id: artifactId },
       {
         revision: queryRevision,
         gateRevision: queryGateRevision,
+        gateUnconfigured: queryGateUnconfigured,
         retrospective: queryRetrospective,
         zoneId,
         direction,
@@ -146,13 +169,23 @@ export function PassageWorkspace({
       })
       .catch(cause => {
         if (controller.signal.aborted) return;
+        if (!liveActive) {
+          setReport(null);
+          setDraftGates({
+            revision: queryRevision ?? null,
+            gate_revision: queryGateRevision ?? null,
+            entry_ids: [],
+            midpoint_ids: [],
+            exit_ids: [],
+          });
+        }
         setError(cause instanceof Error ? cause.message : 'Passage analytics could not be loaded.');
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [artifactKind, artifactId, revision, queryRevision, queryGateRevision, queryRetrospective, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
+  }, [artifactKind, artifactId, revision, queryRevision, queryGateRevision, queryGateUnconfigured, queryRetrospective, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
 
   const series = report?.series ?? EMPTY_SERIES;
   const maxOccupancy = useMemo(
@@ -257,6 +290,7 @@ export function PassageWorkspace({
     ...filters,
     revision: queryRevision ?? undefined,
     gateRevision: queryGateRevision ?? undefined,
+    gateUnconfigured: queryGateUnconfigured || undefined,
     retrospective: queryRetrospective || undefined,
   };
   const exportHref = passageCsvUrl(artifact, exportFilters);
@@ -269,19 +303,18 @@ export function PassageWorkspace({
     const out: Array<{ key: string; label: string }> = [];
     for (const rev of revisions) {
       const gatesForRev = gateRevisions?.filter(g => g.revision === rev.revision) ?? [];
-      if (!gatesForRev.length) {
-        out.push({ key: `${rev.revision}:`, label: `Geometry rev ${rev.revision}` });
-      } else {
-        for (const g of gatesForRev) {
-          out.push({
-            key: `${rev.revision}:${g.gate_revision ?? 1}`,
-            label: `Geometry rev ${rev.revision} · Gate rev ${g.gate_revision ?? 1}`,
-          });
-        }
+      if (!gatesForRev.length || (observationRevision === rev.revision && observationGateRevision == null)) {
+        out.push({ key: `${rev.revision}:unconfigured`, label: `Geometry rev ${rev.revision} · Pre-gate / No gates` });
+      }
+      for (const g of gatesForRev) {
+        out.push({
+          key: `${rev.revision}:${g.gate_revision ?? 1}`,
+          label: `Geometry rev ${rev.revision} · Gate rev ${g.gate_revision ?? 1}`,
+        });
       }
     }
     return out;
-  }, [revisions, gateRevisions]);
+  }, [revisions, gateRevisions, observationRevision, observationGateRevision]);
 
   return (
     <section className="m98d-workspace" aria-label="Spatial passage intelligence">
@@ -310,7 +343,7 @@ export function PassageWorkspace({
                 value={windowChoice}
                 onChange={event => setWindowChoice(event.target.value)}
               >
-                <option value="follow">Follow frame revision{observationRevision ? ` (rev ${observationRevision}${observationGateRevision ? ` · gate ${observationGateRevision}` : ''})` : ''}</option>
+                <option value="follow">Follow frame revision{observationRevision ? ` (rev ${observationRevision}${observationGateRevision ? ` · gate ${observationGateRevision}` : ' · pre-gate'})` : ''}</option>
                 {windowChoices.map(item => (
                   <option key={item.key} value={item.key}>{item.label}</option>
                 ))}

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../src/api/client';
 import { resolveHistoricalOverlays } from '../src/features/product/historicalOverlays';
@@ -13,7 +13,7 @@ describe('M9.9A fail-closed historical geometry and gate fallback', () => {
     vi.spyOn(apiClient, 'get').mockResolvedValue({
       summary: {
         revision: 1,
-        gate_revision: 2,
+        gate_revision: null,
         evaluation_mode: 'historical_window',
         retrospective: false,
         clock: 'session_source_aligned',
@@ -43,7 +43,7 @@ describe('M9.9A fail-closed historical geometry and gate fallback', () => {
         valid_observations: 3,
         valid_coverage_pct: 100,
       },
-      gates: { revision: 1, gate_revision: 2, entry_ids: [], midpoint_ids: [], exit_ids: [] },
+      gates: { revision: 1, gate_revision: null, entry_ids: [], midpoint_ids: [], exit_ids: [] },
       zones: [],
       lines: [],
       series: [],
@@ -56,30 +56,54 @@ describe('M9.9A fail-closed historical geometry and gate fallback', () => {
     vi.restoreAllMocks();
   });
 
-  it('withholds archived geometry and gate overlays when authoritative historical revisions are missing', () => {
+  it('withholds archived geometry and gate overlays when authoritative historical revisions are missing or recorded pre-gate', () => {
     const activeGates = { revision: 2, gate_revision: 1, entry_ids: [], midpoint_ids: [rev2Shape.id], exit_ids: [] };
+    const rev1Gates = { revision: 1, gate_revision: 1, entry_ids: [], midpoint_ids: [rev1Shape.id], exit_ids: [] };
 
-    const missingGeo = resolveHistoricalOverlays({
+    // 1. Missing geometry history must ALSO withhold gates even if matching gate_revisions exist
+    const missingGeoWithGate = resolveHistoricalOverlays({
       archivedPlayback: true,
-      archivedSelection: { observation: { geometry_revision: 1, gate_revision: 2 } },
+      archivedSelection: { observation: { geometry_revision: 1, gate_revision: 1 } },
       opsHistory: {
         revisions: [{ revision: 2, created_at: 2, author: 'op', shapes: [rev2Shape] }],
-        gate_revisions: [{ revision: 1, gate_revision: 1, entry_ids: [], midpoint_ids: [rev1Shape.id], exit_ids: [] }],
+        gate_revisions: [rev1Gates],
       },
       activeRevision: 2,
       activeShapes: [rev2Shape],
       activeGates,
     });
-    expect(missingGeo.overlayRevision).toBe(1);
-    expect(missingGeo.shapes).toEqual([]);
-    expect(missingGeo.gates).toBeNull();
-    expect(missingGeo.missingGeometryRevision).toBe(true);
-    expect(missingGeo.missingGateRevision).toBe(true);
+    expect(missingGeoWithGate.overlayRevision).toBe(1);
+    expect(missingGeoWithGate.shapes).toEqual([]);
+    expect(missingGeoWithGate.gates).toBeNull();
+    expect(missingGeoWithGate.missingGeometryRevision).toBe(true);
+    expect(missingGeoWithGate.missingGateRevision).toBe(true);
 
+    // 2. Observation recorded BEFORE gates existed (gate_revision: null) must NOT resolve to subsequent gate_revision: 1
+    const preGateObservation = resolveHistoricalOverlays({
+      archivedPlayback: true,
+      archivedSelection: { observation: { geometry_revision: 1, gate_revision: null } },
+      opsHistory: {
+        revisions: [{ revision: 1, created_at: 1, author: 'op', shapes: [rev1Shape] }],
+        gate_revisions: [rev1Gates],
+      },
+      activeRevision: 1,
+      activeShapes: [rev1Shape],
+      activeGates: rev1Gates,
+    });
+    expect(preGateObservation.overlayRevision).toBe(1);
+    expect(preGateObservation.shapes).toEqual([rev1Shape]);
+    expect(preGateObservation.gates).toBeNull();
+    expect(preGateObservation.missingGeometryRevision).toBe(false);
+    expect(preGateObservation.missingGateRevision).toBe(false);
+
+    // 3. Before frame decode completes, withhold both geometry and gates
     const beforeDecode = resolveHistoricalOverlays({
       archivedPlayback: true,
       archivedSelection: undefined,
-      opsHistory: undefined,
+      opsHistory: {
+        revisions: [{ revision: 2, created_at: 2, author: 'op', shapes: [rev2Shape] }],
+        gate_revisions: [activeGates],
+      },
       activeRevision: 2,
       activeShapes: [rev2Shape],
       activeGates,
@@ -88,6 +112,7 @@ describe('M9.9A fail-closed historical geometry and gate fallback', () => {
     expect(beforeDecode.shapes).toEqual([]);
     expect(beforeDecode.gates).toBeNull();
 
+    // 4. Live mode passes through active geometry & gates unchanged
     const liveMode = resolveHistoricalOverlays({
       archivedPlayback: false,
       archivedSelection: undefined,
@@ -103,16 +128,20 @@ describe('M9.9A fail-closed historical geometry and gate fallback', () => {
     expect(liveMode.missingGateRevision).toBe(false);
   });
 
-  it('does not substitute active geometry shapes in PassageWorkspace when archived revision history is missing', async () => {
+  it('requests gate_unconfigured=true for pre-gate windows and clears stale report when selected revision is unavailable', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get');
     render(
       <PassageWorkspace
         artifact={{ kind: 'live', id: '33333333-3333-3333-3333-333333333333' }}
         shapes={[rev2Shape]}
         revision={2}
         observationRevision={1}
-        observationGateRevision={2}
+        observationGateRevision={null}
         revisions={[{ revision: 2, created_at: 2, author: 'op', shapes: [rev2Shape] }]}
-        gateRevisions={[]}
+        gateRevisions={[
+          { revision: 1, gate_revision: 1, entry_ids: [], midpoint_ids: [rev1Shape.id], exit_ids: [] },
+          { revision: 2, gate_revision: 1, entry_ids: [], midpoint_ids: [rev2Shape.id], exit_ids: [] },
+        ]}
         telemetryReady
         liveActive={false}
         canEdit
@@ -123,7 +152,19 @@ describe('M9.9A fail-closed historical geometry and gate fallback', () => {
     );
 
     const summary = await screen.findByTestId('passage-provenance-summary');
-    expect(summary).toHaveTextContent('Geometry rev 1');
+    expect(summary).toHaveTextContent('Historical live measurement (3 of 6 recording obs)');
     expect(screen.queryByText('Rev2 Gate')).not.toBeInTheDocument();
+
+    // Must explicitly request gate_unconfigured=true instead of omitting gate_revision
+    expect(getSpy).toHaveBeenCalledWith(expect.stringContaining('revision=1'), expect.any(AbortSignal));
+    expect(getSpy).toHaveBeenCalledWith(expect.stringContaining('gate_unconfigured=true'), expect.any(AbortSignal));
+    const csvLink = screen.getByRole('link', { name: /Export Passage CSV/i });
+    expect(csvLink).toHaveAttribute('href', expect.stringContaining('gate_unconfigured=true'));
+
+    // Switching to an unavailable revision clears the old report cleanly instead of leaving stale metrics visible
+    getSpy.mockRejectedValueOnce(new Error('Geometry revision not found.'));
+    fireEvent.change(screen.getByLabelText('Passage revision window'), { target: { value: '2:1' } });
+    await waitFor(() => expect(screen.getByText('Geometry revision not found.')).toBeInTheDocument());
+    expect(screen.queryByText('Historical live measurement (3 of 6 recording obs)')).not.toBeInTheDocument();
   });
 });

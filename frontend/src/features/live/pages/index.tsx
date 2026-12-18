@@ -427,7 +427,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           <p>{data?.density_mode === 'PHYSICAL' ? `${data.physical_density_m2 ?? '—'} pedestrians/m²` : 'Image-space measurements · physical calibration required'}</p>
           <p className="live-muted">Analyzed {current?.metrics.analyzed_fps ?? '—'} FPS · capture {current?.metrics.receipt_fps ?? '—'} FPS · interval {current?.metrics.effective_interval ?? '—'} · planned skips {current?.metrics.sampling_skips ?? '—'} · overload drops {overwritten} · expired {expired ?? '—'}</p>
           <p className="live-muted">
-            Capture to result {frame?.latency_ms ?? '—'} ms · inference {current?.metrics.inference_ms ?? '—'} ms · scheduler wait {current?.metrics.scheduler_wait_ms ?? '—'} ms · freshness {fresh ? `${age?.toFixed(0)} ms` : 'Unavailable'} · CPU {current?.metrics.cpu_pct ?? '—'}% · RAM {current?.metrics.rss_mib?.toFixed(0) ?? '—'} MiB · VRAM {current?.metrics.vram_mib != null ? `${current.metrics.vram_mib.toFixed(0)} MiB` : 'Unavailable'}
+            Capture to result {frame?.latency_ms ?? '—'} ms · inference {current?.metrics.inference_ms ?? '—'} ms · scheduler wait {current?.metrics.scheduler_wait_ms ?? '—'} ms · freshness {fresh ? `${age?.toFixed(0)} ms` : 'Unavailable'} · Shared system CPU {current?.metrics.cpu_pct ?? '—'}% · Shared process RAM {current?.metrics.rss_mib?.toFixed(0) ?? '—'} MiB · Shared process VRAM {current?.metrics.vram_mib != null ? `${current.metrics.vram_mib.toFixed(0)} MiB` : 'Unavailable'}
           </p>
           {liveDiag?.admission && (
             <p className="live-muted" data-testid="live-admission-diagnostics">

@@ -156,6 +156,7 @@ export interface PassageReport {
 export interface PassageFilters {
   revision?: number | null;
   gateRevision?: number | null;
+  gateUnconfigured?: boolean;
   retrospective?: boolean;
   zoneId?: string;
   direction?: 'A → B' | 'B → A' | 'mixed' | 'none' | '';
@@ -176,7 +177,11 @@ function buildFilterQuery(filters?: PassageFilters, includePagination = true): s
   if (!filters) return '';
   const params = new URLSearchParams();
   if (filters.revision != null) params.set('revision', String(filters.revision));
-  if (filters.gateRevision != null) params.set('gate_revision', String(filters.gateRevision));
+  if (filters.gateUnconfigured) {
+    params.set('gate_unconfigured', 'true');
+  } else if (filters.gateRevision != null) {
+    params.set('gate_revision', String(filters.gateRevision));
+  }
   if (filters.retrospective) params.set('retrospective', 'true');
   if (filters.zoneId) params.set('zone_id', filters.zoneId);
   if (filters.direction) params.set('direction', filters.direction);

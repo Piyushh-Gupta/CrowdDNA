@@ -300,6 +300,7 @@ def _passage_report(
     *,
     requested_revision: int | None = None,
     requested_gate_revision: int | None = None,
+    gate_unconfigured: bool = False,
     retrospective: bool = False,
     zone_id: str | None = None,
     direction: str | None = None,
@@ -308,6 +309,8 @@ def _passage_report(
     limit: int | None = 200,
     offset: int = 0,
 ) -> dict:
+    if requested_gate_revision is not None and gate_unconfigured:
+        raise HTTPException(422, "Cannot combine gate_revision with gate_unconfigured.")
     store = security_store().operations
     if requested_revision is not None:
         active = store.revision(kind, artifact, requested_revision)
@@ -317,7 +320,9 @@ def _passage_report(
         active = store.latest(kind, artifact)
     shapes = [Shape.model_validate(item) for item in active["shapes"]] if active else []
     revision = active["revision"] if active else None
-    if requested_gate_revision is not None:
+    if gate_unconfigured:
+        gates = None
+    elif requested_gate_revision is not None:
         if revision is None:
             raise HTTPException(404, "Gate revision not found.")
         gate_hist = store.passage_gate_history(kind, artifact, revision)
@@ -343,7 +348,7 @@ def _passage_report(
                     source_path = candidate
             mot_path = storage.resolve() / artifact / "predictions_mot.txt" if storage is not None else None
             content_sig = (_safe_sig(source_path), _safe_sig(mot_path), len(result.timeline))
-            cache_key = (kind, artifact, revision, gate_revision, retrospective, content_sig)
+            cache_key = (kind, artifact, revision, gate_revision, gate_unconfigured, retrospective, content_sig)
             with _passage_cache_lock:
                 report = _passage_cache.get(cache_key)
                 if report is not None:
@@ -387,6 +392,7 @@ def _passage_report(
             if (
                 requested_revision is None
                 and requested_gate_revision is None
+                and not gate_unconfigured
                 and not retrospective
                 and active_session is not None
                 and (
@@ -411,7 +417,7 @@ def _passage_report(
                     raise HTTPException(404, "Recording is unavailable.")
                 recording_mp4 = root / "recording.mp4"
                 content_sig = (_safe_sig(session_file), _safe_sig(obs_file), _safe_sig(recording_mp4))
-                cache_key = (kind, artifact, revision, gate_revision, retrospective, content_sig)
+                cache_key = (kind, artifact, revision, gate_revision, gate_unconfigured, retrospective, content_sig)
                 with _passage_cache_lock:
                     report = _passage_cache.get(cache_key)
                     if report is not None:
@@ -448,6 +454,7 @@ def _passage_report(
                         is_post_stop_edit = (
                             not has_later_rev
                             and not matched_frames
+                            and not gate_unconfigured
                             and change_time >= obs_file.stat().st_mtime
                         )
                         if is_post_stop_edit:
@@ -493,6 +500,7 @@ def passage(
     request: Request,
     revision: int | None = Query(default=None, ge=1),
     gate_revision: int | None = Query(default=None, ge=1),
+    gate_unconfigured: bool = Query(default=False),
     retrospective: bool = Query(default=False),
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
@@ -510,6 +518,7 @@ def passage(
         request,
         requested_revision=revision,
         requested_gate_revision=gate_revision,
+        gate_unconfigured=gate_unconfigured,
         retrospective=retrospective,
         zone_id=zone_id,
         direction=direction,
@@ -558,6 +567,7 @@ def export_passage_csv(
     request: Request,
     revision: int | None = Query(default=None, ge=1),
     gate_revision: int | None = Query(default=None, ge=1),
+    gate_unconfigured: bool = Query(default=False),
     retrospective: bool = Query(default=False),
     zone_id: str | None = Query(default=None),
     direction: Literal["A → B", "B → A", "mixed", "none"] | None = Query(default=None),
@@ -573,6 +583,7 @@ def export_passage_csv(
         request,
         requested_revision=revision,
         requested_gate_revision=gate_revision,
+        gate_unconfigured=gate_unconfigured,
         retrospective=retrospective,
         zone_id=zone_id,
         direction=direction,

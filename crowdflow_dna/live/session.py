@@ -135,6 +135,7 @@ class LiveSession:
             interrupt = getattr(prestarted, "interrupt", None)
             if callable(interrupt):
                 interrupt()
+        inference_scheduler.cancel(self.id)
         if worker is not None and wait:
             worker.join(timeout=wait)
 
@@ -145,6 +146,7 @@ class LiveSession:
                 raise ValueError("The session must be running to reconnect.")
             self._reconnect.set()
             self._state_change("reconnecting", "Reconnect requested.")
+        inference_scheduler.cancel(self.id)
 
     def pause(self) -> None:
         """Suspend camera inference and close capture at the next worker boundary."""
@@ -160,6 +162,7 @@ class LiveSession:
             interrupt = getattr(prestarted, "interrupt", None)
             if callable(interrupt):
                 interrupt()
+        inference_scheduler.cancel(self.id)
 
     def resume(self) -> None:
         """Reconnect after a pause and start a fresh tracking epoch."""
@@ -392,7 +395,16 @@ class LiveSession:
                         prior_timestamp = timestamp
                         origin_receipt = origin_receipt or frame.receipt_monotonic
                         infer_start = time.perf_counter()
-                        with inference_scheduler.turn(self.id) as scheduler_wait_ms:
+
+                        def _turn_cancelled() -> bool:
+                            return self._stop.is_set() or self._reconnect.is_set() or not self._resumed.is_set()
+
+                        with inference_scheduler.turn(self.id, cancel_check=_turn_cancelled) as scheduler_wait_ms:
+                            if scheduler_wait_ms is None or _turn_cancelled():
+                                continue
+                            if frame.receipt_monotonic + settings.stale_after_s < time.perf_counter():
+                                expired += 1
+                                continue
                             infer_exec_start = time.perf_counter()
                             _, _, count, regions, density, indicators, window, tracks = pipeline._process_frame(
                                 counter, frame.bgr, graph, metadata["width"], metadata["height"],
@@ -401,7 +413,7 @@ class LiveSession:
                             )
                             inference_done = time.perf_counter()
                         inference_ms = round((inference_done - infer_exec_start) * 1000.0, 2)
-                        if self._pause_reset and self._reconnect.is_set():
+                        if _turn_cancelled() or (self._pause_reset and self._reconnect.is_set()):
                             continue
                         counter += 1
                         geo_rev: int | None = None
@@ -562,14 +574,19 @@ def probe_runtime_resources(*, cuda_enabled: bool | None = None) -> dict[str, An
         pass
 
     return {
+        "scope": "shared_process_and_system",
         "rss_mib": rss_mib,
+        "process_rss_mib": rss_mib,
         "system_ram_used_mib": system_ram_used_mib,
         "system_ram_total_mib": system_ram_total_mib,
         "cpu_pct": cpu_pct,
+        "system_cpu_pct": cpu_pct,
         "gpu_supported": gpu_supported,
         "vram_mib": vram_allocated_mib,
         "vram_allocated_mib": vram_allocated_mib,
+        "process_vram_allocated_mib": vram_allocated_mib,
         "vram_reserved_mib": vram_reserved_mib,
+        "process_vram_reserved_mib": vram_reserved_mib,
         "vram_total_mib": vram_total_mib,
         "gpu_utilization_pct": gpu_utilization_pct,
     }
@@ -579,9 +596,14 @@ def _resources(pipeline: Any) -> dict[str, Any]:
     cuda = str(pipeline._detector.device).startswith("cuda")
     info = probe_runtime_resources(cuda_enabled=cuda)
     return {
+        "resource_scope": info["scope"],
         "rss_mib": info["rss_mib"],
+        "process_rss_mib": info["process_rss_mib"],
         "cpu_pct": info["cpu_pct"],
+        "system_cpu_pct": info["system_cpu_pct"],
         "vram_mib": info["vram_allocated_mib"],
+        "process_vram_allocated_mib": info["process_vram_allocated_mib"],
         "vram_reserved_mib": info["vram_reserved_mib"],
+        "process_vram_reserved_mib": info["process_vram_reserved_mib"],
         "gpu_utilization_pct": info["gpu_utilization_pct"],
     }

@@ -59,15 +59,28 @@ export function resolveHistoricalOverlays({
   }
 
   const matchedGeo = opsHistory?.revisions?.find(item => item.revision === observedGeoRev);
-  const matchedGate = opsHistory?.gate_revisions?.find(
-    item => item.revision === observedGeoRev && (observedGateRev == null || item.gate_revision === observedGateRev),
-  );
+  if (!matchedGeo) {
+    return {
+      overlayRevision: observedGeoRev,
+      shapes: [],
+      gates: null,
+      missingGeometryRevision: true,
+      missingGateRevision: observedGateRev != null,
+    };
+  }
+
+  const matchedGate =
+    observedGateRev != null
+      ? opsHistory?.gate_revisions?.find(
+          item => item.revision === observedGeoRev && item.gate_revision === observedGateRev,
+        )
+      : undefined;
 
   return {
     overlayRevision: observedGeoRev,
-    shapes: matchedGeo ? matchedGeo.shapes : [],
+    shapes: matchedGeo.shapes,
     gates: matchedGate ?? null,
-    missingGeometryRevision: !matchedGeo,
+    missingGeometryRevision: false,
     missingGateRevision: observedGateRev != null && !matchedGate,
   };
 }
