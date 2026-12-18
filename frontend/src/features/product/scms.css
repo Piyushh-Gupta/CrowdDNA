@@ -433,7 +433,10 @@ p { color: var(--muted); }
 .m96-start .m96-signin { --color-ink: #eef3ff; --color-text-secondary: #b8c3ec; --color-primary: #655cf6; --color-on-primary: white; --color-border: #393e65; --m96-bg: #181f35; --m96-ink: #eef3ff; --m96-edge: #393e65; }
 
 @media (max-width: 780px) {
-  .scms .sidebar:not(.mobile-open) { visibility: hidden; }
+  .scms .sidebar:not(.mobile-open) { visibility: hidden; transform: translateX(-100%); box-shadow: none; }
+  .scms .content-area, .scms.sidebar-collapsed .content-area { width: 100%; margin-left: 0; padding: 0 15px 18px; }
+  .scms .mobile-menu { display: grid; }
+  .scms .sidebar-collapse { display: none; }
   .scms.sidebar-collapsed .sidebar { width: 246px; }
   .scms.sidebar-collapsed :is(.brand-copy, .main-nav a span) { width: auto; opacity: 1; }
   .scms.sidebar-collapsed .main-nav { margin-top: 0; }
