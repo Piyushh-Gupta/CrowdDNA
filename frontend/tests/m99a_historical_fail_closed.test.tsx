@@ -167,4 +167,43 @@ describe('M9.9A fail-closed historical geometry and gate fallback', () => {
     await waitFor(() => expect(screen.getByText('Geometry revision not found.')).toBeInTheDocument());
     expect(screen.queryByText('Historical live measurement (3 of 6 recording obs)')).not.toBeInTheDocument();
   });
+
+  it('withholds implicit latest fetch and CSV export in follow-frame mode when observationRevision is missing, while preserving explicit modes', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get');
+    render(
+      <PassageWorkspace
+        artifact={{ kind: 'live', id: '44444444-4444-4444-4444-444444444444' }}
+        shapes={[rev2Shape]}
+        revision={2}
+        observationRevision={null}
+        observationGateRevision={null}
+        revisions={[{ revision: 2, created_at: 2, author: 'op', shapes: [rev2Shape] }]}
+        gateRevisions={[{ revision: 2, gate_revision: 1, entry_ids: [], midpoint_ids: [rev2Shape.id], exit_ids: [] }]}
+        telemetryReady
+        liveActive={false}
+        canEdit
+        currentTime={1.0}
+        onSelectTrack={() => {}}
+        onSeek={() => {}}
+      />,
+    );
+
+    const summary = await screen.findByTestId('passage-provenance-summary');
+    expect(summary).toHaveTextContent(/Historical geometry provenance is unavailable/i);
+    expect(getSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole('link', { name: /Export Passage CSV/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export Passage CSV/i })).toBeDisabled();
+
+    // Explicitly selecting a historical window resolves that revision and enables matching CSV export
+    fireEvent.change(screen.getByLabelText('Passage revision window'), { target: { value: '2:1' } });
+    await waitFor(() => expect(getSpy).toHaveBeenCalledWith(expect.stringContaining('revision=2&gate_revision=1'), expect.any(AbortSignal)));
+    expect(screen.getByRole('link', { name: /Export Passage CSV/i })).toHaveAttribute('href', expect.stringContaining('revision=2&gate_revision=1'));
+
+    // Switching back to follow and explicitly enabling Retrospective full-recording works too
+    fireEvent.change(screen.getByLabelText('Passage revision window'), { target: { value: 'follow' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: /Export Passage CSV/i })).toBeDisabled());
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Retrospective full-recording' }));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledWith(expect.stringContaining('retrospective=true'), expect.any(AbortSignal)));
+    expect(screen.getByRole('link', { name: /Export Passage CSV/i })).toHaveAttribute('href', expect.stringContaining('retrospective=true'));
+  });
 });

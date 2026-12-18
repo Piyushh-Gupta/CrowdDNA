@@ -113,6 +113,8 @@ export function PassageWorkspace({
     ? (manualSelection ? manualSelection.gateRev : (observationRevision != null ? (observationGateRevision ?? null) : null))
     : null;
   const queryRetrospective = !liveActive && retrospectiveMode;
+  const historicalFollowUnresolved =
+    !liveActive && artifactKind === 'live' && !manualSelection && !queryRetrospective && observationRevision == null;
 
   useEffect(() => {
     setWindowChoice('follow');
@@ -130,6 +132,14 @@ export function PassageWorkspace({
 
   useEffect(() => {
     if (!telemetryReady) return;
+    if (historicalFollowUnresolved) {
+      abortRef.current?.abort();
+      setLoading(false);
+      setReport(null);
+      setDraftGates({ revision: null, gate_revision: null, entry_ids: [], midpoint_ids: [], exit_ids: [] });
+      setError('');
+      return;
+    }
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -185,7 +195,7 @@ export function PassageWorkspace({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [artifactKind, artifactId, revision, queryRevision, queryGateRevision, queryGateUnconfigured, queryRetrospective, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
+  }, [artifactKind, artifactId, revision, queryRevision, queryGateRevision, queryGateUnconfigured, queryRetrospective, historicalFollowUnresolved, telemetryReady, refreshToken, liveActive, gateVersion, zoneId, direction, tripStatus, trackId, limit, offset]);
 
   const series = report?.series ?? EMPTY_SERIES;
   const maxOccupancy = useMemo(
@@ -322,13 +332,15 @@ export function PassageWorkspace({
         <div>
           <h3>Spatial &amp; Passage Intelligence</h3>
           <p className="m98d-sub" data-testid="passage-provenance-summary">
-            {summary?.evaluation_mode === 'historical_window'
-              ? `Historical live measurement (${summary.analyzed_observations} of ${summary.total_recording_observations ?? summary.analyzed_observations} recording obs)`
-              : summary?.evaluation_mode === 'retrospective'
-                ? `Retrospective analysis (all ${summary.total_recording_observations ?? summary.analyzed_observations} obs re-evaluated)`
-                : liveActive
-                  ? 'Live incremental evaluation from analyzed observations'
-                  : 'Derived strictly from analyzed observations'}
+            {historicalFollowUnresolved
+              ? 'Historical geometry provenance is unavailable for follow-frame selection; latest passage analytics and CSV export are withheld until you select a revision window or enable Retrospective full-recording.'
+              : summary?.evaluation_mode === 'historical_window'
+                ? `Historical live measurement (${summary.analyzed_observations} of ${summary.total_recording_observations ?? summary.analyzed_observations} recording obs)`
+                : summary?.evaluation_mode === 'retrospective'
+                  ? `Retrospective analysis (all ${summary.total_recording_observations ?? summary.analyzed_observations} obs re-evaluated)`
+                  : liveActive
+                    ? 'Live incremental evaluation from analyzed observations'
+                    : 'Derived strictly from analyzed observations'}
             {summary ? ` · Clock: ${summary.clock}` : ''}
             {summary?.revision ? ` · Geometry rev ${summary.revision}` : ''}
             {summary?.gate_revision ? ` · Gate rev ${summary.gate_revision}` : ''}
@@ -336,18 +348,20 @@ export function PassageWorkspace({
           </p>
         </div>
         <div className="m98d-actions">
-          {!liveActive && artifactKind === 'live' && windowChoices.length > 0 && (
+          {!liveActive && artifactKind === 'live' && (
             <>
-              <select
-                aria-label="Passage revision window"
-                value={windowChoice}
-                onChange={event => setWindowChoice(event.target.value)}
-              >
-                <option value="follow">Follow frame revision{observationRevision ? ` (rev ${observationRevision}${observationGateRevision ? ` · gate ${observationGateRevision}` : ' · pre-gate'})` : ''}</option>
-                {windowChoices.map(item => (
-                  <option key={item.key} value={item.key}>{item.label}</option>
-                ))}
-              </select>
+              {windowChoices.length > 0 && (
+                <select
+                  aria-label="Passage revision window"
+                  value={windowChoice}
+                  onChange={event => setWindowChoice(event.target.value)}
+                >
+                  <option value="follow">Follow frame revision{observationRevision ? ` (rev ${observationRevision}${observationGateRevision ? ` · gate ${observationGateRevision}` : ' · pre-gate'})` : ' (provenance unavailable)'}</option>
+                  {windowChoices.map(item => (
+                    <option key={item.key} value={item.key}>{item.label}</option>
+                  ))}
+                </select>
+              )}
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px' }}>
                 <input
                   type="checkbox"
@@ -381,13 +395,24 @@ export function PassageWorkspace({
               ? `Peak passage (${summary.peak_passage_time_s.toFixed(1)}s)`
               : 'Peak passage'}
           </button>
-          <a
-            className="btn btn-primary btn-sm"
-            href={exportHref}
-            download={`crowddna-${artifact.kind}-${artifact.id}-passage.csv`}
-          >
-            Export Passage CSV
-          </a>
+          {historicalFollowUnresolved ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled
+              title="Authoritative historical geometry provenance is unavailable; select a revision window or retrospective mode to export CSV."
+            >
+              Export Passage CSV
+            </button>
+          ) : (
+            <a
+              className="btn btn-primary btn-sm"
+              href={exportHref}
+              download={`crowddna-${artifact.kind}-${artifact.id}-passage.csv`}
+            >
+              Export Passage CSV
+            </a>
+          )}
         </div>
       </div>
 

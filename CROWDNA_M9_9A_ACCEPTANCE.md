@@ -56,9 +56,9 @@ All runs used `NVIDIA GeForce RTX 5050 Laptop GPU`, `YOLOv8s + BoT-SORT`, `strid
 | Suite | Command | Outcome |
 |---|---|---|
 | **Backend Lint (Ruff)** | `..\CrowdDNA\.venv\Scripts\python.exe -m ruff check crowdflow_dna/ tests/ training/` | **0 errors** (Exit `0`) |
-| **Backend Complete Suite (`deployment.pt` active)** | `..\CrowdDNA\.venv\Scripts\python.exe -m pytest tests/ -rs -q` | **`1,023 passed, 0 failed, 0 skipped`** (`130.37 s`), including `tests/test_m99a_multicamera_foundation.py` (`14/14`), `tests/test_phase9_integration.py` (`10/10`), `tests/test_m98e_live_spatial.py` (`9/9`), `tests/test_m8_live_monitoring.py`, `tests/test_m9_security.py` (`15/15`) |
+| **Backend Complete Suite (`deployment.pt` active)** | `..\CrowdDNA\.venv\Scripts\python.exe -m pytest tests/ -rs -q` | **`1,023 passed, 0 failed, 0 skipped`** (`130.37 s`), including `tests/test_m99a_multicamera_foundation.py` (`10` test functions / `14` combined with `tests/test_m98f_final_integration.py` `4/4`), `tests/test_phase9_integration.py` (`10/10`), `tests/test_m98e_live_spatial.py` (`9/9`), `tests/test_m8_live_monitoring.py`, `tests/test_m9_security.py` (`15/15`) |
 | **Frontend Build** | `npm run build` (`tsc -b && vite build`) | **Exit `0`** (`450 ms`; `SpatialRenderer` `256.15 kB` JS + `0.88 kB` CSS gzip) |
-| **Frontend Tests (Vitest)** | `npm test -- --run` | **`24` files passed, `127` tests passed** (`7.48 s`), including `tests/m99a_historical_fail_closed.test.tsx` (`2/2`) |
+| **Frontend Tests (Vitest)** | `npm test -- --run` | **`24` files passed, `128` tests passed** (including `tests/m99a_historical_fail_closed.test.tsx` `3/3`) |
 | **Frontend Lint (Oxlint)** | `npm run lint` | **`0` errors** (`14` pre-existing warnings) |
 
 ---
