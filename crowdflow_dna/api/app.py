@@ -32,6 +32,7 @@ from crowdflow_dna.api.routes.generated_reports import router as generated_repor
 from crowdflow_dna.api.routes.operations import router as operations_router
 from crowdflow_dna.api.routes.system import router as system_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
+from crowdflow_dna.api.security import security_store
 from crowdflow_dna.errors import (
     CrowdFlowError,
     InvalidVideoFormatError,
@@ -257,11 +258,14 @@ def create_app(
     @asynccontextmanager
     async def live_lifespan(application: FastAPI) -> AsyncIterator[Mapping[str, Any] | None]:
         async with application_lifespan(application) as state:
+            await run_in_threadpool(lambda: security_store().cameras.reconcile_interrupted_sessions())
             try:
                 yield state
             finally:
-                await run_in_threadpool(stop_live_sessions)
-                await run_in_threadpool(stop_offline_jobs)
+                try:
+                    await run_in_threadpool(stop_live_sessions)
+                finally:
+                    await run_in_threadpool(stop_offline_jobs)
 
     app.router.lifespan_context = live_lifespan
 

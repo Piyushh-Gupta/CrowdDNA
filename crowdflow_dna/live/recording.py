@@ -92,9 +92,18 @@ class Recorder:
         output = root / "recording.mp4"
         if output.is_file():
             return output
-        with (root / "observations.jsonl").open(encoding="utf-8") as stream:
-            rows = [(int(row["observation"]), float(row["timestamp_s"]))
-                    for row in (json.loads(line) for line in stream)]
+        rows: list[tuple[int, float]] = []
+        with (root / "observations.jsonl").open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    row = json.loads(stripped)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and "observation" in row and "timestamp_s" in row:
+                    rows.append((int(row["observation"]), float(row["timestamp_s"])))
         if not rows:
             raise ValueError("No recorded frames are available.")
         concat = root / "recording.concat"
