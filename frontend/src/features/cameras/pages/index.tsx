@@ -240,6 +240,7 @@ export function CameraManagementPage() {
           </p>
         </div>
         <div className="cam-head-actions">
+          <Link className="btn btn-secondary btn-sm" to="/wall">Open Camera Wall</Link>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
