@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList,
-  faFileLines, faGear, faHeartPulse, faHouse, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faUsers, faVideo,
+  faFileLines, faGear, faHeartPulse, faHouse, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faTableCells, faUsers, faVideo,
 } from '@fortawesome/free-solid-svg-icons';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { apiClient, buildUrl, type JobResponse } from '../../api/client';
@@ -9,6 +9,7 @@ import { ApiError } from '../../api/errors';
 import type { CombinedDiagnosticReport, TimelineEntryDTO } from '../../api/types';
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../providers/ThemeProvider';
+import { loadCameras, type CameraListResponse } from '../cameras/api';
 import { loadLiveSessions, sessionPath, type LiveSnapshot } from '../live/api';
 import * as Lazy from '../../routing/lazy';
 import {
@@ -27,6 +28,7 @@ import './scms.css';
 const pages = [
   ['/', 'Overview', faHouse],
   ['/monitoring', 'Monitoring', faVideo],
+  ['/wall', 'Camera wall', faTableCells],
   ['/cameras', 'Cameras', faCamera],
   ['/analytics', 'Analytics', faChartColumn],
   ['/reports', 'Reports', faFileLines],
@@ -70,7 +72,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const path = location.pathname === '/events' ? '/logs' : location.pathname === '/history' ? '/reports' : location.pathname;
   const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
-    '/': 'Command center', '/monitoring': 'Live monitoring', '/cameras': 'Camera management', '/analytics': 'Crowd analytics',
+    '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/analytics': 'Crowd analytics',
     '/reports': 'Reports', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 
@@ -164,36 +166,92 @@ export function ProductShell({ children }: { children: ReactNode }) {
   );
 }
 
+const ACTIVE_OVERVIEW_STATES = new Set(['connecting', 'streaming', 'reconnecting', 'paused', 'stopping']);
+
 function useArchive() {
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [streams, setStreams] = useState<LiveSnapshot[]>([]);
+  const [cameraData, setCameraData] = useState<CameraListResponse | null>(null);
   const [failed, setFailed] = useState(false);
+  const [liveFailed, setLiveFailed] = useState(false);
+  const [liveOnlyFailed, setLiveOnlyFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     const controller = new AbortController();
-    Promise.allSettled([apiClient.listJobs(controller.signal), loadLiveSessions(controller.signal)]).then(([jobResult, liveResult]) => {
+    Promise.allSettled([
+      apiClient.listJobs(controller.signal),
+      loadLiveSessions(controller.signal),
+      loadCameras(undefined, controller.signal),
+    ]).then(async ([jobResult, liveResult, cameraResult]) => {
       if (controller.signal.aborted) return;
       if (jobResult.status === 'fulfilled') setJobs(jobResult.value);
-      if (liveResult.status === 'fulfilled') setStreams(liveResult.value);
-      setFailed(jobResult.status === 'rejected' || liveResult.status === 'rejected');
+      if (cameraResult.status === 'fulfilled') setCameraData(cameraResult.value);
+
+      if (liveResult.status === 'fulfilled') {
+        const baseStreams = liveResult.value;
+        const activeList = baseStreams.filter((stream) => ACTIVE_OVERVIEW_STATES.has(stream.state));
+        if (activeList.length > 0) {
+          const detailResults = await Promise.allSettled(
+            activeList.map((stream) =>
+              apiClient.get<LiveSnapshot>(sessionPath(stream.id), controller.signal),
+            ),
+          );
+          if (controller.signal.aborted) return;
+          const detailsById = new Map<string, LiveSnapshot>();
+          for (const res of detailResults) {
+            if (res.status === 'fulfilled' && res.value?.id) {
+              detailsById.set(res.value.id, res.value);
+            }
+          }
+          setStreams(baseStreams.map((stream) => detailsById.get(stream.id) ?? stream));
+        } else {
+          setStreams(baseStreams);
+        }
+      }
+
+      setLiveOnlyFailed(liveResult.status === 'rejected');
+      setLiveFailed(liveResult.status === 'rejected' && cameraResult.status === 'rejected');
+      setFailed(
+        jobResult.status === 'rejected' ||
+          liveResult.status === 'rejected' ||
+          cameraResult.status === 'rejected',
+      );
       setLoading(false);
     });
     return () => controller.abort();
   }, []);
-  return { jobs, streams, failed, loading };
+  return { jobs, streams, cameraData, failed, liveFailed, liveOnlyFailed, loading };
 }
 
 export function ProductOverview() {
-  const { jobs, streams, failed, loading } = useArchive();
-  const active = streams.find((stream) => ['connecting', 'streaming', 'reconnecting', 'paused'].includes(stream.state));
+  const { jobs, streams, cameraData, failed, liveFailed, liveOnlyFailed, loading } = useArchive();
+  const activeStreams = streams.filter((stream) =>
+    ['connecting', 'streaming', 'reconnecting', 'paused'].includes(stream.state),
+  );
+  const freshActiveStreams = activeStreams.filter(
+    (stream) => stream.observation?.fresh === true && stream.observation.estimated_count != null,
+  );
+  const currentCount: number | string =
+    freshActiveStreams.length > 0
+      ? freshActiveStreams.reduce((sum, stream) => sum + (stream.observation?.estimated_count ?? 0), 0)
+      : '—';
+  const summary = cameraData?.summary ?? null;
+  const admission = cameraData?.admission ?? null;
+
   const completed = jobs.filter((job) => job.status === 'completed');
   const recordings = streams.filter((stream) => stream.recording.exports_ready);
   const [recentAlerts, setRecentAlerts] = useState<number | null>(null);
+  const [alertsFailed, setAlertsFailed] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     apiClient.get<Incident[]>('/api/operations/incidents?limit=100', controller.signal)
-      .then(rows => setRecentAlerts(rows.filter(row => row.origin === 'server' && /capacity|restricted/i.test(row.type)).length))
-      .catch(() => undefined);
+      .then(rows => {
+        setRecentAlerts(rows.filter(row => row.origin === 'server' && /capacity|restricted/i.test(row.type)).length);
+        setAlertsFailed(false);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAlertsFailed(true);
+      });
     return () => controller.abort();
   }, []);
   const latest = completed[0]?.result;
@@ -201,14 +259,35 @@ export function ProductOverview() {
     const count = row.density_assisted_count ?? row.active_tracks ?? row.pedestrian_count;
     return count == null ? [] : [count];
   }) ?? [];
+  const activeCountValue = liveFailed
+    ? '—'
+    : admission
+      ? admission.active_live_sessions
+      : liveOnlyFailed
+        ? (summary?.active_monitoring ?? '—')
+        : activeStreams.length;
+  const activeDetail = admission
+    ? `${admission.active_live_sessions}/${admission.configured_max_live_sessions} ${admission.mode === 'experimental_two_stream' ? 'experimental cap' : 'safe default'}`
+    : `${summary?.total ?? 0} registered cameras`;
+  const healthValue =
+    failed || alertsFailed || (summary?.failed ?? 0) > 0 || (summary?.stale ?? 0) > 0
+      ? 'Check status'
+      : 'Ready';
+
   const stats = [
-    ['Active cameras', active ? 1 : 0, 'Single live stream', faVideo, 'violet'],
-    ['Current count', active?.observation?.estimated_count ?? '—', 'Latest live observation', faUsers, 'green'],
+    ['Active cameras', activeCountValue, activeDetail, faVideo, 'violet'],
+    ['Current count', currentCount, freshActiveStreams.length > 0 ? `Across ${freshActiveStreams.length} fresh stream${freshActiveStreams.length === 1 ? '' : 's'}` : 'Latest live observation', faUsers, 'green'],
     ['Average count', (counts.length ? (counts.reduce((sum, count) => sum + count, 0) / counts.length).toFixed(1) : null) ?? '—', 'Latest completed upload', faChartColumn, 'blue'],
     ['Peak count', latest?.peak_count ?? '—', 'Latest completed upload', faMountainSun, 'violet'],
-    ['Safety alerts', recentAlerts ?? '—', 'In the latest 100 incidents', faBell, 'amber'],
-    ['System health', failed ? 'Check status' : 'Ready', 'Workspace services', faHeartPulse, 'teal'],
+    ['Safety alerts', recentAlerts ?? '—', alertsFailed ? 'Could not load incidents' : 'In the latest 100 incidents', faBell, 'amber'],
+    ['System health', healthValue, 'Workspace services', faHeartPulse, 'teal'],
   ] as const;
+
+  const readinessLine = admission
+    ? `${admission.available_live_slots} ${admission.available_live_slots === 1 ? 'slot' : 'slots'} available · ${admission.active_live_sessions}/${admission.configured_max_live_sessions} active (${admission.mode === 'experimental_two_stream' ? 'experimental 2-stream cap' : 'single-stream default'})`
+    : summary
+      ? `Camera inventory summary: ${summary.total} registered (${summary.active_monitoring} active)`
+      : 'Camera inventory summary';
 
   return (
     <>
@@ -302,8 +381,24 @@ export function ProductOverview() {
         </section>
         <section className="panel system-panel">
           <h2>Platform readiness</h2>
-          <p>{active ? 'Live monitoring is in use.' : 'One live stream slot is available.'}</p>
+          <p>{readinessLine}</p>
+          {summary && (
+            <p>
+              {summary.total} total · {summary.enabled} enabled · {summary.unmonitored} unmonitored ·{' '}
+              {summary.stale} stale · {summary.failed} failed
+            </p>
+          )}
           <p>{loading ? 'Checking stored sessions…' : `${completed.length} completed video analyses`}</p>
+          <Link className="m96-row-link" to="/wall">
+            <span aria-hidden="true">⊞</span>
+            <div><strong>Open camera wall</strong></div>
+            <b>↗</b>
+          </Link>
+          <Link className="m96-row-link" to="/cameras">
+            <span aria-hidden="true">◉</span>
+            <div><strong>Manage cameras</strong></div>
+            <b>↗</b>
+          </Link>
           <Link className="m96-row-link" to="/settings"><span aria-hidden="true">⚙</span><strong>System settings</strong></Link>
         </section>
       </div>
@@ -324,7 +419,11 @@ export function ProductOverview() {
 export function Monitoring() {
   const [params, setParams] = useSearchParams();
   const querySource = params.get('source');
-  const source = querySource && ['camera', 'local', 'rtsp', 'http', 'replay'].includes(querySource) ? querySource : 'upload';
+  const normalizedQuerySource = querySource === 'webcam' ? 'local' : querySource;
+  const source =
+    normalizedQuerySource && ['camera', 'local', 'rtsp', 'http', 'replay'].includes(normalizedQuerySource)
+      ? normalizedQuerySource
+      : 'upload';
   const { account } = useAuth();
   const consentKey = 'crowddna-responsible-use:' + (account?.username ?? '');
   const [accepted, setAccepted] = useState(() => window.sessionStorage.getItem(consentKey) === 'yes');
