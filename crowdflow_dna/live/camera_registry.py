@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -50,6 +50,39 @@ CREATE TABLE IF NOT EXISTS cameras (
     last_test_latency_ms REAL
 );
 CREATE INDEX IF NOT EXISTS cameras_owner_idx ON cameras(owner_username, updated_at DESC);
+CREATE TABLE IF NOT EXISTS camera_session_history (
+    session_id TEXT PRIMARY KEY,
+    camera_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    owner_username TEXT NOT NULL REFERENCES users(username),
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    last_observed_at REAL,
+    final_state TEXT NOT NULL,
+    timestamp_origin TEXT NOT NULL DEFAULT 'frame_receipt',
+    source_fps REAL,
+    configured_interval INTEGER NOT NULL DEFAULT 3,
+    stale_after_s REAL NOT NULL DEFAULT 1.0,
+    gap_reset_s REAL NOT NULL DEFAULT 2.0,
+    recording_enabled INTEGER NOT NULL DEFAULT 0,
+    captured_frames INTEGER NOT NULL DEFAULT 0,
+    analyzed_frames INTEGER NOT NULL DEFAULT 0,
+    dropped_frames INTEGER NOT NULL DEFAULT 0,
+    overwritten_before_analysis INTEGER NOT NULL DEFAULT 0,
+    expired_before_analysis INTEGER NOT NULL DEFAULT 0,
+    fresh_observations INTEGER,
+    total_observations INTEGER,
+    reconnect_count INTEGER NOT NULL DEFAULT 0,
+    gap_count INTEGER NOT NULL DEFAULT 0,
+    max_gap_s REAL,
+    last_error TEXT,
+    events_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS camera_session_history_camera_idx
+    ON camera_session_history(camera_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS camera_session_history_owner_idx
+    ON camera_session_history(owner_username, started_at DESC);
 """
 
 
@@ -418,3 +451,271 @@ class CameraRegistryStore:
                 )
             if actor:
                 self._audit(connection, "camera_connection_tested", actor, camera_id)
+
+    _HISTORY_COLUMNS = (
+        "session_id, camera_id, source_id, source_kind, owner_username, started_at, ended_at, "
+        "last_observed_at, final_state, timestamp_origin, source_fps, configured_interval, "
+        "stale_after_s, gap_reset_s, recording_enabled, captured_frames, analyzed_frames, "
+        "dropped_frames, overwritten_before_analysis, expired_before_analysis, "
+        "fresh_observations, total_observations, reconnect_count, gap_count, max_gap_s, "
+        "last_error, events_json"
+    )
+
+    @staticmethod
+    def _decode_history(row: sqlite3.Row | tuple[Any, ...]) -> dict[str, Any]:
+        (
+            session_id, camera_id, source_id, source_kind, owner_username, started_at, ended_at,
+            last_observed_at, final_state, timestamp_origin, source_fps, configured_interval,
+            stale_after_s, gap_reset_s, recording_enabled, captured_frames, analyzed_frames,
+            dropped_frames, overwritten_before_analysis, expired_before_analysis,
+            fresh_observations, total_observations, reconnect_count, gap_count, max_gap_s,
+            last_error, events_json,
+        ) = row
+        try:
+            events = json.loads(events_json) if events_json else []
+            if not isinstance(events, list):
+                events = []
+        except ValueError:
+            events = []
+        return {
+            "session_id": session_id,
+            "camera_id": camera_id,
+            "source_id": source_id,
+            "source_kind": source_kind,
+            "owner_username": owner_username,
+            "started_at": float(started_at),
+            "ended_at": float(ended_at) if ended_at is not None else None,
+            "last_observed_at": float(last_observed_at) if last_observed_at is not None else None,
+            "final_state": final_state,
+            "timestamp_origin": timestamp_origin,
+            "source_fps": float(source_fps) if source_fps is not None else None,
+            "configured_interval": int(configured_interval),
+            "stale_after_s": float(stale_after_s),
+            "gap_reset_s": float(gap_reset_s),
+            "recording_enabled": bool(recording_enabled),
+            "captured_frames": int(captured_frames),
+            "analyzed_frames": int(analyzed_frames),
+            "dropped_frames": int(dropped_frames),
+            "overwritten_before_analysis": int(overwritten_before_analysis),
+            "expired_before_analysis": int(expired_before_analysis),
+            "fresh_observations": int(fresh_observations) if fresh_observations is not None else None,
+            "total_observations": int(total_observations) if total_observations is not None else None,
+            "reconnect_count": int(reconnect_count),
+            "gap_count": int(gap_count),
+            "max_gap_s": float(max_gap_s) if max_gap_s is not None else None,
+            "last_error": last_error,
+            "events": events,
+            "events_json": events_json,
+        }
+
+    def upsert_session_history(
+        self,
+        *,
+        session_id: str,
+        camera_id: str,
+        source_id: str,
+        source_kind: str,
+        owner_username: str,
+        started_at: float,
+        final_state: str,
+        ended_at: float | None = None,
+        last_observed_at: float | None = None,
+        timestamp_origin: str = "frame_receipt",
+        source_fps: float | None = None,
+        configured_interval: int = 3,
+        stale_after_s: float = 1.0,
+        gap_reset_s: float = 2.0,
+        recording_enabled: bool = False,
+        captured_frames: int = 0,
+        analyzed_frames: int = 0,
+        dropped_frames: int = 0,
+        overwritten_before_analysis: int = 0,
+        expired_before_analysis: int = 0,
+        fresh_observations: int | None = None,
+        total_observations: int | None = None,
+        reconnect_count: int = 0,
+        gap_count: int = 0,
+        max_gap_s: float | None = None,
+        last_error: str | None = None,
+        events_json: str | list[dict[str, Any]] = "[]",
+    ) -> None:
+        """Persist or update bounded session coverage and lifecycle history for a camera."""
+        encoded_events = (
+            events_json
+            if isinstance(events_json, str)
+            else json.dumps(events_json, ensure_ascii=False)
+        )
+        safe_error = str(last_error)[:500] if last_error is not None else None
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                f"""INSERT INTO camera_session_history ({self._HISTORY_COLUMNS})
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        ended_at = COALESCE(excluded.ended_at, camera_session_history.ended_at),
+                        last_observed_at = CASE
+                            WHEN excluded.last_observed_at IS NOT NULL AND camera_session_history.last_observed_at IS NOT NULL
+                                THEN MAX(excluded.last_observed_at, camera_session_history.last_observed_at)
+                            ELSE COALESCE(excluded.last_observed_at, camera_session_history.last_observed_at)
+                        END,
+                        final_state = CASE
+                            WHEN camera_session_history.final_state IN ('completed', 'stopped', 'failed')
+                                AND excluded.final_state NOT IN ('completed', 'stopped', 'failed')
+                                THEN camera_session_history.final_state
+                            ELSE excluded.final_state
+                        END,
+                        timestamp_origin = excluded.timestamp_origin,
+                        source_fps = COALESCE(excluded.source_fps, camera_session_history.source_fps),
+                        configured_interval = excluded.configured_interval,
+                        stale_after_s = excluded.stale_after_s,
+                        gap_reset_s = excluded.gap_reset_s,
+                        recording_enabled = excluded.recording_enabled,
+                        captured_frames = MAX(excluded.captured_frames, camera_session_history.captured_frames),
+                        analyzed_frames = MAX(excluded.analyzed_frames, camera_session_history.analyzed_frames),
+                        dropped_frames = MAX(excluded.dropped_frames, camera_session_history.dropped_frames),
+                        overwritten_before_analysis = MAX(
+                            excluded.overwritten_before_analysis,
+                            camera_session_history.overwritten_before_analysis
+                        ),
+                        expired_before_analysis = MAX(
+                            excluded.expired_before_analysis,
+                            camera_session_history.expired_before_analysis
+                        ),
+                        fresh_observations = CASE
+                            WHEN excluded.fresh_observations IS NOT NULL AND camera_session_history.fresh_observations IS NOT NULL
+                                THEN MAX(excluded.fresh_observations, camera_session_history.fresh_observations)
+                            ELSE COALESCE(excluded.fresh_observations, camera_session_history.fresh_observations)
+                        END,
+                        total_observations = CASE
+                            WHEN excluded.total_observations IS NOT NULL AND camera_session_history.total_observations IS NOT NULL
+                                THEN MAX(excluded.total_observations, camera_session_history.total_observations)
+                            ELSE COALESCE(excluded.total_observations, camera_session_history.total_observations)
+                        END,
+                        reconnect_count = MAX(excluded.reconnect_count, camera_session_history.reconnect_count),
+                        gap_count = MAX(excluded.gap_count, camera_session_history.gap_count),
+                        max_gap_s = CASE
+                            WHEN excluded.max_gap_s IS NOT NULL AND camera_session_history.max_gap_s IS NOT NULL
+                                THEN MAX(excluded.max_gap_s, camera_session_history.max_gap_s)
+                            ELSE COALESCE(excluded.max_gap_s, camera_session_history.max_gap_s)
+                        END,
+                        last_error = COALESCE(excluded.last_error, camera_session_history.last_error),
+                        events_json = excluded.events_json""",
+                (
+                    session_id,
+                    camera_id,
+                    source_id,
+                    source_kind,
+                    owner_username,
+                    float(started_at),
+                    float(ended_at) if ended_at is not None else None,
+                    float(last_observed_at) if last_observed_at is not None else None,
+                    final_state,
+                    timestamp_origin,
+                    float(source_fps) if source_fps is not None else None,
+                    int(configured_interval),
+                    float(stale_after_s),
+                    float(gap_reset_s),
+                    int(bool(recording_enabled)),
+                    int(captured_frames),
+                    int(analyzed_frames),
+                    int(dropped_frames),
+                    int(overwritten_before_analysis),
+                    int(expired_before_analysis),
+                    int(fresh_observations) if fresh_observations is not None else None,
+                    int(total_observations) if total_observations is not None else None,
+                    int(reconnect_count),
+                    int(gap_count),
+                    float(max_gap_s) if max_gap_s is not None else None,
+                    safe_error,
+                    encoded_events,
+                ),
+            )
+
+    def list_session_history(
+        self,
+        identity: Identity,
+        camera_ids: Sequence[str] | None = None,
+        start_at: float | None = None,
+        end_at: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """List persisted camera session history records visible to identity."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if identity.role != "admin":
+            clauses.append("owner_username = ?")
+            params.append(identity.username)
+        if camera_ids is not None:
+            unique_ids = list(dict.fromkeys(camera_ids))
+            if not unique_ids:
+                return []
+            placeholders = ", ".join("?" for _ in unique_ids)
+            clauses.append(f"camera_id IN ({placeholders})")
+            params.extend(unique_ids)
+        if end_at is not None:
+            clauses.append("started_at <= ?")
+            params.append(float(end_at))
+        if start_at is not None:
+            clauses.append("COALESCE(ended_at, last_observed_at, started_at) >= ?")
+            params.append(float(start_at))
+
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT {self._HISTORY_COLUMNS} FROM camera_session_history{where_sql} ORDER BY started_at DESC",
+                params,
+            ).fetchall()
+        return [self._decode_history(row) for row in rows]
+
+    def session_camera_map(self, identity: Identity) -> dict[str, dict[str, Any]]:
+        """Map visible session IDs to camera metadata, labeling deleted cameras transparently."""
+        with self._connect() as connection:
+            if identity.role == "admin":
+                hist_rows = connection.execute(
+                    """SELECT h.session_id, h.camera_id, h.source_id, h.source_kind,
+                              c.display_name, c.location, c.tags, c.owner_username
+                       FROM camera_session_history h
+                       LEFT JOIN cameras c ON c.id = h.camera_id"""
+                ).fetchall()
+                cam_rows = connection.execute(
+                    """SELECT last_session_id, id, source_id, source_kind, display_name, location, tags, owner_username
+                       FROM cameras WHERE last_session_id IS NOT NULL"""
+                ).fetchall()
+            else:
+                hist_rows = connection.execute(
+                    """SELECT h.session_id, h.camera_id, h.source_id, h.source_kind,
+                              c.display_name, c.location, c.tags, c.owner_username
+                       FROM camera_session_history h
+                       LEFT JOIN cameras c ON c.id = h.camera_id
+                       WHERE h.owner_username = ?""",
+                    (identity.username,),
+                ).fetchall()
+                cam_rows = connection.execute(
+                    """SELECT last_session_id, id, source_id, source_kind, display_name, location, tags, owner_username
+                       FROM cameras WHERE last_session_id IS NOT NULL AND owner_username = ?""",
+                    (identity.username,),
+                ).fetchall()
+
+        mapping: dict[str, dict[str, Any]] = {}
+        for session_id, camera_id, source_id, source_kind, display_name, location, tags_json, _ in hist_rows:
+            deleted = display_name is None
+            mapping[session_id] = {
+                "camera_id": camera_id,
+                "camera_name": "(Deleted camera)" if deleted else display_name,
+                "camera_deleted": deleted,
+                "location": "" if deleted else (location or ""),
+                "tags": [] if deleted else (json.loads(tags_json) if tags_json else []),
+                "source_id": source_id,
+                "source_kind": source_kind,
+            }
+        for session_id, camera_id, source_id, source_kind, display_name, location, tags_json, _ in cam_rows:
+            if session_id and session_id not in mapping:
+                mapping[session_id] = {
+                    "camera_id": camera_id,
+                    "camera_name": display_name,
+                    "camera_deleted": False,
+                    "location": location or "",
+                    "tags": json.loads(tags_json) if tags_json else [],
+                    "source_id": source_id,
+                    "source_kind": source_kind,
+                }
+        return mapping

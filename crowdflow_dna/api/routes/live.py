@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from collections import deque
 from pathlib import Path
 from typing import Any, Iterator
@@ -23,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from crowdflow_dna.api.access import actor, token_for
 from crowdflow_dna.api.operational_exports import evidence_images, operational_csv, operational_snapshot, with_operations
 from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis
-from crowdflow_dna.api.security import security_store
+from crowdflow_dna.api.security import Identity, security_store
 from crowdflow_dna.api.storage import StorageLimitError, check_storage
 from crowdflow_dna.intelligence.engine import analyze_live_recording
 from crowdflow_dna.intelligence.pdf_report import render_diagnostic_pdf
@@ -199,6 +200,27 @@ def live_diagnostics(request: Request) -> dict[str, Any]:
     }
 
 
+def _normalize_disk_session(path: Path) -> dict[str, Any]:
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError("Invalid session summary.")
+    loaded.setdefault("id", path.parent.name)
+    loaded.setdefault("source", {"id": loaded.get("source_id") or path.parent.name[:8], "kind": loaded.get("source_kind") or "live"})
+    loaded.setdefault("config", {"counting_mode": "discrete_tracking", "stale_after_s": 1.0})
+    loaded.setdefault("metadata", {})
+    loaded.setdefault("metrics", {})
+    loaded.setdefault(
+        "recording",
+        {
+            "enabled": True,
+            "exports_ready": (path.parent / "observations.jsonl").is_file(),
+            "dropped": 0,
+            "limited_reason": None,
+        },
+    )
+    return loaded
+
+
 @router.get("/sessions")
 def list_sessions(request: Request) -> list[dict[str, Any]]:
     """List recent live sessions and completed recordings retained on disk."""
@@ -209,7 +231,7 @@ def list_sessions(request: Request) -> list[dict[str, Any]]:
     for item in sorted(_root().glob("*/session.json")):
         if item.parent.name in visible and item.parent.name not in results and not item.parent.is_symlink():
             try:
-                results[item.parent.name] = json.loads(item.read_text(encoding="utf-8"))
+                results[item.parent.name] = _normalize_disk_session(item)
             except (ValueError, OSError):
                 continue
     ordered = sorted(results.values(), key=lambda record: record["created_at"], reverse=True)
@@ -223,6 +245,7 @@ def _allocate_session_locked(
     owner_username: str,
     actor_username: str,
     camera_id: str | None = None,
+    session_history_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> LiveSession:
     if len(_sessions) >= 16:
         removable = next(
@@ -243,7 +266,13 @@ def _allocate_session_locked(
             check_storage((reserved + 1) * 256 * 1024**2)
         except StorageLimitError as error:
             raise HTTPException(507, str(error)) from None
-    item = LiveSession(settings, source, _root(), camera_id=camera_id)
+    item = LiveSession(
+        settings,
+        source,
+        _root(),
+        camera_id=camera_id,
+        session_history_sink=session_history_sink,
+    )
     store = security_store()
     store.claim("live", item.id, owner_username)
     item.operational_analysis = LiveOperationalAnalysis(store.operations, item.id)
@@ -274,9 +303,51 @@ def start_session_for_camera(
 ) -> LiveSession:
     """Create and immediately start a bounded live session bound to a persistent camera."""
     source = _source(settings.source_id)
+
+    def _history_sink(payload: dict[str, Any]) -> None:
+        if not payload.get("camera_id"):
+            return
+        try:
+            security_store().cameras.upsert_session_history(
+                session_id=str(payload["session_id"]),
+                camera_id=str(payload["camera_id"]),
+                source_id=str(payload["source_id"]),
+                source_kind=str(payload["source_kind"]),
+                owner_username=owner_username,
+                started_at=float(payload["started_at"]),
+                ended_at=payload.get("ended_at"),
+                last_observed_at=payload.get("last_observed_at"),
+                final_state=str(payload["final_state"]),
+                timestamp_origin=str(payload.get("timestamp_origin", "frame_receipt")),
+                source_fps=payload.get("source_fps"),
+                configured_interval=int(payload.get("configured_interval", 3)),
+                stale_after_s=float(payload.get("stale_after_s", 1.0)),
+                gap_reset_s=float(payload.get("gap_reset_s", 2.0)),
+                recording_enabled=bool(payload.get("recording_enabled", False)),
+                captured_frames=int(payload.get("captured_frames", 0)),
+                analyzed_frames=int(payload.get("analyzed_frames", 0)),
+                dropped_frames=int(payload.get("dropped_frames", 0)),
+                overwritten_before_analysis=int(payload.get("overwritten_before_analysis", 0)),
+                expired_before_analysis=int(payload.get("expired_before_analysis", 0)),
+                fresh_observations=payload.get("fresh_observations"),
+                total_observations=payload.get("total_observations"),
+                reconnect_count=int(payload.get("reconnect_count", 0)),
+                gap_count=int(payload.get("gap_count", 0)),
+                max_gap_s=payload.get("max_gap_s"),
+                last_error=payload.get("last_error"),
+                events_json=payload.get("events", []),
+            )
+        except Exception:
+            pass
+
     with _lock:
         item = _allocate_session_locked(
-            settings, source, owner_username=owner_username, actor_username=actor_username, camera_id=camera_id,
+            settings,
+            source,
+            owner_username=owner_username,
+            actor_username=actor_username,
+            camera_id=camera_id,
+            session_history_sink=_history_sink,
         )
         try:
             item.start()
@@ -285,6 +356,19 @@ def start_session_for_camera(
             security_store().remove_artifact("live", item.id, actor_username, "live_session_start_rejected")
             raise HTTPException(409, str(exc)) from None
         return item
+
+
+def active_camera_sessions_snapshot(identity: Identity) -> list[dict[str, Any]]:
+    """Return read-only snapshots of visible in-memory live sessions without lock contention."""
+    visible = security_store().visible(identity, "live")
+    with _lock:
+        items = [item for sid, item in _sessions.items() if sid in visible]
+    results: list[dict[str, Any]] = []
+    for item in items:
+        snap = item.snapshot(include_frame=False)
+        history = item.history_payload()
+        results.append({**history, "snapshot": snap})
+    return results
 
 
 def camera_session_snapshot(camera_id: str, last_session_id: str | None = None) -> tuple[LiveSession | None, dict[str, Any] | None]:
@@ -305,7 +389,7 @@ def camera_session_snapshot(camera_id: str, last_session_id: str | None = None) 
         try:
             path = _recording(UUID(last_session_id)) / "session.json"
             if path.is_file():
-                return None, json.loads(path.read_text(encoding="utf-8"))
+                return None, _normalize_disk_session(path)
         except (ValueError, OSError, HTTPException):
             return None, None
     return None, None
@@ -322,7 +406,10 @@ def get_session(session_id: UUID, request: Request) -> dict[str, Any]:
     path = _recording(session_id) / "session.json"
     if not path.is_file():
         raise HTTPException(404, "Live session not found.")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return _normalize_disk_session(path)
+    except (ValueError, OSError):
+        raise HTTPException(409, "Live session summary is unreadable.") from None
 
 
 @router.patch("/sessions/{session_id}")

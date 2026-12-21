@@ -102,6 +102,10 @@ class SecurityStore:
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
                 ("camera_registry", CAMERA_REGISTRY_SCHEMA_VERSION, time.time()),
             )
+            connection.execute(
+                "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
+                ("camera_session_history", 1, time.time()),
+            )
             connection.commit()
             self._initialized = True
 
