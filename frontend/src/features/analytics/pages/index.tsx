@@ -9,14 +9,20 @@ import { CrowdIntelligenceCard } from '../../dashboard/components/CrowdIntellige
 import { loadLiveSessions, sessionPath, type LiveSnapshot, type Measurement } from '../../live/api';
 import { IntelligentResultsWorkspace } from '../../results/components/IntelligentResultsWorkspace';
 import { LiveRecordingList } from '../../live/components/LiveRecordingList';
+import { CrossCameraCoveragePanel } from '../../crossCamera/components/CrossCameraCoveragePanel';
 
 type WindowPreset = 'all' | 'first_half' | 'second_half' | 'peak';
+type AnalyticsViewMode = 'single' | 'cross-camera';
 
 export function AnalyticsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlJobId = searchParams.get('job_id') || '';
   const urlSessionId = searchParams.get('session') || '';
+  const urlView = searchParams.get('view');
 
+  const [viewMode, setViewMode] = useState<AnalyticsViewMode>(() =>
+    urlView === 'cross-camera' && !urlJobId && !urlSessionId ? 'cross-camera' : 'single',
+  );
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobResponse | null>(null);
   const [liveRecordings, setLiveRecordings] = useState<LiveSnapshot[]>([]);
@@ -30,17 +36,40 @@ export function AnalyticsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (urlView === 'cross-camera') {
+      setViewMode('cross-camera');
+    } else if (urlJobId || urlSessionId) {
+      setViewMode('single');
+    }
+  }, [urlJobId, urlSessionId, urlView]);
+
+  const handleSelectViewMode = (nextMode: AnalyticsViewMode) => {
+    setViewMode(nextMode);
+    const updated = new URLSearchParams(searchParams);
+    if (nextMode === 'cross-camera') {
+      updated.set('view', 'cross-camera');
+      updated.delete('job_id');
+      updated.delete('session');
+    } else {
+      updated.delete('view');
+    }
+    setSearchParams(updated);
+  };
+
+  useEffect(() => {
+    if (viewMode !== 'single') return;
     const controller = new AbortController();
     loadLiveSessions(controller.signal).then(setLiveRecordings).catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [viewMode]);
 
   const readyLiveRecordings = useMemo(
-    () => liveRecordings.filter((s) => s.recording.exports_ready),
+    () => liveRecordings.filter((s) => Boolean(s?.recording?.exports_ready)),
     [liveRecordings],
   );
 
   useEffect(() => {
+    if (viewMode !== 'single') return;
     let active = true;
     const loadAnalytics = async () => {
       setLoading(true);
@@ -85,9 +114,10 @@ export function AnalyticsPage() {
     return () => {
       active = false;
     };
-  }, [urlJobId, urlSessionId]);
+  }, [urlJobId, urlSessionId, viewMode]);
 
   useEffect(() => {
+    if (viewMode !== 'single') return;
     const targetSessionId =
       urlSessionId || (!urlJobId && !selectedJob && readyLiveRecordings.length > 0 ? readyLiveRecordings[0].id : '');
     if (!targetSessionId) {
@@ -124,7 +154,7 @@ export function AnalyticsPage() {
       .then(setLiveReport)
       .catch(() => {});
     return () => controller.abort();
-  }, [urlSessionId, urlJobId, selectedJob, readyLiveRecordings]);
+  }, [urlSessionId, urlJobId, selectedJob, readyLiveRecordings, viewMode]);
 
   const rawTimeline: TimelineEntryDTO[] = useMemo(
     () => (selectedLive && urlSessionId ? liveTimeline : selectedJob ? selectedJob.result?.timeline ?? [] : liveTimeline),
@@ -296,12 +326,45 @@ export function AnalyticsPage() {
   }, [timeline, summaryStats.hasDensityMap, summaryStats.hasActiveTracks]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }} data-testid="analytics-page">
+    <div
+      style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0, width: '100%', maxWidth: '100%' }}
+      data-testid="analytics-page"
+    >
       <div className="section-intro">
-        <div><span className="tag">Historical intelligence</span><h2>Occupancy analytics</h2>
-          <p>Inspect trends and measurements from completed sessions.</p></div>
+        <div>
+          <span className="tag">Historical intelligence</span>
+          <h2>Occupancy analytics</h2>
+          <p>
+            {viewMode === 'cross-camera'
+              ? 'Compare temporal availability, frame freshness, and per-camera bounds across authorized cameras.'
+              : 'Inspect trends and measurements from completed sessions.'}
+          </p>
+        </div>
+        <div className="segmented-group" role="group" aria-label="Analytics view mode">
+          <button
+            type="button"
+            className={`segmented-btn ${viewMode === 'single' ? 'active' : ''}`}
+            aria-pressed={viewMode === 'single'}
+            onClick={() => handleSelectViewMode('single')}
+          >
+            Single-session deep dive
+          </button>
+          <button
+            type="button"
+            className={`segmented-btn ${viewMode === 'cross-camera' ? 'active' : ''}`}
+            aria-pressed={viewMode === 'cross-camera'}
+            onClick={() => handleSelectViewMode('cross-camera')}
+          >
+            Cross-camera coverage &amp; comparison
+          </button>
+        </div>
       </div>
-      <section className="panel analytics-toolbar" aria-label="Analytics filters">
+
+      {viewMode === 'cross-camera' ? (
+        <CrossCameraCoveragePanel />
+      ) : (
+        <>
+          <section className="panel analytics-toolbar" aria-label="Analytics filters">
         <div className="segmented-group" role="group" aria-label="Time window preset">
                   {(
                     [
@@ -356,7 +419,7 @@ export function AnalyticsPage() {
                   <optgroup label="Live recordings">
                     {readyLiveRecordings.map((s) => (
                       <option key={s.id} value={`live:${s.id}`}>
-                        {s.source.id} · {s.id.slice(0, 8)}
+                        {s?.source?.id ?? s.id.slice(0, 8)} · {s.id.slice(0, 8)}
                       </option>
                     ))}
                   </optgroup>
@@ -374,13 +437,19 @@ export function AnalyticsPage() {
         </div>
       )}
 
-      {!selectedJob && !selectedLive ? (
+      {loading && !selectedJob && !selectedLive ? (
+        <section className="panel">
+          <div className="empty-state">
+            <strong>Loading completed sessions…</strong>
+          </div>
+        </section>
+      ) : !selectedJob && !selectedLive ? (
         <div className="analytics-grid" data-testid="analytics-empty-state">
           <section className="panel analytics-chart-panel">
             <h2>Occupancy over time</h2>
             <div className="empty-state">
-              <strong>{loading ? 'Loading completed sessions…' : 'No Completed Sessions Available'}</strong>
-              {!loading && <p>Analyze a video or save a live recording to view occupancy trends.</p>}
+              <strong>No Completed Sessions Available</strong>
+              <p>Analyze a video or save a live recording to view occupancy trends.</p>
             </div>
           </section>
           <aside className="panel analytics-summary"><h2>Selected window</h2>
@@ -748,6 +817,8 @@ export function AnalyticsPage() {
             </div>
           </div>
           )}
+        </>
+      )}
         </>
       )}
     </div>

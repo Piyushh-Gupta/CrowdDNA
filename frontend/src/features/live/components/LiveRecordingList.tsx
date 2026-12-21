@@ -10,7 +10,7 @@ export function LiveRecordingList({ sessions }: { sessions: LiveSnapshot[] }) {
   const [removed, setRemoved] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const recorded = sessions.filter((session) => session.recording.exports_ready && !removed.includes(session.id));
+  const recorded = sessions.filter((session) => Boolean(session?.recording?.exports_ready) && !removed.includes(session.id));
   if (!recorded.length) return null;
 
   async function remove(session: LiveSnapshot) {
@@ -34,9 +34,9 @@ export function LiveRecordingList({ sessions }: { sessions: LiveSnapshot[] }) {
         {recorded.map((session) => (
           <li key={session.id}>
             <div>
-              <Link to={`/monitoring?source=camera&session=${session.id}`} style={{ fontWeight: 600 }}>{session.source.id}</Link>
+              <Link to={`/monitoring?source=camera&session=${session.id}`} style={{ fontWeight: 600 }}>{session?.source?.id ?? session.id.slice(0, 8)}</Link>
               <div className="live-muted" style={{ marginTop: '2px' }}>
-                {session.config.counting_mode.replaceAll('_', ' ')} · {session.metrics.analyzed_frames ?? 0} observations
+                {(session?.config?.counting_mode ?? 'discrete_tracking').replaceAll('_', ' ')} · {session?.metrics?.analyzed_frames ?? 0} observations
               </div>
             </div>
             <div className="live-actions">

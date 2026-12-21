@@ -38,6 +38,7 @@ class LiveSession:
         observation_sink: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
         *,
         camera_id: str | None = None,
+        session_history_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.id = str(uuid4())
         self.camera_id = camera_id
@@ -62,6 +63,22 @@ class LiveSession:
         self._counters: dict[str, Any] = {}
         self._observation_at: float | None = None
         self._observation_sink = observation_sink
+        self._session_history_sink = session_history_sink
+        self._reconnect_count = 0
+        self._gap_count = 0
+        self._max_gap_s: float | None = None
+        self._gaps: deque[dict[str, Any]] = deque(maxlen=200)
+        self._total_observations = 0
+        self._fresh_observations = 0
+        self._observed_counts: deque[int] = deque(maxlen=2048)
+        self._count_sum = 0
+        self._count_samples = 0
+        self._peak_observed_count: int | None = None
+        self._latest_fresh_count: int | None = None
+        self._last_observed_at: float | None = None
+        self._ended_at: float | None = None
+        self._last_error: str | None = None
+        self._last_history_emit_mono = 0.0
         self._watchers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self.operational_analysis: LiveOperationalAnalysis | None = None
 
@@ -83,12 +100,82 @@ class LiveSession:
                 except RuntimeError:
                     pass
 
-    def _state_change(self, state: str, detail: str | None = None) -> None:
+    def history_payload(self) -> dict[str, Any]:
+        """Return a thread-safe snapshot of session coverage, gaps, counts, and events."""
+        with self._lock:
+            last_obs_at = self._last_observed_at
+            if last_obs_at is None and self._latest is not None and self._latest.get("captured_at") is not None:
+                last_obs_at = float(self._latest["captured_at"])
+            analyzed = int(self._counters.get("analyzed_frames", 0))
+            total_obs = self._total_observations if self._total_observations > 0 else (analyzed if analyzed > 0 else None)
+            fresh_obs = self._fresh_observations if self._total_observations > 0 else None
+            latest_fresh = self._latest_fresh_count
+            peak_count = self._peak_observed_count
+            mean_count = round(self._count_sum / self._count_samples, 2) if self._count_samples > 0 else None
+            if self._count_samples == 0 and self._latest is not None and self._latest.get("estimated_count") is not None:
+                stub_count = int(self._latest["estimated_count"])
+                peak_count = stub_count
+                mean_count = float(stub_count)
+                age = time.perf_counter() - self._observation_at if self._observation_at is not None else None
+                if bool(self._latest.get("valid")) and self._state == "streaming" and age is not None and age <= self.settings.stale_after_s:
+                    latest_fresh = stub_count
+            return {
+                "session_id": self.id,
+                "camera_id": self.camera_id,
+                "source_id": self.source.id,
+                "source_kind": self.source.kind,
+                "started_at": self.created_at,
+                "ended_at": self._ended_at,
+                "last_observed_at": last_obs_at,
+                "final_state": self._state,
+                "timestamp_origin": self._metadata.get("timestamp_origin", "frame_receipt"),
+                "source_fps": self._metadata.get("source_fps", self.source.fps),
+                "configured_interval": self.settings.interval,
+                "stale_after_s": self.settings.stale_after_s,
+                "gap_reset_s": self.settings.gap_reset_s,
+                "recording_enabled": self.settings.recording,
+                "captured_frames": int(self._counters.get("captured_frames", 0)),
+                "analyzed_frames": analyzed,
+                "dropped_frames": int(self._counters.get("dropped_frames", 0)),
+                "overwritten_before_analysis": int(self._counters.get("overwritten_before_analysis", 0)),
+                "expired_before_analysis": int(self._counters.get("expired_before_analysis", 0)),
+                "fresh_observations": fresh_obs,
+                "total_observations": total_obs,
+                "reconnect_count": self._reconnect_count,
+                "gap_count": self._gap_count,
+                "max_gap_s": self._max_gap_s,
+                "last_error": self._last_error,
+                "events": list(self._events),
+                "gaps": list(self._gaps),
+                "observed_counts": list(self._observed_counts),
+                "latest_fresh_count": latest_fresh,
+                "peak_observed_count": peak_count,
+                "mean_observed_count": mean_count,
+            }
+
+    def _emit_session_history(self, *, emit_at_mono: float | None = None) -> None:
+        if self.camera_id is None or self._session_history_sink is None:
+            return
+        with self._lock:
+            if emit_at_mono is not None:
+                self._last_history_emit_mono = emit_at_mono
+            payload = self.history_payload()
+        try:
+            self._session_history_sink(payload)
+        except Exception:
+            pass
+
+    def _state_change(self, state: str, detail: str | None = None, *, emit_history: bool = True) -> None:
+        should_emit = False
         with self._lock:
             if self._stop.is_set() and state in {"connecting", "streaming", "reconnecting"}:
                 return
             if not self._resumed.is_set() and state in {"connecting", "streaming", "reconnecting"}:
                 return
+            if state == "reconnecting" and self._state != "reconnecting":
+                self._reconnect_count += 1
+            if state == "failed" and detail:
+                self._last_error = detail
             self._state = state
             if state != "streaming":
                 self._latest = None
@@ -96,6 +183,9 @@ class LiveSession:
             self._events.append({"type": "session", "state": state, "at": time.time(), "detail": detail})
             self._version += 1
             self._notify_watchers()
+            should_emit = emit_history and self.camera_id is not None and self._session_history_sink is not None
+        if should_emit:
+            self._emit_session_history(emit_at_mono=time.monotonic())
 
     def update(self, settings: SessionConfig, source: Source) -> None:
         """Replace settings before the session starts."""
@@ -114,14 +204,15 @@ class LiveSession:
                 raise ValueError("Only ready sessions can be started.")
             if not inference_admission.acquire_live(self.id):
                 raise ValueError("Live inference capacity reached or offline inference is active.")
-            self._state_change("connecting")
+            self._state_change("connecting", emit_history=False)
             self._worker = threading.Thread(target=self._run, name=f"live-{self.id}", daemon=True)
             try:
                 self._worker.start()
             except RuntimeError:
                 inference_admission.release_live(self.id)
-                self._state_change("failed", "Unable to start the inference worker.")
+                self._state_change("failed", "Unable to start the inference worker.", emit_history=False)
                 raise
+        self._emit_session_history(emit_at_mono=time.monotonic())
 
     def stop(self, wait: float = 0) -> None:
         """Request a stop. Hold the inference slot until cleanup completes."""
@@ -132,13 +223,14 @@ class LiveSession:
             self._resumed.set()
             prestarted = self._prestarted_capture
             if self._state != "stopping":
-                self._state_change("stopping")
+                self._state_change("stopping", emit_history=False)
             worker = self._worker
         if prestarted is not None:
             interrupt = getattr(prestarted, "interrupt", None)
             if callable(interrupt):
                 interrupt()
         inference_scheduler.cancel(self.id)
+        self._emit_session_history(emit_at_mono=time.monotonic())
         if worker is not None and wait:
             worker.join(timeout=wait)
 
@@ -148,8 +240,9 @@ class LiveSession:
             if self._state not in {"connecting", "streaming", "reconnecting"}:
                 raise ValueError("The session must be running to reconnect.")
             self._reconnect.set()
-            self._state_change("reconnecting", "Reconnect requested.")
+            self._state_change("reconnecting", "Reconnect requested.", emit_history=False)
         inference_scheduler.cancel(self.id)
+        self._emit_session_history(emit_at_mono=time.monotonic())
 
     def pause(self) -> None:
         """Suspend camera inference and close capture at the next worker boundary."""
@@ -160,12 +253,13 @@ class LiveSession:
             self._pause_reset = True
             self._reconnect.set()
             prestarted = self._prestarted_capture
-            self._state_change("paused", "Inference paused; tracking continuity ended.")
+            self._state_change("paused", "Inference paused; tracking continuity ended.", emit_history=False)
         if prestarted is not None:
             interrupt = getattr(prestarted, "interrupt", None)
             if callable(interrupt):
                 interrupt()
         inference_scheduler.cancel(self.id)
+        self._emit_session_history(emit_at_mono=time.monotonic())
 
     def resume(self) -> None:
         """Reconnect after a pause and start a fresh tracking epoch."""
@@ -173,7 +267,8 @@ class LiveSession:
             if self._state != "paused":
                 raise ValueError("Only paused camera inference can resume.")
             self._resumed.set()
-            self._state_change("reconnecting", "Inference resumed with a fresh tracking epoch.")
+            self._state_change("reconnecting", "Inference resumed with a fresh tracking epoch.", emit_history=False)
+        self._emit_session_history(emit_at_mono=time.monotonic())
 
     def snapshot(self, *, include_frame: bool = True) -> dict[str, Any]:
         """Return the latest state, with age computed independently of publisher progress."""
@@ -223,8 +318,28 @@ class LiveSession:
                     self.operational_analysis.finish()
                 if self._stop.is_set():
                     final_state, detail = "stopped", None
+                terminal_payload: dict[str, Any] | None = None
                 with self._lock:
-                    self._state_change(final_state, detail)
+                    self._ended_at = time.time()
+                    if self.camera_id is not None and self._session_history_sink is not None:
+                        self._last_history_emit_mono = time.monotonic()
+                        if final_state == "failed" and detail:
+                            self._last_error = detail
+                        terminal_payload = {
+                            **self.history_payload(),
+                            "final_state": final_state,
+                            "events": [
+                                *list(self._events),
+                                {"type": "session", "state": final_state, "at": self._ended_at, "detail": detail},
+                            ],
+                        }
+                if terminal_payload is not None and self._session_history_sink is not None:
+                    try:
+                        self._session_history_sink(terminal_payload)
+                    except Exception:
+                        pass
+                with self._lock:
+                    self._state_change(final_state, detail, emit_history=False)
                     if self._recorder is not None and self.recording_root.is_dir():
                         report = self.snapshot(include_frame=False)
                         temporary = self.recording_root / "session.json.tmp"
@@ -364,6 +479,7 @@ class LiveSession:
                 self._state_change("connecting" if epoch == 0 else "reconnecting")
                 epoch += 1
                 prior_timestamp: float | None = None
+                prior_wall_at: float | None = None
                 source_anchor: float | None = None
                 timeline_anchor: float | None = None
                 origin_receipt: float | None = None
@@ -390,12 +506,26 @@ class LiveSession:
                         timestamp = max(timestamp, last_published_timestamp + 1e-6)
                         gap = timestamp - prior_timestamp if prior_timestamp is not None else 1.0 / nominal_fps
                         if prior_timestamp is not None and gap > settings.gap_reset_s:
+                            with self._lock:
+                                self._gap_count += 1
+                                self._max_gap_s = max(self._max_gap_s, gap) if self._max_gap_s is not None else gap
+                                if prior_wall_at is not None:
+                                    self._gaps.append(
+                                        {
+                                            "start_at_unix": float(prior_wall_at),
+                                            "end_at_unix": float(frame.receipt_unix),
+                                            "duration_s": round(gap, 3),
+                                            "session_id": self.id,
+                                            "reason": "gap_reset",
+                                        }
+                                    )
                             graph, _ = pipeline._prepare_analysis(metadata, reasons, live=True)
                             observations.invalidate()
                             self._state_change("connecting", "Reset tracking after observation gap.")
                             epoch += 1
                             gap = 1.0 / nominal_fps
                         prior_timestamp = timestamp
+                        prior_wall_at = frame.receipt_unix
                         origin_receipt = origin_receipt or frame.receipt_monotonic
                         infer_start = time.perf_counter()
 
@@ -486,14 +616,32 @@ class LiveSession:
                             prior_overwrites = dropped
                             interval = max(interval - 1, min(interval + 1, target))
                             capture.interval = interval
+                        became_streaming = False
                         with self._lock:
                             if self._pause_reset and self._reconnect.is_set():
                                 continue
                             if self._state != "streaming":
-                                self._state_change("streaming")
+                                self._state_change("streaming", emit_history=False)
+                                became_streaming = True
                             if not self._stop.is_set() and not self._reconnect.is_set():
                                 self._latest = {**row, "jpeg": base64.b64encode(jpeg_bytes).decode("ascii")}
                                 self._observation_at = frame.receipt_monotonic
+                                self._last_observed_at = float(frame.receipt_unix)
+                                self._total_observations += 1
+                                if fresh:
+                                    self._fresh_observations += 1
+                                if row["estimated_count"] is not None:
+                                    int_count = int(row["estimated_count"])
+                                    self._observed_counts.append(int_count)
+                                    self._count_sum += int_count
+                                    self._count_samples += 1
+                                    self._peak_observed_count = (
+                                        max(self._peak_observed_count, int_count)
+                                        if self._peak_observed_count is not None
+                                        else int_count
+                                    )
+                                    if fresh:
+                                        self._latest_fresh_count = int_count
                                 self._events.extend(events)
                                 self._counters = {
                                     "captured_frames": total_seen + capture.frames_seen,
@@ -513,6 +661,13 @@ class LiveSession:
                                 self._notify_watchers()
                         if self._observation_sink is not None:
                             self._observation_sink(row, self._counters)
+                        now_mono = time.monotonic()
+                        if (
+                            self.camera_id is not None
+                            and self._session_history_sink is not None
+                            and (became_streaming or now_mono - self._last_history_emit_mono >= 5.0)
+                        ):
+                            self._emit_session_history(emit_at_mono=now_mono)
                         last_published_timestamp = timestamp
                         if self._recorder is not None and not self._stop.is_set():
                             self._recorder.add(row, jpeg_bytes)

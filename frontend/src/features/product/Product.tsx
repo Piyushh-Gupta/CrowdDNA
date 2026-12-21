@@ -10,6 +10,8 @@ import type { CombinedDiagnosticReport, TimelineEntryDTO } from '../../api/types
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../providers/ThemeProvider';
 import { loadCameras, type CameraListResponse } from '../cameras/api';
+import { crossCameraExportUrl } from '../crossCamera/api';
+import { CrossCameraTimelinePanel } from '../crossCamera/components/CrossCameraTimelinePanel';
 import { loadLiveSessions, sessionPath, type LiveSnapshot } from '../live/api';
 import * as Lazy from '../../routing/lazy';
 import {
@@ -239,7 +241,7 @@ export function ProductOverview() {
   const admission = cameraData?.admission ?? null;
 
   const completed = jobs.filter((job) => job.status === 'completed');
-  const recordings = streams.filter((stream) => stream.recording.exports_ready);
+  const recordings = streams.filter((stream) => Boolean(stream?.recording?.exports_ready));
   const [recentAlerts, setRecentAlerts] = useState<number | null>(null);
   const [alertsFailed, setAlertsFailed] = useState(false);
   useEffect(() => {
@@ -372,7 +374,7 @@ export function ProductOverview() {
             <Link className="m96-row-link" key={rec.id} to={`/reports?session=${rec.id}`}>
               <span>◉</span>
               <div>
-                <strong>{rec.source.id} · Live recording</strong>
+                <strong>{rec?.source?.id ?? rec.id.slice(0, 8)} · Live recording</strong>
                 <small>Saved session {rec.id.slice(0, 8)} · Ready for report &amp; analytics</small>
               </div>
               <b>↗</b>
@@ -501,6 +503,8 @@ function classifyEvent(row: Incident): Exclude<EventCategory, 'all'> {
 
 export function ProductEvents() {
   const { account } = useAuth();
+  const [searchParams] = useSearchParams();
+  const initialCameraId = searchParams.get('camera_id') || undefined;
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<EventCategory>('all');
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -580,7 +584,8 @@ export function ProductEvents() {
   );
 
   return (
-    <>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0, width: '100%', maxWidth: '100%' }}>
+      <CrossCameraTimelinePanel initialCameraId={initialCameraId} />
       <section className="panel event-log">
         <div className="panel-heading"><div><h2>Operational audit trail</h2><p>Search retained incidents, measurements and operator bookmarks.</p></div>
           <button type="button" className="btn btn-secondary btn-sm" disabled={loading || Boolean(pending)} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Refresh</button>
@@ -705,7 +710,7 @@ export function ProductEvents() {
           </div>
         )}
       </section>
-    </>
+    </div>
   );
 }
 
@@ -744,7 +749,7 @@ export function ProductReports() {
   const [telemetry, setTelemetry] = useState<OperationalTelemetry | null>(null);
 
   const completedJobs = useMemo(() => jobs.filter((entry) => entry.status === 'completed'), [jobs]);
-  const readyStreams = useMemo(() => streams.filter((entry) => entry.recording.exports_ready), [streams]);
+  const readyStreams = useMemo(() => streams.filter((entry) => Boolean(entry?.recording?.exports_ready)), [streams]);
 
   useEffect(() => {
     if (selected || loading) return;
@@ -874,7 +879,7 @@ export function ProductReports() {
               <optgroup label="Live recording">
                 {readyStreams.map((entry) => (
                   <option value={entry.id} key={entry.id}>
-                    {entry.source.id} · {entry.id.slice(0, 8)}
+                    {entry?.source?.id ?? entry.id.slice(0, 8)} · {entry.id.slice(0, 8)}
                   </option>
                 ))}
               </optgroup>
@@ -909,10 +914,38 @@ export function ProductReports() {
             <tbody>{generated.length ? generated.map(row => <tr key={row.id}>
               <td>{new Date(row.created_at).toLocaleString()}</td><td>{row.format.toUpperCase()}</td>
               <td>{completedJobs.find(entry => entry.job_id === row.artifact)?.source_filename ??
-                readyStreams.find(entry => entry.id === row.artifact)?.source.id ?? row.artifact.slice(0, 8)}</td>
+                readyStreams.find(entry => entry.id === row.artifact)?.source?.id ?? row.artifact.slice(0, 8)}</td>
               <td><a href={buildUrl(`/api/reports/${row.id}`)} download>Download report</a></td>
             </tr>) : <tr><td colSpan={4} className="empty-state">No reports generated.</td></tr>}</tbody>
           </table>
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-heading">
+          <div>
+            <h2>Cross-camera evidence exports</h2>
+            <p>Download combined multi-camera events and temporal coverage summaries (24h window).</p>
+          </div>
+          <div className="inline-actions" style={{ flexWrap: 'wrap' }}>
+            <Link className="btn btn-secondary btn-sm" to="/analytics?view=cross-camera">
+              Coverage analytics
+            </Link>
+            <a
+              className="btn btn-secondary btn-sm"
+              href={crossCameraExportUrl({ format: 'csv', scope: 'combined', window_preset: '24h' })}
+              download
+            >
+              Combined CSV
+            </a>
+            <a
+              className="btn btn-secondary btn-sm"
+              href={crossCameraExportUrl({ format: 'json', scope: 'combined', window_preset: '24h' })}
+              download
+            >
+              Combined JSON
+            </a>
+          </div>
         </div>
       </section>
 

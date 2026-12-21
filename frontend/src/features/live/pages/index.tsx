@@ -145,7 +145,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
     return () => controller.abort();
   }, [archivedId, sourceKind, sourceRefresh, viewer]);
 
-  const completedArchiveId = current && !activeStates.has(current.state) && current.recording.exports_ready
+  const completedArchiveId = current && !activeStates.has(current.state) && current.recording?.exports_ready
     ? current.id : null;
   const effectiveArchiveId = archivedId ?? completedArchiveId;
   useEffect(() => {
@@ -203,7 +203,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
     ...frame, sequence: frame.observation, width: current?.metadata.width || 1, height: current?.metadata.height || 1,
     observed_interval_s: (current?.metrics.effective_interval ?? interval) / (current?.metadata.source_fps || 25),
   } : null;
-  const archivedPlayback = Boolean(effectiveArchiveId && current?.id === effectiveArchiveId && current.recording.exports_ready);
+  const archivedPlayback = Boolean(effectiveArchiveId && current?.id === effectiveArchiveId && current.recording?.exports_ready);
   const archiveVideo = useRef<HTMLVideoElement>(null);
   const [archiveFrame, setArchiveFrame] = useState<{ id: string; frame: SpatialFrame } | null>(null);
   const [archiveTime, setArchiveTime] = useState(0);
@@ -445,7 +445,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   return (
     <div className="live-page" data-testid="live-monitor-page">
       {!sourcePicker && <SubBar breadcrumbs={['CrowdDNA', 'Live Monitor']} title="Live Telemetry & Spatial Monitor"
-        stationName={current?.source.id ?? 'Local workstation'}
+        stationName={current?.source?.id ?? 'Local workstation'}
         runtimeInfo={current?.metadata.detector_device?.toUpperCase() ?? 'Awaiting session'}
         syncInfo={status} />}
       {error && <div className="callout callout-warning" role="alert">{error}</div>}
@@ -516,7 +516,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
         </div>
         <div className="camera-list">
           {current ? <div className="camera-card active" aria-live="polite"><span className="camera-state">{status}</span>
-            <b>{current.source.id}</b><small>{current.source.kind}</small></div> :
+            <b>{current.source?.id ?? current.id.slice(0, 8)}</b><small>{current.source?.kind ?? 'live'}</small></div> :
             <p>No source connected.</p>}
         </div>
       </section>}
@@ -600,9 +600,9 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           <p className="live-muted">{String(indicator.metadata?.evidence_level ?? indicator.validation_status ?? '')}</p>
         </details>)}
       </details>}
-      {current?.recording.enabled && <section className="surface-panel live-panel"><h2>Recording</h2>
-        <p>{current.recording.limited_reason ?? (current.recording.exports_ready ? 'Recording ready' : 'Recording analyzed observations')}</p>
-        {current.recording.exports_ready && (sourcePicker ?
+      {current?.recording?.enabled && <section className="surface-panel live-panel"><h2>Recording</h2>
+        <p>{current.recording?.limited_reason ?? (current.recording?.exports_ready ? 'Recording ready' : 'Recording analyzed observations')}</p>
+        {current.recording?.exports_ready && (sourcePicker ?
           <Link className="btn btn-secondary" to={`/reports?session=${current.id}`}>Reports and downloads</Link> :
           <div className="live-actions">{exports.map(ext =>
             <a className="btn btn-secondary" key={ext} href={buildUrl(sessionPath(current.id) + '/export/' + ext)} download>{ext.toUpperCase()}</a>
