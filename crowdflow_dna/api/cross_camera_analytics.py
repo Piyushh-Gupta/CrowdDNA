@@ -284,7 +284,7 @@ def _scan_recording_observations(
     events: list[dict[str, Any]] = []
 
     try:
-        with obs_path.open(encoding="utf-8") as stream:
+        with obs_path.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
                 stripped = line.strip()
                 if not stripped:
@@ -292,6 +292,8 @@ def _scan_recording_observations(
                 try:
                     row = json.loads(stripped)
                 except ValueError:
+                    continue
+                if not isinstance(row, dict):
                     continue
                 captured_at = _finite_float(row.get("captured_at"))
                 if captured_at is not None:
@@ -1214,7 +1216,7 @@ def compute_cross_camera_coverage(
             sid = sess["session_id"]
             s_start = float(sess["started_at"])
             s_state = str(sess.get("final_state", "stopped"))
-            is_active = bool(sess.get("is_active")) or s_state in _ACTIVE_STATES
+            is_active = bool(sess.get("is_active"))
             s_end_raw = sess.get("ended_at")
             if s_end_raw is not None:
                 s_end = float(s_end_raw)

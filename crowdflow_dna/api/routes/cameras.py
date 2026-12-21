@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 from uuid import UUID
 
@@ -29,6 +30,7 @@ from crowdflow_dna.live.sources import Source, available_sources
 router = APIRouter(prefix="/api/cameras", tags=["Camera management"])
 
 _ACTIVE_STATES = {"connecting", "streaming", "reconnecting", "paused", "stopping"}
+_camera_control_lock = threading.RLock()
 
 
 def _sources_map() -> dict[str, Source]:
@@ -288,27 +290,28 @@ def update_camera(camera_id: UUID, payload: CameraUpdate, request: Request) -> d
     """Update persistent camera metadata or settings with active-session and version protection."""
     _require_local(request)
     identity = _require_admin(request)
-    existing = _resolve_camera_or_404(identity, camera_id)
-    sources = _sources_map()
-    new_kind: str | None = None
-    if payload.source_id is not None:
-        src = sources.get(payload.source_id)
-        if src is None:
-            raise HTTPException(422, "Select an enrolled live or replay source.")
-        new_kind = src.kind
-    active_sess, snap = camera_session_snapshot(existing["id"], existing.get("last_session_id"))
-    is_active = bool(active_sess is not None and snap and snap.get("state") in _ACTIVE_STATES)
-    try:
-        updated = security_store().cameras.update_camera(
-            existing["id"], payload, identity, source_kind=new_kind, active_session=is_active,
-        )
-    except CameraConflictError as exc:
-        raise HTTPException(409, str(exc)) from None
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
-    if updated is None:
-        raise HTTPException(404, "Camera not found.")
-    return _camera_view(updated, sources)
+    with _camera_control_lock:
+        existing = _resolve_camera_or_404(identity, camera_id)
+        sources = _sources_map()
+        new_kind: str | None = None
+        if payload.source_id is not None:
+            src = sources.get(payload.source_id)
+            if src is None:
+                raise HTTPException(422, "Select an enrolled live or replay source.")
+            new_kind = src.kind
+        active_sess, snap = camera_session_snapshot(existing["id"], existing.get("last_session_id"))
+        is_active = bool(active_sess is not None and snap and snap.get("state") in _ACTIVE_STATES)
+        try:
+            updated = security_store().cameras.update_camera(
+                existing["id"], payload, identity, source_kind=new_kind, active_session=is_active,
+            )
+        except CameraConflictError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        if updated is None:
+            raise HTTPException(404, "Camera not found.")
+        return _camera_view(updated, sources)
 
 
 @router.delete("/{camera_id}", status_code=204, response_class=Response)
@@ -316,16 +319,17 @@ def delete_camera(camera_id: UUID, request: Request) -> Response:
     """Remove a camera registry entry when inactive while preserving historical recordings."""
     _require_local(request)
     identity = _require_admin(request)
-    existing = _resolve_camera_or_404(identity, camera_id)
-    active_sess, snap = camera_session_snapshot(existing["id"], existing.get("last_session_id"))
-    is_active = bool(active_sess is not None and snap and snap.get("state") in _ACTIVE_STATES)
-    try:
-        deleted = security_store().cameras.delete_camera(existing["id"], identity, active_session=is_active)
-    except CameraConflictError as exc:
-        raise HTTPException(409, str(exc)) from None
-    if not deleted:
-        raise HTTPException(404, "Camera not found.")
-    return Response(status_code=204)
+    with _camera_control_lock:
+        existing = _resolve_camera_or_404(identity, camera_id)
+        active_sess, snap = camera_session_snapshot(existing["id"], existing.get("last_session_id"))
+        is_active = bool(active_sess is not None and snap and snap.get("state") in _ACTIVE_STATES)
+        try:
+            deleted = security_store().cameras.delete_camera(existing["id"], identity, active_session=is_active)
+        except CameraConflictError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if not deleted:
+            raise HTTPException(404, "Camera not found.")
+        return Response(status_code=204)
 
 
 @router.post("/{camera_id}/test")
@@ -375,48 +379,49 @@ def control_camera(camera_id: UUID, action: str, request: Request) -> dict[str, 
     """Start, stop, pause, resume, or reconnect monitoring for a permitted camera."""
     _require_local(request)
     identity = _require_operator_or_admin(request)
-    record = _resolve_camera_or_404(identity, camera_id)
     if action not in {"start", "stop", "pause", "resume", "reconnect"}:
         raise HTTPException(404, "Unknown camera monitoring action.")
 
-    sources = _sources_map()
-    active_sess, snap = camera_session_snapshot(record["id"], record.get("last_session_id"))
+    with _camera_control_lock:
+        record = _resolve_camera_or_404(identity, camera_id)
+        sources = _sources_map()
+        active_sess, snap = camera_session_snapshot(record["id"], record.get("last_session_id"))
 
-    if action == "start":
-        if not record["enabled"]:
-            raise HTTPException(409, "Enable the camera before starting monitoring.")
-        if active_sess is not None and snap and snap.get("state") in _ACTIVE_STATES:
-            raise HTTPException(409, "Camera already has an active monitoring session.")
-        if record["source_id"] not in sources:
-            raise HTTPException(422, "Configured enrolled source is currently unavailable.")
+        if action == "start":
+            if not record["enabled"]:
+                raise HTTPException(409, "Enable the camera before starting monitoring.")
+            if active_sess is not None and snap and snap.get("state") in _ACTIVE_STATES:
+                raise HTTPException(409, "Camera already has an active monitoring session.")
+            if record["source_id"] not in sources:
+                raise HTTPException(422, "Configured enrolled source is currently unavailable.")
+            try:
+                session_cfg = CameraSessionConfig.model_validate(record["config"]).to_session_config(record["source_id"])
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            started = start_session_for_camera(
+                session_cfg,
+                owner_username=record["owner_username"],
+                actor_username=identity.username,
+                camera_id=record["id"],
+            )
+            store = security_store()
+            store.cameras.record_session_state(record["id"], session_id=started.id, clear_error=True)
+            store.audit("camera_session_started", identity.username, f"{record['id']}:{started.id}")
+            refreshed = _resolve_camera_or_404(identity, camera_id)
+            return _camera_view(refreshed, sources)
+
+        if active_sess is None or not snap or snap.get("state") not in _ACTIVE_STATES:
+            raise HTTPException(409, "Camera has no active monitoring session.")
+        op = {
+            "stop": active_sess.stop,
+            "pause": active_sess.pause,
+            "resume": active_sess.resume,
+            "reconnect": active_sess.reconnect,
+        }[action]
         try:
-            session_cfg = CameraSessionConfig.model_validate(record["config"]).to_session_config(record["source_id"])
+            op()
         except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        started = start_session_for_camera(
-            session_cfg,
-            owner_username=record["owner_username"],
-            actor_username=identity.username,
-            camera_id=record["id"],
-        )
-        store = security_store()
-        store.cameras.record_session_state(record["id"], session_id=started.id, clear_error=True)
-        store.audit("camera_session_started", identity.username, f"{record['id']}:{started.id}")
+            raise HTTPException(409, str(exc)) from None
+        security_store().audit(f"camera_session_{action}", identity.username, f"{record['id']}:{active_sess.id}")
         refreshed = _resolve_camera_or_404(identity, camera_id)
         return _camera_view(refreshed, sources)
-
-    if active_sess is None or not snap or snap.get("state") not in _ACTIVE_STATES:
-        raise HTTPException(409, "Camera has no active monitoring session.")
-    op = {
-        "stop": active_sess.stop,
-        "pause": active_sess.pause,
-        "resume": active_sess.resume,
-        "reconnect": active_sess.reconnect,
-    }[action]
-    try:
-        op()
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from None
-    security_store().audit(f"camera_session_{action}", identity.username, f"{record['id']}:{active_sess.id}")
-    refreshed = _resolve_camera_or_404(identity, camera_id)
-    return _camera_view(refreshed, sources)

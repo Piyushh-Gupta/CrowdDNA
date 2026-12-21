@@ -452,6 +452,59 @@ class CameraRegistryStore:
             if actor:
                 self._audit(connection, "camera_connection_tested", actor, camera_id)
 
+    def reconcile_interrupted_sessions(self) -> int:
+        """Mark interrupted active-state session history rows as failed on clean startup."""
+        detail = "Monitoring interrupted before clean shutdown."
+        active_states = ("connecting", "streaming", "reconnecting", "paused", "stopping")
+        placeholders = ", ".join("?" for _ in active_states)
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                f"""SELECT session_id, started_at, last_observed_at, last_error, events_json
+                    FROM camera_session_history
+                    WHERE final_state IN ({placeholders}) AND ended_at IS NULL""",
+                active_states,
+            ).fetchall()
+            if not rows:
+                return 0
+            for session_id, started_at, last_observed_at, last_error, events_json in rows:
+                resolved_ended_at = (
+                    float(last_observed_at) if last_observed_at is not None else float(started_at)
+                )
+                resolved_error = last_error if last_error is not None else detail
+                try:
+                    events = json.loads(events_json) if events_json else []
+                    if not isinstance(events, list):
+                        events = []
+                except ValueError:
+                    events = []
+                events.append(
+                    {
+                        "type": "session",
+                        "state": "failed",
+                        "at": resolved_ended_at,
+                        "detail": detail,
+                    }
+                )
+                bounded_events = json.dumps(events[-100:], ensure_ascii=False)
+                safe_error = str(resolved_error)[:500]
+                connection.execute(
+                    """UPDATE camera_session_history
+                       SET final_state = 'failed',
+                           ended_at = ?,
+                           last_error = ?,
+                           events_json = ?
+                       WHERE session_id = ?""",
+                    (resolved_ended_at, safe_error, bounded_events, session_id),
+                )
+                connection.execute(
+                    """UPDATE cameras
+                       SET last_error = ?
+                       WHERE last_session_id = ? AND last_error IS NULL""",
+                    (safe_error, session_id),
+                )
+            return len(rows)
+
     _HISTORY_COLUMNS = (
         "session_id, camera_id, source_id, source_kind, owner_username, started_at, ended_at, "
         "last_observed_at, final_state, timestamp_origin, source_fps, configured_interval, "

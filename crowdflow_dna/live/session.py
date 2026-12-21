@@ -216,6 +216,7 @@ class LiveSession:
 
     def stop(self, wait: float = 0) -> None:
         """Request a stop. Hold the inference slot until cleanup completes."""
+        emit_now = False
         with self._lock:
             if self._state not in _ACTIVE:
                 return
@@ -224,13 +225,15 @@ class LiveSession:
             prestarted = self._prestarted_capture
             if self._state != "stopping":
                 self._state_change("stopping", emit_history=False)
+                emit_now = True
             worker = self._worker
         if prestarted is not None:
             interrupt = getattr(prestarted, "interrupt", None)
             if callable(interrupt):
                 interrupt()
         inference_scheduler.cancel(self.id)
-        self._emit_session_history(emit_at_mono=time.monotonic())
+        if emit_now:
+            self._emit_session_history(emit_at_mono=time.monotonic())
         if worker is not None and wait:
             worker.join(timeout=wait)
 

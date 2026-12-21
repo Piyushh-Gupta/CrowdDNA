@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -41,7 +42,9 @@ _sessions: dict[str, LiveSession] = {}
 _lock = threading.RLock()
 _active_ws_per_session: dict[str, int] = {}
 _active_ws_total = 0
+_ACTIVE_STATES = frozenset({"connecting", "streaming", "reconnecting", "paused", "stopping"})
 _video_export = threading.Lock()
+logger = logging.getLogger(__name__)
 
 
 def _acquire_ws(sid: str) -> bool:
@@ -147,6 +150,7 @@ def live_diagnostics(request: Request) -> dict[str, Any]:
     visible = security_store().visible(identity, "live")
     with _lock:
         sessions_copy = [(key, value) for key, value in _sessions.items() if key in visible]
+        active_ws_total = _active_ws_total
 
     session_rows: list[dict[str, Any]] = []
     for _, item in sessions_copy:
@@ -196,6 +200,7 @@ def live_diagnostics(request: Request) -> dict[str, Any]:
         "admission": inference_admission.snapshot(),
         "scheduler": inference_scheduler.snapshot(),
         "resources": probe_runtime_resources(),
+        "active_ws_connections": active_ws_total,
         "sessions": session_rows,
     }
 
@@ -337,10 +342,16 @@ def start_session_for_camera(
                 last_error=payload.get("last_error"),
                 events_json=payload.get("events", []),
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("session_history_upsert_failed type=%s", type(exc).__name__)
 
     with _lock:
+        if camera_id and any(
+            s.camera_id == camera_id
+            and s.snapshot(include_frame=False)["state"] in _ACTIVE_STATES
+            for s in _sessions.values()
+        ):
+            raise HTTPException(409, "Camera already has an active monitoring session.")
         item = _allocate_session_locked(
             settings,
             source,
@@ -373,7 +384,6 @@ def active_camera_sessions_snapshot(identity: Identity) -> list[dict[str, Any]]:
 
 def camera_session_snapshot(camera_id: str, last_session_id: str | None = None) -> tuple[LiveSession | None, dict[str, Any] | None]:
     """Return active LiveSession (if any) and latest snapshot on memory or disk for camera_id."""
-    active_states = {"connecting", "streaming", "reconnecting", "paused", "stopping"}
     with _lock:
         matches: list[tuple[LiveSession, dict[str, Any]]] = []
         for item in _sessions.values():
@@ -381,7 +391,7 @@ def camera_session_snapshot(camera_id: str, last_session_id: str | None = None) 
                 matches.append((item, item.snapshot(include_frame=False)))
     if matches:
         for item, snap in matches:
-            if snap["state"] in active_states:
+            if snap["state"] in _ACTIVE_STATES:
                 return item, snap
         _, latest = max(matches, key=lambda pair: pair[1]["created_at"])
         return None, latest
@@ -537,13 +547,29 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
         _release_ws(sid)
 
 
+def _iter_observations_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    """Yield parsed JSON object rows from observations.jsonl, skipping blank or crash-truncated lines."""
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict):
+                yield parsed
+
+
 def _stream_record(path: Path, operations: dict[str, Any]) -> Iterator[str]:
     yield '{"session":'
     yield (path.parent / "session.json").read_text(encoding="utf-8")
     yield ',"observations":['
-    with path.open(encoding="utf-8") as stream:
-        for index, line in enumerate(stream):
-            yield ("," if index else "") + line.rstrip()
+    first = True
+    for row in _iter_observations_jsonl(path):
+        yield ("" if first else ",") + json.dumps(row, ensure_ascii=False)
+        first = False
     yield "]"
     if operations:
         yield ',"operational_review":'
@@ -585,7 +611,7 @@ def export_recording(session_id: UUID, extension: str, request: Request) -> Any:
         return FileResponse(path, filename=f"{session_id}.mp4", media_type="video/mp4")
     if extension == "pdf" and payload.is_file():
         session_meta = json.loads((root / "session.json").read_text(encoding="utf-8"))
-        rows = [json.loads(line) for line in payload.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows = list(_iter_observations_jsonl(payload))
         report = with_operations(analyze_live_recording(session_meta, rows), "live", str(session_id))
         pdf_bytes = render_diagnostic_pdf(report, rows, live_jpg_dir=root, operational_images=evidence_images(report, "live"))
         return Response(
@@ -615,7 +641,7 @@ def recording_report(session_id: UUID, request: Request) -> CombinedDiagnosticRe
     if not session_file.is_file() or not obs_file.is_file():
         raise HTTPException(404, "Completed recording not found.")
     session_meta = json.loads(session_file.read_text(encoding="utf-8"))
-    rows = [json.loads(line) for line in obs_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = list(_iter_observations_jsonl(obs_file))
     return with_operations(analyze_live_recording(session_meta, rows), "live", str(session_id))
 
 
@@ -626,8 +652,10 @@ def recording_chart(session_id: UUID, request: Request) -> dict[str, Any]:
     root = _recording(session_id)
     if not (root / "session.json").is_file():
         raise HTTPException(404, "Completed recording not found.")
-    with (root / "observations.jsonl").open(encoding="utf-8") as stream:
-        rows = deque((json.loads(line) for line in stream), maxlen=180)
+    obs_file = root / "observations.jsonl"
+    if not obs_file.is_file():
+        return {"observations": []}
+    rows = deque(_iter_observations_jsonl(obs_file), maxlen=180)
     return {"observations": list(rows)}
 
 
