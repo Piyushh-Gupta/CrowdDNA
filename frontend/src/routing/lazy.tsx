@@ -32,6 +32,9 @@ export const Models = lazy(() =>
 export const Live = lazy(() =>
   import('../features/live/pages/index').catch(() => ({ default: Fallback }))
 );
+export const Cameras = lazy(() =>
+  import('../features/cameras/pages/index').catch(() => ({ default: Fallback }))
+);
 export const Settings = lazy(() =>
   import('../features/settings/pages/index').catch(() => ({ default: Fallback }))
 );

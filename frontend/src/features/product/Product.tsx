@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  faBars, faBell, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList,
+  faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList,
   faFileLines, faGear, faHeartPulse, faHouse, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faUsers, faVideo,
 } from '@fortawesome/free-solid-svg-icons';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
@@ -27,6 +27,7 @@ import './scms.css';
 const pages = [
   ['/', 'Overview', faHouse],
   ['/monitoring', 'Monitoring', faVideo],
+  ['/cameras', 'Cameras', faCamera],
   ['/analytics', 'Analytics', faChartColumn],
   ['/reports', 'Reports', faFileLines],
   ['/logs', 'Event logs', faClipboardList],
@@ -69,7 +70,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const path = location.pathname === '/events' ? '/logs' : location.pathname === '/history' ? '/reports' : location.pathname;
   const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
-    '/': 'Command center', '/monitoring': 'Live monitoring', '/analytics': 'Crowd analytics',
+    '/': 'Command center', '/monitoring': 'Live monitoring', '/cameras': 'Camera management', '/analytics': 'Crowd analytics',
     '/reports': 'Reports', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 

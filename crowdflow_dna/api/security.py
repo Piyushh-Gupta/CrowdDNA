@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from crowdflow_dna.api.generated_reports import GeneratedReports, SCHEMA as GENERATED_REPORT_SCHEMA
 from crowdflow_dna.api.operational_store import OperationalStore, SCHEMA as OPERATIONAL_SCHEMA
+from crowdflow_dna.live.camera_registry import CAMERA_REGISTRY_SCHEMA_VERSION, CameraRegistryStore, SCHEMA as CAMERA_SCHEMA
 
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -95,8 +96,13 @@ class SecurityStore:
                     id INTEGER PRIMARY KEY, recorded_at INTEGER NOT NULL,
                     actor TEXT, event TEXT NOT NULL, target TEXT
                 );
-                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA
+                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA
             )
+            connection.execute(
+                "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
+                ("camera_registry", CAMERA_REGISTRY_SCHEMA_VERSION, time.time()),
+            )
+            connection.commit()
             self._initialized = True
 
     @property
@@ -108,6 +114,11 @@ class SecurityStore:
     def reports(self) -> GeneratedReports:
         """Access generated reports with the shared ownership database."""
         return GeneratedReports(self._connect)
+
+    @property
+    def cameras(self) -> CameraRegistryStore:
+        """Access the persistent camera registry in the shared security database."""
+        return CameraRegistryStore(self._connect)
 
     def remove_artifact(self, kind: str, artifact: str, author: str, event: str) -> None:
         """Remove authorization and dependent operational evidence after artifact purge."""

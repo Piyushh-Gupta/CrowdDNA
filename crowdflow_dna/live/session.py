@@ -36,8 +36,11 @@ class LiveSession:
     def __init__(
         self, settings: SessionConfig, source: Source, recording_root: Path,
         observation_sink: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
+        *,
+        camera_id: str | None = None,
     ) -> None:
         self.id = str(uuid4())
+        self.camera_id = camera_id
         self.created_at = time.time()
         self.settings = settings
         self.source = source
@@ -186,7 +189,7 @@ class LiveSession:
                 if not include_frame:
                     observation.pop("jpeg", None)
             return {
-                "id": self.id, "version": self._version, "state": self._state,
+                "id": self.id, "camera_id": self.camera_id, "version": self._version, "state": self._state,
                 "created_at": self.created_at, "source": self.source.public(),
                 "config": self.settings.model_dump(mode="json"), "metadata": self._metadata.copy(),
                 "metrics": self._counters.copy(), "observation": observation, "events": list(self._events),
