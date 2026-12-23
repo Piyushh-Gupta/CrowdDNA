@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../../api/errors';
 import { useAuth } from '../../../providers/AuthProvider';
+import { listFloors, listOperationalEvents, listVenues } from '../../venues/api';
+import type { Floor, OperationalEvent, Venue } from '../../venues/types';
 import { CameraDrawer } from '../components/CameraDrawer';
 import {
   ACTIVE_CAMERA_STATUSES,
@@ -44,16 +46,23 @@ export function CameraManagementPage() {
   const canControl = account?.role === 'admin' || account?.role === 'operator';
   const isViewer = account?.role === 'viewer';
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [data, setData] = useState<CameraListResponse | null>(null);
   const [sources, setSources] = useState<EnrolledSourceInfo[]>([]);
+  const [venues, setVenues] = useState<Venue[]>([]);
+  const [venueFloors, setVenueFloors] = useState<Floor[]>([]);
+  const [venueEvents, setVenueEvents] = useState<OperationalEvent[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
-  const [filters, setFilters] = useState<CameraFilters>({
+  const [filters, setFilters] = useState<CameraFilters>(() => ({
     search: '',
     status: '',
     kind: '',
     tag: '',
     enabled: '',
-  });
+    venue_id: searchParams.get('venue_id') ?? '',
+    floor_id: searchParams.get('floor_id') ?? '',
+    event_id: searchParams.get('event_id') ?? '',
+  }));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [permissionError, setPermissionError] = useState('');
@@ -92,6 +101,53 @@ export function CameraManagementPage() {
         });
     },
     [filters],
+  );
+
+  // Defensive venue option fetch before main camera inventory fetch
+  useEffect(() => {
+    const controller = new AbortController();
+    listVenues(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setVenues(list);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setVenues([]);
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!filters.venue_id) {
+      setVenueFloors([]);
+      setVenueEvents([]);
+      return;
+    }
+    const controller = new AbortController();
+    Promise.allSettled([
+      listFloors(filters.venue_id, controller.signal),
+      listOperationalEvents(filters.venue_id, undefined, controller.signal),
+    ]).then(([floorsRes, eventsRes]) => {
+      if (controller.signal.aborted) return;
+      setVenueFloors(floorsRes.status === 'fulfilled' ? floorsRes.value : []);
+      setVenueEvents(eventsRes.status === 'fulfilled' ? eventsRes.value : []);
+    });
+    return () => controller.abort();
+  }, [filters.venue_id]);
+
+  const updateVenueScope = useCallback(
+    (patch: { venue_id?: string; floor_id?: string; event_id?: string }) => {
+      const next = { ...filters, ...patch };
+      setFilters(next);
+      const params = new URLSearchParams(searchParams);
+      if (next.venue_id) params.set('venue_id', next.venue_id);
+      else params.delete('venue_id');
+      if (next.floor_id) params.set('floor_id', next.floor_id);
+      else params.delete('floor_id');
+      if (next.event_id) params.set('event_id', next.event_id);
+      else params.delete('event_id');
+      setSearchParams(params, { replace: true });
+    },
+    [filters, searchParams, setSearchParams],
   );
 
   useEffect(() => {
@@ -240,7 +296,12 @@ export function CameraManagementPage() {
           </p>
         </div>
         <div className="cam-head-actions">
-          <Link className="btn btn-secondary btn-sm" to="/wall">Open Camera Wall</Link>
+          <Link
+            className="btn btn-secondary btn-sm"
+            to={filters.venue_id ? `/wall?venue_id=${encodeURIComponent(filters.venue_id)}` : '/wall'}
+          >
+            Open Camera Wall
+          </Link>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -436,6 +497,56 @@ export function CameraManagementPage() {
               <option value="">All</option>
               <option value="true">Enabled only</option>
               <option value="false">Disabled only</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>Venue</span>
+            <select
+              className="form-select"
+              aria-label="Filter by venue"
+              value={filters.venue_id ?? ''}
+              onChange={e =>
+                updateVenueScope({
+                  venue_id: e.target.value,
+                  floor_id: '',
+                  event_id: '',
+                })
+              }
+            >
+              <option value="">All venues</option>
+              {venues.map(v => (
+                <option key={v.id} value={v.id}>{v.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Floor</span>
+            <select
+              className="form-select"
+              aria-label="Filter by floor"
+              disabled={!filters.venue_id}
+              value={filters.floor_id ?? ''}
+              onChange={e => updateVenueScope({ floor_id: e.target.value })}
+            >
+              <option value="">All floors</option>
+              {venueFloors.map(f => (
+                <option key={f.id} value={f.id}>L{f.level_order} · {f.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Operational event</span>
+            <select
+              className="form-select"
+              aria-label="Filter by operational event"
+              disabled={!filters.venue_id}
+              value={filters.event_id ?? ''}
+              onChange={e => updateVenueScope({ event_id: e.target.value })}
+            >
+              <option value="">All events</option>
+              {venueEvents.map(ev => (
+                <option key={ev.id} value={ev.id}>{ev.name} ({ev.status})</option>
+              ))}
             </select>
           </label>
         </div>

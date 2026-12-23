@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList,
-  faFileLines, faGear, faHeartPulse, faHouse, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faTableCells, faUsers, faVideo,
+  faFileLines, faGear, faHeartPulse, faHouse, faLayerGroup, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faTableCells, faUsers, faVideo,
 } from '@fortawesome/free-solid-svg-icons';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { apiClient, buildUrl, type JobResponse } from '../../api/client';
@@ -32,6 +32,7 @@ const pages = [
   ['/monitoring', 'Monitoring', faVideo],
   ['/wall', 'Camera wall', faTableCells],
   ['/cameras', 'Cameras', faCamera],
+  ['/venues', 'Venues', faLayerGroup],
   ['/analytics', 'Analytics', faChartColumn],
   ['/reports', 'Reports', faFileLines],
   ['/logs', 'Event logs', faClipboardList],
@@ -74,7 +75,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const path = location.pathname === '/events' ? '/logs' : location.pathname === '/history' ? '/reports' : location.pathname;
   const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
-    '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/analytics': 'Crowd analytics',
+    '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/venues': 'Venue & floorplan management', '/analytics': 'Crowd analytics',
     '/reports': 'Reports', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 

@@ -19,7 +19,10 @@ import secrets
 import sqlite3
 from threading import Lock
 import time
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from crowdflow_dna.venues.store import VenueStore
 
 Role = Literal["admin", "operator", "viewer"]
 ROLES = {"admin", "operator", "viewer"}
@@ -73,6 +76,8 @@ class SecurityStore:
             yield connection
 
     def _initialize(self, connection: sqlite3.Connection) -> None:
+        from crowdflow_dna.venues.store import VENUE_REGISTRY_SCHEMA_VERSION, VENUE_SCHEMA
+
         with self._schema_lock:
             if self._initialized:
                 return
@@ -96,7 +101,7 @@ class SecurityStore:
                     id INTEGER PRIMARY KEY, recorded_at INTEGER NOT NULL,
                     actor TEXT, event TEXT NOT NULL, target TEXT
                 );
-                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA
+                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA + VENUE_SCHEMA
             )
             connection.execute(
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
@@ -105,6 +110,10 @@ class SecurityStore:
             connection.execute(
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
                 ("camera_session_history", 1, time.time()),
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
+                ("venue_registry", VENUE_REGISTRY_SCHEMA_VERSION, time.time()),
             )
             connection.commit()
             self._initialized = True
@@ -123,6 +132,22 @@ class SecurityStore:
     def cameras(self) -> CameraRegistryStore:
         """Access the persistent camera registry in the shared security database."""
         return CameraRegistryStore(self._connect)
+
+    @property
+    def floorplan_root(self) -> Path:
+        """Return the configured or DB-derived directory for sanitized floorplan images."""
+        configured = os.environ.get("CROWDDNA_FLOORPLAN_DIR", "").strip()
+        if configured:
+            return Path(os.path.abspath(configured))
+        base = self.path.parent.parent if self.path.parent.name == "security" else self.path.parent
+        return base / "floorplans"
+
+    @property
+    def venues(self) -> VenueStore:
+        """Access the persistent venue, floorplan, and operational event store."""
+        from crowdflow_dna.venues.store import VenueStore
+
+        return VenueStore(self._connect, floorplan_root=self.floorplan_root)
 
     def remove_artifact(self, kind: str, artifact: str, author: str, event: str) -> None:
         """Remove authorization and dependent operational evidence after artifact purge."""

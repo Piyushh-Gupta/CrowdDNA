@@ -27,6 +27,8 @@ _ROOTS = {"api", "inference", "jobs", "health", "version", "docs", "redoc", "ope
 _SAFE = {"GET", "HEAD", "OPTIONS"}
 _ARTIFACT = re.compile(r"^/(jobs|api/live/sessions)/([^/]+)(?:/|$)")
 _OPERATIONS_ARTIFACT = re.compile(r"^/api/operations/(job|live)/([^/]+)(?:/|$)")
+_FLOORPLAN_UPLOAD = re.compile(r"^/api/venues/[0-9a-fA-F-]{36}/floors/[0-9a-fA-F-]{36}/floorplan$")
+_FLOORPLAN_UPLOAD_MAX_BYTES = 10 * 1024 * 1024 + 65536
 _LOCAL = {"127.0.0.1", "localhost", "::1"}
 _log = logging.getLogger(__name__)
 
@@ -137,7 +139,7 @@ class AccessBoundary:
                     "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; "
                     "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
                 )
-                if protected:
+                if protected and not (path.endswith("/floorplan/image") and "cache-control" in headers):
                     headers["Cache-Control"] = "no-store"
             await send(message)
 
@@ -211,7 +213,12 @@ class AccessBoundary:
                     await deny(404, "Artifact not found.")
                     return
 
-        limit = (MAX_FILE_SIZE_MB * 1024**2 + 65536) if path == "/inference" else 65536
+        if path == "/inference":
+            limit = MAX_FILE_SIZE_MB * 1024**2 + 65536
+        elif method == "POST" and _FLOORPLAN_UPLOAD.match(path):
+            limit = _FLOORPLAN_UPLOAD_MAX_BYTES
+        else:
+            limit = 65536
         if not websocket:
             length = connection.headers.get("content-length")
             if length is not None and (not length.isdecimal() or len(length) > 12 or int(length) > limit):

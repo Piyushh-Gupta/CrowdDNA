@@ -31,6 +31,7 @@ from crowdflow_dna.api.routes.security import router as security_router
 from crowdflow_dna.api.routes.generated_reports import router as generated_reports_router
 from crowdflow_dna.api.routes.operations import router as operations_router
 from crowdflow_dna.api.routes.system import router as system_router
+from crowdflow_dna.api.routes.venues import router as venues_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
 from crowdflow_dna.api.security import security_store
 from crowdflow_dna.errors import (
@@ -236,7 +237,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=origins(),
         allow_credentials=True,
-        allow_methods=["GET", "HEAD", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "X-CrowdDNA-CSRF", "Idempotency-Key"],
     )
 
@@ -253,6 +254,7 @@ def create_app(
     app.include_router(security_router)
     app.include_router(operations_router)
     app.include_router(generated_reports_router)
+    app.include_router(venues_router)
     application_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
