@@ -170,92 +170,177 @@ export function ProductShell({ children }: { children: ReactNode }) {
 
 const ACTIVE_OVERVIEW_STATES = new Set(['connecting', 'streaming', 'reconnecting', 'paused', 'stopping']);
 
-function useArchive() {
+function useArchive(refreshMs?: number) {
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [streams, setStreams] = useState<LiveSnapshot[]>([]);
   const [cameraData, setCameraData] = useState<CameraListResponse | null>(null);
+  const [recentAlerts, setRecentAlerts] = useState<number | null>(null);
+  const [alertsFailed, setAlertsFailed] = useState(false);
   const [failed, setFailed] = useState(false);
   const [liveFailed, setLiveFailed] = useState(false);
   const [liveOnlyFailed, setLiveOnlyFailed] = useState(false);
   const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    const controller = new AbortController();
-    Promise.allSettled([
-      apiClient.listJobs(controller.signal),
-      loadLiveSessions(controller.signal),
-      loadCameras(undefined, controller.signal),
-    ]).then(async ([jobResult, liveResult, cameraResult]) => {
-      if (controller.signal.aborted) return;
-      if (jobResult.status === 'fulfilled') setJobs(jobResult.value);
-      if (cameraResult.status === 'fulfilled') setCameraData(cameraResult.value);
 
-      if (liveResult.status === 'fulfilled') {
-        const baseStreams = liveResult.value;
-        const activeList = baseStreams.filter((stream) => ACTIVE_OVERVIEW_STATES.has(stream.state));
-        if (activeList.length > 0) {
-          const detailResults = await Promise.allSettled(
-            activeList.map((stream) =>
-              apiClient.get<LiveSnapshot>(sessionPath(stream.id), controller.signal),
-            ),
-          );
-          if (controller.signal.aborted) return;
-          const detailsById = new Map<string, LiveSnapshot>();
-          for (const res of detailResults) {
-            if (res.status === 'fulfilled' && res.value?.id) {
-              detailsById.set(res.value.id, res.value);
+  useEffect(() => {
+    let disposed = false;
+    let timer: number | undefined;
+    let activeController: AbortController | null = null;
+    const includeIncidents = refreshMs !== undefined;
+
+    const scheduleNext = () => {
+      if (disposed || !refreshMs || refreshMs <= 0) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void runCycle();
+      }, refreshMs);
+    };
+
+    const runCycle = async () => {
+      if (disposed) return;
+      if (refreshMs && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      window.clearTimeout(timer);
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+
+      try {
+        const [jobResult, liveResult, cameraResult, incidentsResult] = await Promise.allSettled([
+          apiClient.listJobs(controller.signal),
+          loadLiveSessions(controller.signal),
+          loadCameras(undefined, controller.signal),
+          includeIncidents
+            ? apiClient.get<Incident[]>('/api/operations/incidents?limit=100', controller.signal)
+            : Promise.resolve<Incident[]>([]),
+        ]);
+        if (controller.signal.aborted || disposed) return;
+
+        if (jobResult.status === 'fulfilled') setJobs(jobResult.value);
+        if (cameraResult.status === 'fulfilled') setCameraData(cameraResult.value);
+
+        if (liveResult.status === 'fulfilled') {
+          const baseStreams = liveResult.value;
+          const activeList = baseStreams.filter((stream) => ACTIVE_OVERVIEW_STATES.has(stream.state));
+          if (activeList.length > 0) {
+            const detailResults = await Promise.allSettled(
+              activeList.map((stream) =>
+                apiClient.get<LiveSnapshot>(sessionPath(stream.id), controller.signal),
+              ),
+            );
+            if (controller.signal.aborted || disposed) return;
+            const detailsById = new Map<string, LiveSnapshot>();
+            for (const res of detailResults) {
+              if (res.status === 'fulfilled' && res.value?.id) {
+                detailsById.set(res.value.id, res.value);
+              }
             }
+            setStreams(baseStreams.map((stream) => detailsById.get(stream.id) ?? stream));
+          } else {
+            setStreams(baseStreams);
           }
-          setStreams(baseStreams.map((stream) => detailsById.get(stream.id) ?? stream));
-        } else {
-          setStreams(baseStreams);
+        }
+
+        if (includeIncidents) {
+          if (incidentsResult.status === 'fulfilled') {
+            setRecentAlerts(
+              incidentsResult.value.filter(
+                (row) => row.origin === 'server' && /capacity|restricted/i.test(row.type),
+              ).length,
+            );
+            setAlertsFailed(false);
+          } else {
+            setAlertsFailed(true);
+          }
+        }
+
+        setLiveOnlyFailed(liveResult.status === 'rejected');
+        setLiveFailed(liveResult.status === 'rejected' && cameraResult.status === 'rejected');
+        setFailed(
+          jobResult.status === 'rejected' ||
+            liveResult.status === 'rejected' ||
+            cameraResult.status === 'rejected',
+        );
+        setLoading(false);
+      } finally {
+        if (!disposed && activeController === controller && !controller.signal.aborted) {
+          scheduleNext();
         }
       }
+    };
 
-      setLiveOnlyFailed(liveResult.status === 'rejected');
-      setLiveFailed(liveResult.status === 'rejected' && cameraResult.status === 'rejected');
-      setFailed(
-        jobResult.status === 'rejected' ||
-          liveResult.status === 'rejected' ||
-          cameraResult.status === 'rejected',
-      );
-      setLoading(false);
-    });
-    return () => controller.abort();
-  }, []);
-  return { jobs, streams, cameraData, failed, liveFailed, liveOnlyFailed, loading };
+    const handleVisibilityChange = () => {
+      if (disposed || !refreshMs || refreshMs <= 0) return;
+      if (document.visibilityState === 'hidden') {
+        window.clearTimeout(timer);
+        activeController?.abort();
+      } else {
+        window.clearTimeout(timer);
+        void runCycle();
+      }
+    };
+
+    void runCycle();
+    if (refreshMs && refreshMs > 0 && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      activeController?.abort();
+      if (refreshMs && refreshMs > 0 && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [refreshMs]);
+
+  return { jobs, streams, cameraData, recentAlerts, alertsFailed, failed, liveFailed, liveOnlyFailed, loading };
 }
 
 export function ProductOverview() {
-  const { jobs, streams, cameraData, failed, liveFailed, liveOnlyFailed, loading } = useArchive();
+  const { jobs, streams, cameraData, recentAlerts, alertsFailed, failed, liveFailed, liveOnlyFailed, loading } = useArchive(5000);
   const activeStreams = streams.filter((stream) =>
     ['connecting', 'streaming', 'reconnecting', 'paused'].includes(stream.state),
   );
+  const hasActiveStreams = activeStreams.length > 0;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasActiveStreams) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveStreams]);
+
   const freshActiveStreams = activeStreams.filter(
-    (stream) => stream.observation?.fresh === true && stream.observation.estimated_count != null,
+    (stream) =>
+      stream.state === 'streaming' &&
+      stream.observation?.fresh === true &&
+      stream.observation.estimated_count != null &&
+      stream.observation.captured_at != null &&
+      Math.max(0, nowMs - stream.observation.captured_at * 1000) <=
+        Math.max(0.2, stream.config?.stale_after_s ?? 1.0) * 1000,
   );
-  const currentCount: number | string =
-    freshActiveStreams.length > 0
-      ? freshActiveStreams.reduce((sum, stream) => sum + (stream.observation?.estimated_count ?? 0), 0)
-      : '—';
+
+  let currentCount: number | string = '—';
+  let currentCountDetail = 'No fresh live stream';
+  if (freshActiveStreams.length === 1) {
+    const soleStream = freshActiveStreams[0];
+    currentCount = soleStream.observation!.estimated_count!;
+    currentCountDetail = `${soleStream.source?.id ?? soleStream.id.slice(0, 8)} · single camera`;
+  } else if (freshActiveStreams.length > 1) {
+    currentCount = 'Per-camera';
+    currentCountDetail = `${freshActiveStreams
+      .map((s) => `${s.source?.id ?? s.id.slice(0, 8)}: ${s.observation!.estimated_count}`)
+      .join(' · ')} (not summed)`;
+  }
+
   const summary = cameraData?.summary ?? null;
   const admission = cameraData?.admission ?? null;
 
   const completed = jobs.filter((job) => job.status === 'completed');
   const recordings = streams.filter((stream) => Boolean(stream?.recording?.exports_ready));
-  const [recentAlerts, setRecentAlerts] = useState<number | null>(null);
-  const [alertsFailed, setAlertsFailed] = useState(false);
-  useEffect(() => {
-    const controller = new AbortController();
-    apiClient.get<Incident[]>('/api/operations/incidents?limit=100', controller.signal)
-      .then(rows => {
-        setRecentAlerts(rows.filter(row => row.origin === 'server' && /capacity|restricted/i.test(row.type)).length);
-        setAlertsFailed(false);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setAlertsFailed(true);
-      });
-    return () => controller.abort();
-  }, []);
   const latest = completed[0]?.result;
   const counts = latest?.timeline.flatMap(row => {
     const count = row.density_assisted_count ?? row.active_tracks ?? row.pedestrian_count;
@@ -278,7 +363,7 @@ export function ProductOverview() {
 
   const stats = [
     ['Active cameras', activeCountValue, activeDetail, faVideo, 'violet'],
-    ['Current count', currentCount, freshActiveStreams.length > 0 ? `Across ${freshActiveStreams.length} fresh stream${freshActiveStreams.length === 1 ? '' : 's'}` : 'Latest live observation', faUsers, 'green'],
+    ['Current count', currentCount, currentCountDetail, faUsers, 'green'],
     ['Average count', (counts.length ? (counts.reduce((sum, count) => sum + count, 0) / counts.length).toFixed(1) : null) ?? '—', 'Latest completed upload', faChartColumn, 'blue'],
     ['Peak count', latest?.peak_count ?? '—', 'Latest completed upload', faMountainSun, 'violet'],
     ['Safety alerts', recentAlerts ?? '—', alertsFailed ? 'Could not load incidents' : 'In the latest 100 incidents', faBell, 'amber'],
@@ -765,7 +850,13 @@ export function ProductReports() {
   const base = job ? `/jobs/${encodeURIComponent(selected)}` : stream ? sessionPath(selected) : '';
 
   useEffect(() => {
-    if (!base || !detailsOpen) return;
+    if (!base || !detailsOpen) {
+      setError('');
+      setReport(null);
+      setTimeline([]);
+      setTelemetry(null);
+      return;
+    }
     const controller = new AbortController();
     setError('');
     setReport(null);
@@ -775,6 +866,7 @@ export function ProductReports() {
     apiClient
       .get<CombinedDiagnosticReport>(base + '/report', controller.signal)
       .then((loaded) => {
+        if (controller.signal.aborted) return;
         setReport(loaded);
       })
       .catch(() => {
@@ -785,6 +877,7 @@ export function ProductReports() {
       apiClient
         .getJob(job.job_id, controller.signal)
         .then((fullJob) => {
+          if (controller.signal.aborted) return;
           setTimeline(fullJob.result?.timeline ?? []);
         })
         .catch(() => undefined);
@@ -792,7 +885,10 @@ export function ProductReports() {
 
     const opKind: 'job' | 'live' = job ? 'job' : 'live';
     readTelemetry(operationalPath({ kind: opKind, id: selected }), controller.signal)
-      .then(setTelemetry)
+      .then((loadedTelemetry) => {
+        if (controller.signal.aborted) return;
+        setTelemetry(loadedTelemetry);
+      })
       .catch(() => undefined);
 
     return () => controller.abort();

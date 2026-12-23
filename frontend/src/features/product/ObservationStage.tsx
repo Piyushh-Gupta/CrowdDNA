@@ -116,17 +116,56 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   const epoch = useRef<number | undefined>(undefined);
   const generation = useRef<number | undefined>(undefined);
   const bitmap = useRef<{ jpeg: string; image: HTMLImageElement } | null>(null);
+  const canvasDirtyRef = useRef(false);
   const trails = useRef(new Map<number, Point[]>());
   const previousTime = useRef<number | null>(null);
   const displayPaused = paused && !synchronized;
   const frame = displayPaused ? held : observation;
   const path = artifact ? operationalPath(artifact) : '';
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const canEdit = Boolean(path && recordOperations);
   const heatmaps = displayPaused ? heldHeatmaps : observation?.heatmaps ?? telemetry.heatmaps;
   const concentration = heatmaps?.concentration;
   const dwell = heatmaps?.dwell;
   const hasConcentration = Boolean(concentration?.some(Boolean));
   const hasDwell = Boolean(dwell?.some(Boolean));
+
+  useEffect(() => {
+    revisionFloor.current = 0;
+    setTelemetry({});
+    setRevision(null);
+    setShapes([]);
+    setReady(false);
+    setPaused(false);
+    setHeld(null);
+    setHeldHeatmaps(undefined);
+    trails.current.clear();
+    processed.current = 0;
+    epoch.current = undefined;
+    generation.current = undefined;
+    bitmap.current = null;
+    if (canvasDirtyRef.current && canvas.current) {
+      canvasDirtyRef.current = false;
+      const ctx = canvas.current.getContext('2d');
+      ctx?.clearRect(0, 0, canvas.current.width, canvas.current.height);
+    }
+    previousTime.current = null;
+    setHistory([]);
+    setSaveNotice('');
+    setMessage('');
+    setDrawing(null);
+    setDraft([]);
+    setEditing(null);
+    setSaving(false);
+  }, [path]);
 
   useEffect(() => {
     if (!path) return;
@@ -209,22 +248,38 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
 
   useEffect(() => {
     const overlay = videoOverlay.current;
-    if (!overlay || !heatLayer) return;
+    if (!overlay) return;
     const context = overlay.getContext('2d');
     if (!context) return;
     context.clearRect(0, 0, overlay.width, overlay.height);
+    if (!heatLayer || frame?.jpeg) return;
     context.drawImage(heatLayer, 0, 0);
   }, [heatLayer, fallbackVideo, frame?.jpeg]);
 
   useEffect(() => {
+    const node = canvas.current;
+    const clearCanvas = () => {
+      if (!node) return;
+      const ctx = node.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, node.width, node.height);
+      }
+    };
     if (!frame?.jpeg) {
       bitmap.current = null;
+      if (canvasDirtyRef.current) {
+        canvasDirtyRef.current = false;
+        clearCanvas();
+      }
       return;
     }
     const jpeg = frame.jpeg;
     let active = true;
     let paint = 0;
     const cached = bitmap.current?.jpeg === jpeg ? bitmap.current.image : null;
+    if (!cached) {
+      bitmap.current = null;
+    }
     const image = cached ?? new Image();
     const draw = () => {
       paint = window.requestAnimationFrame(() => {
@@ -236,6 +291,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
         const { width: w, height: h } = node;
         const px = (point: Point): [number, number] => [point[0] * w, point[1] * h];
         context.drawImage(image, 0, 0);
+        canvasDirtyRef.current = true;
         node.dataset.paintedLayers = visible.join(',');
         if (!fresh && !displayPaused) return;
         if (heatLayer) context.drawImage(heatLayer, 0, 0, w, h);
@@ -338,11 +394,14 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   }, [frame, visible, drawing, draft, shapes, overlayShapes, showBoxes, fresh, displayPaused, live, heatLayer]);
 
   async function revise(next: Shape[]) {
+    const expectedPath = path;
+    if (!expectedPath) return null;
     setSaving(true);
     try {
-      const saved = await operationalPut<GeometryRevision>(path + '/geometry', {
+      const saved = await operationalPut<GeometryRevision>(expectedPath + '/geometry', {
         expected_revision: revision?.revision ?? null, shapes: next,
       });
+      if (!mountedRef.current || pathRef.current !== expectedPath) return null;
       if (saved.revision !== revision?.revision) {
         revisionFloor.current = saved.revision;
         setTelemetry({});
@@ -353,10 +412,13 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
       setMessage(`Geometry revision ${saved.revision} saved.`);
       return saved;
     } catch (error) {
+      if (!mountedRef.current || pathRef.current !== expectedPath) return null;
       setMessage(error instanceof Error ? error.message : 'Geometry could not be saved.');
       return null;
     } finally {
-      setSaving(false);
+      if (mountedRef.current && pathRef.current === expectedPath) {
+        setSaving(false);
+      }
     }
   }
 
@@ -400,21 +462,28 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   }
 
   async function bookmark() {
-    if (!frame?.jpeg) return;
+    const expectedPath = path;
+    if (!expectedPath || !frame?.jpeg) return;
     setSaving(true);
     try {
       const id = crypto.randomUUID();
-      await operationalPut(path + '/bookmarks', { id, expected_revision: revision?.revision ?? null,
+      await operationalPut(expectedPath + '/bookmarks', { id, expected_revision: revision?.revision ?? null,
         frame: frame.evidence_frame ?? frame.sequence, time: frame.evidence_time_s ?? frame.timestamp_s, epoch: frame.epoch ?? 0 });
+      if (!mountedRef.current || pathRef.current !== expectedPath) return;
       setMessage('Bookmark saved. Attaching frame evidence…');
       const jpeg = await frameEvidence(frame.jpeg);
-      await operationalPut(path + '/incidents/' + id + '/evidence', jpeg);
+      if (!mountedRef.current || pathRef.current !== expectedPath) return;
+      await operationalPut(expectedPath + '/incidents/' + id + '/evidence', jpeg);
+      if (!mountedRef.current || pathRef.current !== expectedPath) return;
       setReadVersion(version => version + 1);
       setMessage('Bookmark and frame evidence saved.');
     } catch (error) {
+      if (!mountedRef.current || pathRef.current !== expectedPath) return;
       setMessage(error instanceof Error ? error.message : 'Bookmark could not be completed.');
     } finally {
-      setSaving(false);
+      if (mountedRef.current && pathRef.current === expectedPath) {
+        setSaving(false);
+      }
     }
   }
 
@@ -428,11 +497,15 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
   }
 
   async function loadHistory() {
+    const expectedPath = path;
+    if (!expectedPath) return;
     try {
-      const data = await apiClient.get<{ revisions?: GeometryRevision[] }>(path + '?history=true');
+      const data = await apiClient.get<{ revisions?: GeometryRevision[] }>(expectedPath + '?history=true');
+      if (!mountedRef.current || pathRef.current !== expectedPath) return;
       setHistory(data.revisions ?? []);
       setMessage(data.revisions?.length ? 'Geometry history loaded.' : 'There are no saved revisions.');
     } catch {
+      if (!mountedRef.current || pathRef.current !== expectedPath) return;
       setMessage('Geometry history could not be loaded.');
     }
   }

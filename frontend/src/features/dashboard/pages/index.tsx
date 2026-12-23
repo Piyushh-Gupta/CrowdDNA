@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
 import type { JobResponse } from '../../../api/types';
@@ -22,18 +22,36 @@ export default function DashboardPage() {
   const [jobFetchError, setJobFetchError] = useState<string | null>(null);
   const [activeFrameIndex, setActiveFrameIndex] = useState<number>(0);
   const [recentJobIds, setRecentJobIds] = useState<string[]>([]);
+  const activeJobIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const fetchControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeJobIdRef.current = currentJob?.job_id ?? urlJobId ?? null;
+  }, [currentJob?.job_id, urlJobId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      fetchControllerRef.current?.abort();
+    };
+  }, []);
 
   // Sync with persistent jobs from server
   useEffect(() => {
+    const controller = new AbortController();
     apiClient
-      .listJobs()
+      .listJobs(controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return;
         if (data && data.length > 0) {
           const ids = data.map((j) => j.job_id);
           setRecentJobIds((prev) => Array.from(new Set([...prev, ...ids])).slice(0, 10));
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
 
   // Save recent job ID
@@ -48,12 +66,24 @@ export default function DashboardPage() {
   // Fetch job by ID
   const fetchJob = useCallback(
     async (id: string, signal?: AbortSignal) => {
-      if (!id.trim()) return;
+      const targetId = id.trim();
+      if (!targetId) return;
+      let localController: AbortController | null = null;
+      let activeSignal = signal;
+      if (!activeSignal) {
+        fetchControllerRef.current?.abort();
+        localController = new AbortController();
+        fetchControllerRef.current = localController;
+        activeSignal = localController.signal;
+      }
+
       setLoading(true);
       setJobFetchError(null);
+      setCurrentJob(null);
+      setActiveFrameIndex(0);
 
       // Check for demo mock job
-      if (id === SAMPLE_JOB_RESULT.job_id) {
+      if (targetId === SAMPLE_JOB_RESULT.job_id) {
         setCurrentJob(SAMPLE_JOB_RESULT);
         setActiveFrameIndex(0);
         setLoading(false);
@@ -61,17 +91,20 @@ export default function DashboardPage() {
       }
 
       try {
-        const data = await apiClient.getJob(id.trim(), signal);
-        if (signal?.aborted) return;
+        const data = await apiClient.getJob(targetId, activeSignal);
+        if (activeSignal?.aborted || !mountedRef.current) return;
         setCurrentJob(data);
-        recordRecentJob(id.trim());
+        setActiveFrameIndex(0);
+        recordRecentJob(targetId);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Job retrieval failed';
-        if (!signal?.aborted) {
+        if (!activeSignal?.aborted && mountedRef.current) {
+          setCurrentJob(null);
+          setActiveFrameIndex(0);
           setJobFetchError(msg);
         }
       } finally {
-        if (!signal?.aborted) {
+        if (!activeSignal?.aborted && mountedRef.current) {
           setLoading(false);
         }
       }
@@ -81,12 +114,16 @@ export default function DashboardPage() {
 
   // Handle URL query parameter changes
   useEffect(() => {
+    fetchControllerRef.current?.abort();
     const controller = new AbortController();
+    fetchControllerRef.current = controller;
     if (urlJobId) {
       setJobIdInput(urlJobId);
       void fetchJob(urlJobId, controller.signal);
     } else {
       setCurrentJob(null);
+      setJobFetchError(null);
+      setActiveFrameIndex(0);
       setLoading(false);
     }
     return () => controller.abort();
@@ -129,10 +166,13 @@ export default function DashboardPage() {
   };
 
   const handleCancelJob = async (id: string) => {
+    const controller = new AbortController();
     try {
-      const cancelled = await apiClient.cancelJob(id);
+      const cancelled = await apiClient.cancelJob(id, controller.signal);
+      if (!mountedRef.current || activeJobIdRef.current !== id) return;
       setCurrentJob(cancelled);
     } catch (err: unknown) {
+      if (!mountedRef.current || activeJobIdRef.current !== id) return;
       const msg = err instanceof Error ? err.message : 'Failed to cancel job';
       setJobFetchError(msg);
     }

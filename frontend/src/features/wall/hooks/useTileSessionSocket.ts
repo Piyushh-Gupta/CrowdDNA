@@ -222,8 +222,8 @@ export function useTileSessionSocket(
               sessionId: expectedSessionId,
               snapshot: nextSnapshot,
               serverFresh: Boolean(payload.fresh),
-              heartbeatReceivedAtMs: hasHeartbeatAge ? now : prev.heartbeatReceivedAtMs,
-              heartbeatAgeMs: hasHeartbeatAge ? Math.max(0, payload.age_ms ?? 0) : prev.heartbeatAgeMs,
+              heartbeatReceivedAtMs: hasHeartbeatAge ? now : null,
+              heartbeatAgeMs: hasHeartbeatAge ? Math.max(0, payload.age_ms ?? 0) : null,
             };
           });
         }

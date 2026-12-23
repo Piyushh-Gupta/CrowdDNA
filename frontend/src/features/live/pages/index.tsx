@@ -24,46 +24,86 @@ import '../../product/twinWorkspace.css';
 import './live.css';
 
 const activeStates = new Set(['connecting', 'streaming', 'reconnecting', 'paused', 'stopping']);
+const TERMINAL_SESSION_STATES = new Set(['stopped', 'completed', 'failed']);
+const MAX_RECONNECT_ATTEMPTS = 5;
 const exports = ['json', 'csv', 'mot', 'mp4', 'pdf'];
 
 function useLiveSnapshots(id: string, onFrame: (value: LiveSnapshot) => void) {
   const [connected, setConnected] = useState(false);
   const [serverFresh, setServerFresh] = useState(false);
   useEffect(() => {
+    setConnected(false);
+    setServerFresh(false);
     if (!id || typeof WebSocket === 'undefined') return;
     let active = true;
+    let attempt = 0;
+    let terminal = false;
     let timer: number | undefined;
-    let socket: WebSocket | undefined;
+    let currentSocket: WebSocket | undefined;
+
     const connect = () => {
+      if (!active) return;
+      let socketDisposed = false;
       const url = new URL(buildUrl(sessionPath(id) + '/ws'), window.location.href);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      socket = new WebSocket(url);
-      socket.onopen = () => { if (active) setConnected(true); };
+      const socket = new WebSocket(url);
+      currentSocket = socket;
+
+      socket.onopen = () => {
+        if (!active || socketDisposed) return;
+        attempt = 0;
+        setConnected(true);
+      };
       socket.onmessage = (message) => {
-        if (!active) return;
-        const payload = JSON.parse(message.data);
+        if (!active || socketDisposed) return;
+        let payload: (LiveSnapshot & { type?: string; fresh?: boolean }) | null = null;
+        try {
+          payload = JSON.parse(String(message.data)) as LiveSnapshot & { type?: string; fresh?: boolean };
+        } catch {
+          return;
+        }
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.id && payload.id !== id) return;
         if (payload.type === 'snapshot') {
+          if (payload.id !== id) return;
+          if (TERMINAL_SESSION_STATES.has(payload.state)) terminal = true;
           setServerFresh(Boolean(payload.observation?.fresh));
           onFrame(payload);
         } else {
+          if (typeof payload.state === 'string' && TERMINAL_SESSION_STATES.has(payload.state)) {
+            terminal = true;
+          }
           setServerFresh(Boolean(payload.fresh));
         }
       };
-      socket.onclose = () => {
-        if (!active) return;
+      socket.onclose = (event: CloseEvent) => {
+        if (!active || socketDisposed) return;
+        socketDisposed = true;
         setConnected(false);
         setServerFresh(false);
-        timer = window.setTimeout(connect, 1200);
+        if (terminal || event.code === 1008) return;
+        if (attempt >= MAX_RECONNECT_ATTEMPTS) return;
+        attempt += 1;
+        const delayMs = Math.min(10000, 1200 * 2 ** (attempt - 1));
+        timer = window.setTimeout(() => {
+          if (active) connect();
+        }, delayMs);
       };
     };
     connect();
     return () => {
       active = false;
       window.clearTimeout(timer);
-      socket?.close();
+      if (currentSocket) {
+        currentSocket.onopen = null;
+        currentSocket.onmessage = null;
+        currentSocket.onerror = null;
+        currentSocket.onclose = null;
+        currentSocket.close();
+      }
     };
   }, [id, onFrame]);
-  return { connected: Boolean(id) && connected, serverFresh };
+  return { connected: Boolean(id) && connected, serverFresh: Boolean(id) && serverFresh };
 }
 
 function RollingChart({ rows }: { rows: Measurement[] }) {
@@ -116,15 +156,60 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   const [showBoxes, setShowBoxes] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [archiveFrame, setArchiveFrame] = useState<{ id: string; frame: SpatialFrame } | null>(null);
+  const [archiveTime, setArchiveTime] = useState(0);
   const chartRef = useRef<number>(0);
   const lastFrame = useRef<number>(0);
   const observerSession = useRef('');
   const operation = useRef(false);
   const inFlight = useRef<string>('');
+  const expectedViewRef = useRef<{ gen: number; archivedId: string | null }>({
+    gen: 0,
+    archivedId: archivedId ?? null,
+  });
+  const prevArchivedIdRef = useRef<string | null>(archivedId ?? null);
+  const mountedRef = useRef(true);
+  const actionControllerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      operation.current = false;
+      inFlight.current = '';
+      actionControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
+    const nextArchivedId = archivedId ?? null;
+    if (prevArchivedIdRef.current !== nextArchivedId) {
+      prevArchivedIdRef.current = nextArchivedId;
+      expectedViewRef.current = {
+        gen: expectedViewRef.current.gen + 1,
+        archivedId: nextArchivedId,
+      };
+      actionControllerRef.current?.abort();
+      operation.current = false;
+      inFlight.current = '';
+      setBusy(false);
+      setError('');
+      observerSession.current = '';
+      chartRef.current = 0;
+      lastFrame.current = 0;
+      setFrame(null);
+      setObservations([]);
+      setArchivedReport(null);
+      setArchiveFrame(null);
+      setArchiveTime(0);
+      setCurrent((prior) => {
+        if (nextArchivedId) return prior?.id === nextArchivedId ? prior : null;
+        return null;
+      });
+    }
+    const viewGen = expectedViewRef.current.gen;
     const controller = new AbortController();
     apiClient.get<LiveSource[]>(endpoint + '/sources', controller.signal).then((available) => {
+      if (controller.signal.aborted || expectedViewRef.current.gen !== viewGen) return;
       const matching = available.filter(item => {
         if (sourceKind === 'camera') return item.kind !== 'replay';
         if (sourceKind === 'local') return item.kind === 'webcam';
@@ -132,15 +217,20 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
       });
       setSources(matching);
       setSource(prior => matching.some(item => item.id === prior) ? prior : matching[0]?.id ?? '');
-    }).catch((cause: Error) => { if (!controller.signal.aborted) setError(cause.message); });
+    }).catch((cause: Error) => {
+      if (!controller.signal.aborted && expectedViewRef.current.gen === viewGen) setError(cause.message);
+    });
     loadLiveSessions(controller.signal).then((sessions) => {
+      if (controller.signal.aborted || expectedViewRef.current.gen !== viewGen) return;
       setHistory(sessions);
-      if (!archivedId) {
+      if (!nextArchivedId) {
         setCurrent((prior) => prior ?? sessions.find((session) => activeStates.has(session.state)) ?? null);
       }
     }).catch(() => {});
     if (!viewer) {
-      loadLiveDiagnostics(controller.signal).then(d => { if (d?.admission) setLiveDiag(d); }).catch(() => {});
+      loadLiveDiagnostics(controller.signal).then(d => {
+        if (!controller.signal.aborted && expectedViewRef.current.gen === viewGen && d?.admission) setLiveDiag(d);
+      }).catch(() => {});
     }
     return () => controller.abort();
   }, [archivedId, sourceKind, sourceRefresh, viewer]);
@@ -151,22 +241,59 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   useEffect(() => {
     if (!effectiveArchiveId) {
       setArchivedReport(null);
+      setArchiveFrame(null);
+      setArchiveTime(0);
       return;
     }
+    const viewGen = expectedViewRef.current.gen;
+    const targetArchivedId = archivedId ?? null;
     const controller = new AbortController();
+    setArchivedReport(null);
+    setArchiveFrame(null);
+    setArchiveTime(0);
     if (archivedId) {
-      apiClient.get<LiveSnapshot>(sessionPath(effectiveArchiveId), controller.signal).then(setCurrent).catch((cause: Error) => {
-        if (!controller.signal.aborted) setError(cause.message);
+      setFrame(null);
+      setObservations([]);
+      apiClient.get<LiveSnapshot>(sessionPath(effectiveArchiveId), controller.signal).then((snap) => {
+        if (
+          controller.signal.aborted ||
+          expectedViewRef.current.gen !== viewGen ||
+          expectedViewRef.current.archivedId !== targetArchivedId
+        ) {
+          return;
+        }
+        setCurrent(snap);
+      }).catch((cause: Error) => {
+        if (!controller.signal.aborted && expectedViewRef.current.gen === viewGen) setError(cause.message);
       });
     }
     apiClient.get<{ observations: Measurement[] }>(sessionPath(effectiveArchiveId) + '/chart', controller.signal)
-      .then((data) => setObservations(data.observations)).catch(() => {});
+      .then((data) => {
+        if (
+          controller.signal.aborted ||
+          expectedViewRef.current.gen !== viewGen ||
+          expectedViewRef.current.archivedId !== targetArchivedId
+        ) {
+          return;
+        }
+        setObservations(data.observations);
+      }).catch(() => {});
     apiClient.get<CombinedDiagnosticReport>(sessionPath(effectiveArchiveId) + '/report', controller.signal)
-      .then(setArchivedReport).catch(() => {});
+      .then((reportData) => {
+        if (
+          controller.signal.aborted ||
+          expectedViewRef.current.gen !== viewGen ||
+          expectedViewRef.current.archivedId !== targetArchivedId
+        ) {
+          return;
+        }
+        setArchivedReport(reportData);
+      }).catch(() => {});
     return () => controller.abort();
   }, [effectiveArchiveId, archivedId]);
 
   const [receive] = useState(() => (snapshot: LiveSnapshot) => {
+    if (expectedViewRef.current.archivedId && expectedViewRef.current.archivedId !== snapshot.id) return;
     setCurrent(snapshot);
     if (observerSession.current !== snapshot.id) {
       observerSession.current = snapshot.id;
@@ -205,8 +332,6 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   } : null;
   const archivedPlayback = Boolean(effectiveArchiveId && current?.id === effectiveArchiveId && current.recording?.exports_ready);
   const archiveVideo = useRef<HTMLVideoElement>(null);
-  const [archiveFrame, setArchiveFrame] = useState<{ id: string; frame: SpatialFrame } | null>(null);
-  const [archiveTime, setArchiveTime] = useState(0);
   const [selectedTrack, setSelectedTrack] = useState<SelectedTrackIdentity | null>(null);
   const [telemetry, setTelemetry] = useState<OperationalTelemetry>({});
   const [opsHistory, setOpsHistory] = useState<OperationalSnapshotHistory | null>(null);
@@ -288,6 +413,7 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
       }),
     },
     'live',
+    `${current?.id ?? 'idle'}:${archivedPlayback}`,
   );
   const {
     publish: publishSpatial,
@@ -362,13 +488,21 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
   async function action(type: 'start' | 'stop' | 'reconnect' | 'pause' | 'resume') {
     if (operation.current) return;
     operation.current = true;
+    const viewGen = expectedViewRef.current.gen;
+    actionControllerRef.current?.abort();
+    const controller = new AbortController();
+    actionControllerRef.current = controller;
     setBusy(true);
     setError('');
+    let createdId = '';
     try {
       let id = current?.id;
       if (type === 'start') {
         setFrame(null);
         setObservations([]);
+        setArchivedReport(null);
+        setArchiveFrame(null);
+        setArchiveTime(0);
         chartRef.current = lastFrame.current = 0;
         const settings = {
           source_id: source, counting_mode: mode, sampling, interval, timeout_s: timeout,
@@ -378,20 +512,44 @@ export function LiveMonitorPage({ sourcePicker }: { sourcePicker?: ReactNode } =
           experimental_notifications: sampling === 'fixed' && notifications,
         };
         const created = await apiClient.post<LiveSnapshot>(endpoint + '/sessions', settings);
+        if (!mountedRef.current || controller.signal.aborted || expectedViewRef.current.gen !== viewGen) {
+          apiClient.delete(sessionPath(created.id)).catch(() => {});
+          return;
+        }
         id = created.id;
+        createdId = id;
         inFlight.current = id;
       }
-      if (id) setCurrent(await apiClient.post<LiveSnapshot>(sessionPath(id) + '/' + type, {}));
-      if (type === 'stop') loadLiveSessions().then(setHistory).catch(() => {});
+      if (id) {
+        const updated = await apiClient.post<LiveSnapshot>(sessionPath(id) + '/' + type, {});
+        if (!mountedRef.current || controller.signal.aborted || expectedViewRef.current.gen !== viewGen) return;
+        setCurrent(updated);
+      }
+      if (type === 'stop') {
+        loadLiveSessions(controller.signal)
+          .then((sessions) => {
+            if (mountedRef.current && !controller.signal.aborted && expectedViewRef.current.gen === viewGen) {
+              setHistory(sessions);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to control the stream.');
-      if (type === 'start' && inFlight.current) {
-        apiClient.delete(sessionPath(inFlight.current)).catch(() => {});
+      if (mountedRef.current && !controller.signal.aborted && expectedViewRef.current.gen === viewGen) {
+        setError(cause instanceof Error ? cause.message : 'Unable to control the stream.');
+      }
+      const cleanupId = createdId || inFlight.current;
+      if (type === 'start' && cleanupId) {
+        apiClient.delete(sessionPath(cleanupId)).catch(() => {});
       }
     } finally {
-      inFlight.current = '';
-      operation.current = false;
-      setBusy(false);
+      if (mountedRef.current && expectedViewRef.current.gen === viewGen) {
+        inFlight.current = '';
+        operation.current = false;
+        if (!controller.signal.aborted) {
+          setBusy(false);
+        }
+      }
     }
   }
 

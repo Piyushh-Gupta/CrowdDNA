@@ -112,6 +112,8 @@ export default function InferencePage({ sourcePicker }: { sourcePicker?: React.R
   const [systemDiagnostics, setSystemDiagnostics] = useState<SystemDiagnosticsResponse | null>(null);
   const [recentJobs, setRecentJobs] = useState<JobResponse[]>([]);
   const activeJobIdRef = useRef<string | null>(null);
+  const prevUrlJobIdRef = useRef<string>(urlJobId);
+  const contextAbortRef = useRef<AbortController | null>(null);
 
   const cancelledJobIdsRef = useRef<Set<string>>(new Set());
 
@@ -120,16 +122,22 @@ export default function InferencePage({ sourcePicker }: { sourcePicker?: React.R
   }, [currentJob?.job_id]);
 
   const loadWorkspaceContext = useCallback(() => {
+    contextAbortRef.current?.abort();
+    const controller = new AbortController();
+    contextAbortRef.current = controller;
     apiClient
-      .getSystemDiagnostics()
+      .getSystemDiagnostics(controller.signal)
       .then((d) => {
+        if (controller.signal.aborted) return;
         setSystemDiagnostics(d);
         setSamples(d.samples || []);
       })
       .catch(() => {});
     apiClient
-      .listJobs()
-      .then((list) => setRecentJobs(list || []))
+      .listJobs(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setRecentJobs(list || []);
+      })
       .catch(() => {});
   }, []);
 
@@ -139,23 +147,51 @@ export default function InferencePage({ sourcePicker }: { sourcePicker?: React.R
 
   // Load exact job if ?job_id= is provided in URL
   useEffect(() => {
-    if (!urlJobId || activeJobIdRef.current === urlJobId) return;
-    let active = true;
+    const prevUrlJobId = prevUrlJobIdRef.current;
+    prevUrlJobIdRef.current = urlJobId;
+    if (!urlJobId) {
+      if (prevUrlJobId) {
+        abortControllerRef.current?.abort();
+        abortControllerRef.current = null;
+        activeJobIdRef.current = null;
+        setCurrentJob(null);
+        setActiveFrameIndex(0);
+        setSubmitError(null);
+        setCancelError(null);
+        setIsSubmitting(false);
+        setIsCancelling(false);
+      }
+      return;
+    }
+    if (activeJobIdRef.current === urlJobId) return;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    const controller = new AbortController();
+    activeJobIdRef.current = null;
+    setCurrentJob(null);
+    setActiveFrameIndex(0);
     setSubmitError(null);
+    setCancelError(null);
+    setIsSubmitting(false);
+    setIsCancelling(false);
     apiClient
-      .getJob(urlJobId)
+      .getJob(urlJobId, controller.signal)
       .then((job) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
+        activeJobIdRef.current = job.job_id;
         setCurrentJob(job);
         setActiveFrameIndex(0);
       })
       .catch((err: unknown) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
+        activeJobIdRef.current = null;
+        setCurrentJob(null);
+        setActiveFrameIndex(0);
         const msg = err instanceof Error ? err.message : `Failed to load job ${urlJobId}.`;
         setSubmitError(msg);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [urlJobId]);
 
@@ -286,6 +322,7 @@ export default function InferencePage({ sourcePicker }: { sourcePicker?: React.R
               true,
               countingMode
             );
+      if (controller.signal.aborted) return;
       setCurrentJob(response);
       activeJobIdRef.current = response.job_id;
       setActiveFrameIndex(0);
@@ -293,10 +330,13 @@ export default function InferencePage({ sourcePicker }: { sourcePicker?: React.R
 
       if (response.status !== 'queued' && response.status !== 'running') loadWorkspaceContext();
     } catch (err: unknown) {
+      if (controller.signal.aborted) return;
       const message = err instanceof Error ? err.message : 'Inference job submission failed.';
       setSubmitError(message);
     } finally {
-      setIsSubmitting(false);
+      if (!controller.signal.aborted) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -305,53 +345,70 @@ export default function InferencePage({ sourcePicker }: { sourcePicker?: React.R
     setIsSubmitting(true);
     setSubmitError(null);
     setCancelError(null);
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     try {
       const response = await apiClient.submitSampleInference({
         sample_id: sampleId,
         enable_calibration: enableCalibration,
         enable_density_estimation: countingMode !== 'discrete_tracking',
         counting_mode: countingMode,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       setCurrentJob(response);
       activeJobIdRef.current = response.job_id;
       setActiveFrameIndex(0);
       setSearchParams(jobQuery(response.job_id));
       if (response.status !== 'queued' && response.status !== 'running') loadWorkspaceContext();
     } catch (err: unknown) {
+      if (controller.signal.aborted) return;
       const message = err instanceof Error ? err.message : 'Failed to start sample inference.';
       setSubmitError(message);
     } finally {
-      setIsSubmitting(false);
+      if (!controller.signal.aborted) {
+        setIsSubmitting(false);
+      }
     }
   };
 
   // Cancel Inference Job
   const handleCancelJob = async () => {
-    if (!currentJob || isCancelling) return;
+    const targetJob = currentJob;
+    if (!targetJob || isCancelling) return;
+    const targetId = targetJob.job_id;
 
     setIsCancelling(true);
     setCancelError(null);
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
-      const targetId = currentJob.job_id;
       cancelledJobIdsRef.current.add(targetId);
       const cancelled = await apiClient.cancelJob(targetId);
+      if (controller.signal.aborted || activeJobIdRef.current !== targetId) return;
       setCurrentJob(cancelled);
       loadWorkspaceContext();
     } catch (err: unknown) {
-      cancelledJobIdsRef.current.delete(currentJob.job_id);
+      cancelledJobIdsRef.current.delete(targetId);
+      if (controller.signal.aborted || activeJobIdRef.current !== targetId) return;
       const message = err instanceof Error ? err.message : 'Failed to cancel inference job.';
       setCancelError(message);
     } finally {
-      setIsCancelling(false);
+      if (!controller.signal.aborted) {
+        setIsCancelling(false);
+      }
     }
   };
 
   useEffect(() => {
     return () => {
+      contextAbortRef.current?.abort();
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }

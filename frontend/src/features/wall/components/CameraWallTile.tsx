@@ -336,6 +336,7 @@ export function CameraWallTile({
       </header>
 
       <WallTileCanvas
+        key={`${camera.id}:${socketSessionId ?? 'none'}`}
         snapshot={snap}
         fresh={fresh}
         showBoxes={showBoxes}

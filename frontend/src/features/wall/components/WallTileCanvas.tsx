@@ -124,6 +124,7 @@ export function WallTileCanvas({
 }: WallTileCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imageCacheRef = useRef<{ jpeg: string; image: HTMLImageElement } | null>(null);
+  const lastSessionIdRef = useRef<string | null>(snapshot?.id ?? null);
   const [resizeTick, setResizeTick] = useState(0);
 
   const jpeg = snapshot?.observation?.jpeg;
@@ -150,6 +151,10 @@ export function WallTileCanvas({
     }
     if (!context) return;
 
+    const currentSessionId = snapshot?.id ?? null;
+    const sessionChanged = lastSessionIdRef.current !== currentSessionId;
+    lastSessionIdRef.current = currentSessionId;
+
     if (!jpeg) {
       imageCacheRef.current = null;
       context.clearRect(0, 0, node.width, node.height);
@@ -160,6 +165,12 @@ export function WallTileCanvas({
     let rafId = 0;
 
     const cached = imageCacheRef.current?.jpeg === jpeg ? imageCacheRef.current.image : null;
+    if (!cached) {
+      imageCacheRef.current = null;
+      if (sessionChanged) {
+        context.clearRect(0, 0, node.width, node.height);
+      }
+    }
     const image = cached ?? new Image();
 
     const paint = () => {

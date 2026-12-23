@@ -26,6 +26,10 @@ export const RiskTimeline: FC<RiskTimelineProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const playIntervalRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    setIsPlaying(false);
+  }, [timeline]);
+
   const totalFrames = timeline.length;
   const safeFps = fps > 0 ? fps : 30;
 

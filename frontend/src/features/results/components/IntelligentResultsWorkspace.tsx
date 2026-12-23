@@ -52,8 +52,8 @@ export const IntelligentResultsWorkspace: FC<IntelligentResultsWorkspaceProps> =
   const fallbackReport = useMemo(() => synthesizeReportFromJob(job), [job]);
 
   useEffect(() => {
+    setServerReport(null);
     if (!job.job_id || isDemoJob || job.job_id.startsWith('job-demo-')) {
-      setServerReport(null);
       return;
     }
     const controller = new AbortController();
