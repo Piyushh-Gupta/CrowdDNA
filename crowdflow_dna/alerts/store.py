@@ -298,7 +298,9 @@ class AlertStore:
             "dedup_window_s": float(dedup_window_s),
             "requires_calibration": bool(requires_calibration),
             "experimental_notice": (
-                EXPERIMENTAL_ALERT_NOTICE if metric_kind == "experimental_indicator" else None
+                EXPERIMENTAL_ALERT_NOTICE
+                if metric_kind in {"experimental_indicator", "predictive_anomaly"}
+                else None
             ),
             "owner_username": owner_username,
             "created_by": created_by,
@@ -623,9 +625,9 @@ class AlertStore:
             threshold_states = (
                 payload.threshold_states if payload.threshold_states is not None else current["threshold_states"]
             )
-            if metric_kind == "experimental_indicator":
+            if metric_kind in {"experimental_indicator", "predictive_anomaly"}:
                 if operator != "state_in":
-                    raise AlertConflictError("Experimental indicator rules must use operator 'state_in'.")
+                    raise AlertConflictError("Experimental or predictive indicator rules must use operator 'state_in'.")
                 threshold_value = None
             else:
                 if operator == "state_in":
