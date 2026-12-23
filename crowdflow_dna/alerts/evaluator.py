@@ -179,7 +179,25 @@ class AlertRuleEvaluator:
                 observed_state: str | None = None
                 detail_meta: dict[str, Any] = {}
 
-                if metric_kind == "experimental_indicator":
+                if metric_kind == "predictive_anomaly":
+                    allowed_states = set(rule.get("threshold_states") or ["HIGH", "CRITICAL"])
+                    pred_state = str(observation.get("predictive_state") or "INSUFFICIENT_DATA").upper()
+                    if pred_state not in SUPPORTED_INDICATOR_STATES:
+                        state.condition_since = None
+                        state.clear_since = None
+                        state.active = False
+                        continue
+                    observed_state = pred_state
+                    if pred_state in allowed_states:
+                        condition_met = True
+                        detail_meta = {
+                            "predictive_anomaly_kind": observation.get("predictive_kind"),
+                            "explanation": observation.get("predictive_explanation"),
+                            "limitation": EXPERIMENTAL_ALERT_NOTICE,
+                        }
+                    else:
+                        clear_met = True
+                elif metric_kind == "experimental_indicator":
                     target_ind_id = rule.get("indicator_id")
                     allowed_states = set(rule.get("threshold_states") or ["HIGH", "CRITICAL"])
                     matched_indicators = [
@@ -261,7 +279,7 @@ class AlertRuleEvaluator:
                         state.last_triggered_at = ts
                         classification = (
                             "experimental_indicator"
-                            if metric_kind == "experimental_indicator"
+                            if metric_kind in {"experimental_indicator", "predictive_anomaly"}
                             else "validated_measurement_rule"
                         )
                         triggered.append(
@@ -297,7 +315,7 @@ class AlertRuleEvaluator:
                 elif clear_met:
                     state.condition_since = None
                     if state.active:
-                        if metric_kind == "experimental_indicator":
+                        if metric_kind in {"experimental_indicator", "predictive_anomaly"}:
                             if state.clear_since is None:
                                 state.clear_since = ts
                             if (ts - state.clear_since) >= hysteresis_delta:

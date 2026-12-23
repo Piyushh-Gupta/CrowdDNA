@@ -83,7 +83,8 @@ export function AlertRulesPanel() {
     setStatusMsg('');
     setBusyId('create');
     try {
-      const isExp = metricKind === 'experimental_indicator';
+      const isExp =
+        metricKind === 'experimental_indicator' || metricKind === 'predictive_anomaly';
       await createAlertRule({
         name: name.trim(),
         scope_kind: scopeKind,
@@ -167,9 +168,9 @@ export function AlertRulesPanel() {
       {createOpen && canWrite && (
         <form className="panel alerts-drawer" onSubmit={(e) => void handleCreate(e)}>
           <h3 style={{ margin: 0 }}>New Alert Rule</h3>
-          {metricKind === 'experimental_indicator' && (
+          {(metricKind === 'experimental_indicator' || metricKind === 'predictive_anomaly') && (
             <div className="alerts-disclosure" role="note">
-              Experimental indicator rules remain unvalidated against external human ground truth
+              Experimental or predictive indicator rules remain unvalidated against external human ground truth
               and are visually badged as experimental in all incident views and exports.
             </div>
           )}
@@ -228,16 +229,21 @@ export function AlertRulesPanel() {
                 onChange={(e) => {
                   const next = e.target.value as AlertMetricKind;
                   setMetricKind(next);
-                  setOperator(next === 'experimental_indicator' ? 'state_in' : 'gte');
+                  setOperator(
+                    next === 'experimental_indicator' || next === 'predictive_anomaly'
+                      ? 'state_in'
+                      : 'gte',
+                  );
                 }}
               >
                 <option value="estimated_count">Estimated headcount</option>
                 <option value="active_tracks">Active tracks</option>
                 <option value="zone_occupancy">Zone occupancy</option>
                 <option value="experimental_indicator">Experimental indicator</option>
+                <option value="predictive_anomaly">Predictive anomaly proxy (Exp.)</option>
               </select>
             </label>
-            {metricKind !== 'experimental_indicator' && (
+            {metricKind !== 'experimental_indicator' && metricKind !== 'predictive_anomaly' && (
               <>
                 <label className="alerts-field">
                   Operator
@@ -368,8 +374,9 @@ export function AlertRulesPanel() {
                   <div>
                     <h3 className="alerts-row-title">{rule.name}</h3>
                     <p className="alerts-row-summary">
-                      {rule.metric_kind === 'experimental_indicator'
-                        ? `Experimental indicator ∈ [${rule.threshold_states.join(', ')}]`
+                      {rule.metric_kind === 'experimental_indicator' ||
+                      rule.metric_kind === 'predictive_anomaly'
+                        ? `${rule.metric_kind === 'predictive_anomaly' ? 'Predictive anomaly' : 'Experimental indicator'} ∈ [${rule.threshold_states.join(', ')}]`
                         : `${rule.metric_kind} ${rule.operator} ${rule.threshold_value}`}{' '}
                       · persist {rule.persistence_s}s · hysteresis {rule.hysteresis_delta} ·
                       cooldown {rule.cooldown_s}s

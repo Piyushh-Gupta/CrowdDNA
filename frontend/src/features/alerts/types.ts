@@ -3,7 +3,8 @@ export type AlertMetricKind =
   | 'estimated_count'
   | 'active_tracks'
   | 'zone_occupancy'
-  | 'experimental_indicator';
+  | 'experimental_indicator'
+  | 'predictive_anomaly';
 export type AlertOperator = 'gt' | 'gte' | 'lt' | 'lte' | 'state_in';
 export type AlertSeverity = 'info' | 'warning' | 'critical';
 export type IncidentLifecycleStatus =

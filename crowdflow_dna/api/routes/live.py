@@ -37,6 +37,7 @@ from crowdflow_dna.live.scheduler import inference_scheduler
 from crowdflow_dna.live.schemas import SessionConfig
 from crowdflow_dna.live.session import LiveSession, probe_runtime_resources
 from crowdflow_dna.live.sources import Source, available_sources
+from crowdflow_dna.predictive import detect_temporal_anomalies, extract_features_from_live_rows
 
 router = APIRouter(prefix="/api/live", tags=["Live monitoring"])
 _sessions: dict[str, LiveSession] = {}
@@ -272,8 +273,24 @@ def _allocate_session_locked(
             check_storage((reserved + 1) * 256 * 1024**2)
         except StorageLimitError as error:
             raise HTTPException(507, str(error)) from None
+    predictive_buffer: deque[dict[str, Any]] = deque(maxlen=60)
+
     def _alert_sink(row: dict[str, Any], _counters: dict[str, Any]) -> None:
         try:
+            if row.get("valid") is True and row.get("fresh") is True and row.get("captured_at") is not None:
+                predictive_buffer.append(
+                    {
+                        "timestamp_s": row.get("timestamp_s"),
+                        "valid": row.get("valid"),
+                        "fresh": row.get("fresh"),
+                        "estimated_count": row.get("estimated_count"),
+                        "active_tracks": row.get("active_tracks"),
+                        "pedestrian_count": row.get("pedestrian_count"),
+                        "observed_interval_s": row.get("observed_interval_s"),
+                        "window": row.get("window"),
+                        "physical_density_m2": row.get("physical_density_m2"),
+                    }
+                )
             store_ref = security_store()
             rules = store_ref.alerts.list_enabled_rules()
             if not rules:
@@ -288,9 +305,26 @@ def _allocate_session_locked(
                         for shape_id, state in active_run.evaluator.states.items()
                     }
             calibrated = bool(item._metadata.get("calibration") == "PHYSICAL")
+            eval_row = row
+            if any(str(r.get("metric_kind")) == "predictive_anomaly" for r in rules):
+                feats, _, _ = extract_features_from_live_rows(list(predictive_buffer), calibrated=calibrated)
+                if len(feats) >= 8:
+                    anoms = detect_temporal_anomalies(feats, artifact_id=item.id, persistence_s=1.0, calibrated=calibrated)
+                    latest_ts = feats[-1].timestamp_s
+                    active_anom = next((a for a in anoms if latest_ts - a.end_timestamp_s <= 2.0), None)
+                    eval_row = {
+                        **row,
+                        "predictive_state": ("CRITICAL" if active_anom.severity == "critical" else "HIGH")
+                        if active_anom is not None
+                        else "NORMAL",
+                        "predictive_kind": active_anom.kind if active_anom is not None else None,
+                        "predictive_explanation": active_anom.explanation if active_anom is not None else None,
+                    }
+                else:
+                    eval_row = {**row, "predictive_state": "INSUFFICIENT_DATA"}
             triggers = alert_evaluator.evaluate_observation(
                 rules=rules,
-                observation=row,
+                observation=eval_row,
                 camera_id=camera_id,
                 session_id=item.id,
                 calibrated=calibrated,

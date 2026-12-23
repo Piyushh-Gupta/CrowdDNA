@@ -9,7 +9,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 AlertRuleScope = Literal["camera", "venue", "floor", "event", "global"]
-AlertMetricKind = Literal["estimated_count", "active_tracks", "zone_occupancy", "experimental_indicator"]
+AlertMetricKind = Literal[
+    "estimated_count",
+    "active_tracks",
+    "zone_occupancy",
+    "experimental_indicator",
+    "predictive_anomaly",
+]
 AlertOperator = Literal["gt", "gte", "lt", "lte", "state_in"]
 AlertSeverity = Literal["info", "warning", "critical"]
 IncidentLifecycleStatus = Literal["open", "acknowledged", "investigating", "resolved", "dismissed"]
@@ -80,9 +86,9 @@ class AlertRuleCreate(BaseModel):
             raise ValueError("Event-scoped alert rule requires venue_id and event_id.")
         if self.metric_kind == "zone_occupancy" and self.zone_id is None:
             raise ValueError("Zone occupancy rules require zone_id.")
-        if self.metric_kind == "experimental_indicator":
+        if self.metric_kind in {"experimental_indicator", "predictive_anomaly"}:
             if self.operator != "state_in":
-                raise ValueError("Experimental indicator rules must use operator 'state_in'.")
+                raise ValueError("Experimental or predictive indicator rules must use operator 'state_in'.")
             normalized_states = [s.strip().upper() for s in self.threshold_states if s.strip()]
             if not normalized_states or any(s not in SUPPORTED_INDICATOR_STATES for s in normalized_states):
                 raise ValueError("Invalid experimental indicator state threshold.")

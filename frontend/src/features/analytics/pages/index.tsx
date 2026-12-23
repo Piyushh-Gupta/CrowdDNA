@@ -10,9 +10,10 @@ import { loadLiveSessions, sessionPath, type LiveSnapshot, type Measurement } fr
 import { IntelligentResultsWorkspace } from '../../results/components/IntelligentResultsWorkspace';
 import { LiveRecordingList } from '../../live/components/LiveRecordingList';
 import { CrossCameraCoveragePanel } from '../../crossCamera/components/CrossCameraCoveragePanel';
+import { PredictiveAnalyticsPanel } from '../../predictive/components/PredictiveAnalyticsPanel';
 
 type WindowPreset = 'all' | 'first_half' | 'second_half' | 'peak';
-type AnalyticsViewMode = 'single' | 'cross-camera';
+type AnalyticsViewMode = 'single' | 'cross-camera' | 'predictive';
 
 export function AnalyticsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -20,9 +21,11 @@ export function AnalyticsPage() {
   const urlSessionId = searchParams.get('session') || '';
   const urlView = searchParams.get('view');
 
-  const [viewMode, setViewMode] = useState<AnalyticsViewMode>(() =>
-    urlView === 'cross-camera' && !urlJobId && !urlSessionId ? 'cross-camera' : 'single',
-  );
+  const [viewMode, setViewMode] = useState<AnalyticsViewMode>(() => {
+    if (urlView === 'predictive' && !urlJobId && !urlSessionId) return 'predictive';
+    if (urlView === 'cross-camera' && !urlJobId && !urlSessionId) return 'cross-camera';
+    return 'single';
+  });
   const [jobs, setJobs] = useState<JobResponse[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobResponse | null>(null);
   const [liveRecordings, setLiveRecordings] = useState<LiveSnapshot[]>([]);
@@ -36,7 +39,9 @@ export function AnalyticsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (urlView === 'cross-camera') {
+    if (urlView === 'predictive') {
+      setViewMode('predictive');
+    } else if (urlView === 'cross-camera') {
       setViewMode('cross-camera');
     } else if (urlJobId || urlSessionId) {
       setViewMode('single');
@@ -46,8 +51,8 @@ export function AnalyticsPage() {
   const handleSelectViewMode = (nextMode: AnalyticsViewMode) => {
     setViewMode(nextMode);
     const updated = new URLSearchParams(searchParams);
-    if (nextMode === 'cross-camera') {
-      updated.set('view', 'cross-camera');
+    if (nextMode === 'cross-camera' || nextMode === 'predictive') {
+      updated.set('view', nextMode);
       updated.delete('job_id');
       updated.delete('session');
     } else {
@@ -363,7 +368,9 @@ export function AnalyticsPage() {
           <p>
             {viewMode === 'cross-camera'
               ? 'Compare temporal availability, frame freshness, and per-camera bounds across authorized cameras.'
-              : 'Inspect trends and measurements from completed sessions.'}
+              : viewMode === 'predictive'
+                ? 'Explore short-horizon statistical occupancy extrapolation, baseline anomalies, and MOT20/PETS2009 benchmarks.'
+                : 'Inspect trends and measurements from completed sessions.'}
           </p>
         </div>
         <div className="segmented-group" role="group" aria-label="Analytics view mode">
@@ -383,11 +390,21 @@ export function AnalyticsPage() {
           >
             Cross-camera coverage &amp; comparison
           </button>
+          <button
+            type="button"
+            className={`segmented-btn ${viewMode === 'predictive' ? 'active' : ''}`}
+            aria-pressed={viewMode === 'predictive'}
+            onClick={() => handleSelectViewMode('predictive')}
+          >
+            Predictive &amp; anomalies
+          </button>
         </div>
       </div>
 
       {viewMode === 'cross-camera' ? (
         <CrossCameraCoveragePanel />
+      ) : viewMode === 'predictive' ? (
+        <PredictiveAnalyticsPanel />
       ) : (
         <>
           <section className="panel analytics-toolbar" aria-label="Analytics filters">
