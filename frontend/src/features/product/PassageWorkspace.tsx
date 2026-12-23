@@ -85,6 +85,16 @@ export function PassageWorkspace({
   const gatesSavedRef = useRef(onGatesSaved);
   gatesSavedRef.current = onGatesSaved;
   const { kind: artifactKind, id: artifactId } = artifact;
+  const activeArtifactKey = `${artifactKind}:${artifactId}`;
+  const activeArtifactRef = useRef(activeArtifactKey);
+  activeArtifactRef.current = activeArtifactKey;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const { zoneId, direction, tripStatus, trackId, limit, offset } = filters;
 
   const manualSelection = useMemo(() => {
@@ -121,11 +131,16 @@ export function PassageWorkspace({
     setRetrospectiveMode(false);
     setReport(null);
     setError('');
+    setFilters({ limit: PAGE_SIZE, offset: 0 });
+    setTrackInput('');
+    setDraftGates({ revision: null, gate_revision: null, entry_ids: [], midpoint_ids: [], exit_ids: [] });
+    setGateStatus('');
+    setSavingGates(false);
   }, [artifactKind, artifactId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setFilters(prev => prev.trackId === trackInput ? prev : { ...prev, trackId: trackInput, offset: 0 });
+      setFilters(prev => ((prev.trackId ?? '') === trackInput ? prev : { ...prev, trackId: trackInput, offset: 0 }));
     }, 200);
     return () => window.clearTimeout(timer);
   }, [trackInput]);
@@ -244,6 +259,8 @@ export function PassageWorkspace({
 
   async function persistGates(next?: { entry_ids: string[]; midpoint_ids: string[]; exit_ids: string[] }) {
     if (!revision) return;
+    const expectedKey = `${artifactKind}:${artifactId}`;
+    const targetArtifact = { kind: artifactKind, id: artifactId };
     const payload = next ?? {
       entry_ids: draftGates.entry_ids,
       midpoint_ids: draftGates.midpoint_ids,
@@ -252,19 +269,23 @@ export function PassageWorkspace({
     setSavingGates(true);
     setGateStatus('');
     try {
-      const saved = await savePassageGates(artifact, {
+      const saved = await savePassageGates(targetArtifact, {
         expected_revision: revision,
         expected_gate_revision: draftGates.gate_revision ?? undefined,
         ...payload,
       });
+      if (!mountedRef.current || activeArtifactRef.current !== expectedKey) return;
       setDraftGates(saved);
       gatesSavedRef.current?.(saved);
       setGateStatus(`Immutable gate config rev ${saved.gate_revision ?? 1} saved (geometry rev ${saved.revision}).`);
       setGateVersion(v => v + 1);
     } catch (cause) {
+      if (!mountedRef.current || activeArtifactRef.current !== expectedKey) return;
       setGateStatus(cause instanceof Error ? cause.message : 'Unable to save gate roles.');
     } finally {
-      setSavingGates(false);
+      if (mountedRef.current && activeArtifactRef.current === expectedKey) {
+        setSavingGates(false);
+      }
     }
   }
 

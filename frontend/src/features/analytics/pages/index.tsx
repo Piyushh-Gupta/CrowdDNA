@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
 import type { CombinedDiagnosticReport, JobResponse, TimelineEntryDTO } from '../../../api/types';
@@ -56,10 +56,16 @@ export function AnalyticsPage() {
     setSearchParams(updated);
   };
 
+  const prevLiveTargetRef = useRef<string>('');
+
   useEffect(() => {
     if (viewMode !== 'single') return;
     const controller = new AbortController();
-    loadLiveSessions(controller.signal).then(setLiveRecordings).catch(() => {});
+    loadLiveSessions(controller.signal)
+      .then((sessions) => {
+        if (!controller.signal.aborted) setLiveRecordings(sessions);
+      })
+      .catch(() => {});
     return () => controller.abort();
   }, [viewMode]);
 
@@ -70,13 +76,17 @@ export function AnalyticsPage() {
 
   useEffect(() => {
     if (viewMode !== 'single') return;
-    let active = true;
+    const controller = new AbortController();
     const loadAnalytics = async () => {
       setLoading(true);
       setError(null);
+      setSelectedJob(null);
+      setActiveFrameIndex(0);
+      setWindowPreset('all');
+      setReviewOpen(false);
       try {
-        const list = await apiClient.listJobs();
-        if (!active) return;
+        const list = await apiClient.listJobs(controller.signal);
+        if (controller.signal.aborted) return;
         const completed = list.filter((j) => j.status === 'completed');
         setJobs(completed);
 
@@ -94,32 +104,41 @@ export function AnalyticsPage() {
           setSelectedJob(initialJob);
           setActiveFrameIndex(0);
         } else if (initialJob) {
-          const full = await apiClient.getJob(initialJob.job_id);
-          if (active) {
-            setSelectedJob(full);
-            setActiveFrameIndex(0);
-          }
+          const full = await apiClient.getJob(initialJob.job_id, controller.signal);
+          if (controller.signal.aborted) return;
+          setSelectedJob(full);
+          setActiveFrameIndex(0);
         } else {
           setSelectedJob(null);
         }
       } catch (err) {
-        if (active) {
+        if (!controller.signal.aborted) {
+          setSelectedJob(null);
+          setActiveFrameIndex(0);
           setError(err instanceof Error ? err.message : 'Unable to fetch analytics from backend.');
         }
       } finally {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
     void loadAnalytics();
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [urlJobId, urlSessionId, viewMode]);
 
   useEffect(() => {
     if (viewMode !== 'single') return;
     const targetSessionId =
       urlSessionId || (!urlJobId && !selectedJob && readyLiveRecordings.length > 0 ? readyLiveRecordings[0].id : '');
+    if (prevLiveTargetRef.current !== targetSessionId) {
+      prevLiveTargetRef.current = targetSessionId;
+      setLiveTimeline([]);
+      setLiveReport(null);
+      if (targetSessionId) {
+        setActiveFrameIndex(0);
+        setWindowPreset('all');
+        setReviewOpen(false);
+      }
+    }
     if (!targetSessionId) {
       setSelectedLive(null);
       setLiveTimeline([]);
@@ -132,6 +151,7 @@ export function AnalyticsPage() {
     apiClient
       .get<{ observations: Measurement[] }>(sessionPath(targetSessionId) + '/chart', controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return;
         const rows: TimelineEntryDTO[] = (data.observations || []).map((obs, idx) => ({
           frame_index: obs.observation ?? idx,
           source_frame_index: obs.observation ?? idx,
@@ -148,11 +168,17 @@ export function AnalyticsPage() {
         setLiveTimeline(rows);
         setActiveFrameIndex(0);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) setLiveTimeline([]);
+      });
     apiClient
       .get<CombinedDiagnosticReport>(sessionPath(targetSessionId) + '/report', controller.signal)
-      .then(setLiveReport)
-      .catch(() => {});
+      .then((reportData) => {
+        if (!controller.signal.aborted) setLiveReport(reportData);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLiveReport(null);
+      });
     return () => controller.abort();
   }, [urlSessionId, urlJobId, selectedJob, readyLiveRecordings, viewMode]);
 

@@ -2,15 +2,23 @@
 .live-panel { padding: 18px 20px; border-radius: var(--radius-lg); }
 .live-controls { padding: 14px 18px; }
 .live-controls > * + * { margin-top: 10px; }
-.live-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; align-items: end; }
-.live-fields label, .live-options label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--color-ink); }
+.live-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; align-items: end; min-width: 0; max-width: 100%; }
+.live-fields label, .live-options label { display: flex; flex-direction: column; gap: 5px; min-width: 0; max-width: 100%; font-size: 12.5px; font-weight: 600; color: var(--color-ink); }
 .live-fields select, .live-fields input, .live-options select, .live-options input, .live-options textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 7px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   background: var(--color-canvas);
   color: var(--color-ink);
   font: inherit;
+}
+.live-fields select, .live-options select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .live-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .live-pair { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 16px; align-items: start; }

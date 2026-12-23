@@ -142,8 +142,9 @@ p { color: var(--muted); }
 .metric-grid-six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .metric-card { display: flex; min-width: 0; align-items: center; gap: 12px; padding: 16px; transition: transform 170ms ease, box-shadow 170ms ease; }
 .metric-card:hover { box-shadow: var(--shadow-lg); transform: translateY(-2px); }
-.metric-card small, .metric-card em { display: block; overflow: hidden; color: var(--muted); font-size: 0.68rem; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
-.metric-card strong { display: block; margin: 3px 0; overflow: hidden; color: var(--text); font-size: 1.5rem; font-weight: 800; letter-spacing: -0.9px; text-overflow: ellipsis; white-space: nowrap; }
+.metric-card > div { min-width: 0; flex: 1; }
+.metric-card small, .metric-card em { display: block; overflow: visible; color: var(--muted); font-size: 0.68rem; font-style: normal; text-overflow: clip; white-space: normal; overflow-wrap: break-word; line-height: 1.3; }
+.metric-card strong { display: block; margin: 3px 0; overflow: visible; color: var(--text); font-size: clamp(1.1rem, 1.45vw, 1.5rem); font-weight: 800; letter-spacing: -0.9px; line-height: 1.15; white-space: normal; overflow-wrap: break-word; }
 .metric-card strong#homeHealth { font-size: 1rem; }
 .metric-icon { display: grid; width: 38px; height: 38px; flex: 0 0 38px; place-items: center; border-radius: 11px; font-size: 0.95rem; }
 .metric-icon.violet { background: var(--primary-soft); color: var(--primary); }
@@ -175,7 +176,7 @@ p { color: var(--muted); }
 
 /* Monitoring */
 .source-panel { padding: 18px; }
-.source-config { display: flex; align-items: flex-end; gap: 12px; }
+.source-config { display: flex; align-items: flex-end; gap: 12px; min-width: 0; max-width: 100%; }
 .field { min-width: 148px; }
 .field.grow { flex: 1; }
 .field label, .geometry-controls label, .form-stack label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 0.68rem; font-weight: 800; }
@@ -250,7 +251,7 @@ p { color: var(--muted); }
   .metric-card strong { font-size: 1.25rem; }
   .overview-grid, .monitoring-bottom, .settings-grid, .about-grid { grid-template-columns: 1fr; }
   .system-panel { grid-column: auto; }
-  .source-config { display: grid; grid-template-columns: 1fr 1fr; }
+  .source-config { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .field.grow { grid-column: span 2; }
   .action-field { grid-column: span 2; }
   .action-field .btn { width: 100%; }
@@ -267,7 +268,7 @@ p { color: var(--muted); }
 
 @media (max-width: 430px) {
   .metric-grid, .metric-grid-six { grid-template-columns: 1fr; }
-  .source-config { grid-template-columns: 1fr; }
+  .source-config { grid-template-columns: minmax(0, 1fr); }
   .field.grow, .action-field { grid-column: auto; }
   .top-actions { gap: 5px; }
   .panel, .source-panel { padding: 15px; }
@@ -408,10 +409,10 @@ p { color: var(--muted); }
 .scms .m96-mark { background: linear-gradient(145deg, #8d87ff, #4399e8); color: white; }
 .scms .scms-content .m96-panel { background: var(--surface); }
 .scms .btn-primary { color: var(--color-on-primary); }
-.scms .source-config { flex-wrap: wrap; }
-.scms .source-config > label { display: grid; align-content: end; gap: 5px; min-width: 148px; color: var(--muted); font-size: .72rem; font-weight: 750; }
-.scms .source-config > label > select { min-width: 0; min-height: 34px; padding: 5px 9px; font-size: .78rem; }
-.scms .source-config > label:nth-child(2) { flex: 1; }
+.scms .source-config { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.scms .source-config > label { display: grid; align-content: end; gap: 5px; min-width: 0; max-width: 100%; flex: 1 1 160px; color: var(--muted); font-size: .72rem; font-weight: 750; }
+.scms .source-config > label > select { width: 100%; min-width: 0; max-width: 100%; min-height: 34px; padding: 5px 9px; font-size: .78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scms .source-config > label:nth-child(2) { flex: 1.4 1 200px; }
 .scms .source-panel .m96-disclosure { margin-top: 12px; }
 .scms .live-measurements .live-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 15px; }
 .scms .live-telemetry { margin-top: 8px; }
@@ -434,7 +435,18 @@ p { color: var(--muted); }
 .scms .live-page .m96-disclosure[open] summary::after { transform: rotate(180deg); }
 .m96-start { font-family: "Manrope Variable", Arial, sans-serif; color: #f0f3ff; background: radial-gradient(circle at 50% 35%, #303c77 0, #151a35 42%, #0b1020 100%); }
 .m96-start .m96-mark { background: linear-gradient(145deg, #8d87ff, #4399e8); color: white; }
-.m96-start .m96-signin { --color-ink: #eef3ff; --color-text-secondary: #b8c3ec; --color-primary: #655cf6; --color-on-primary: white; --color-border: #393e65; --m96-bg: #181f35; --m96-ink: #eef3ff; --m96-edge: #393e65; }
+.m96-start .m96-signin {
+  --color-ink: #eef3ff;
+  --color-text-secondary: #b8c3ec;
+  --color-primary: #655cf6;
+  --color-on-primary: white;
+  --color-border: #393e65;
+  --color-surface: #181f35;
+  --color-canvas: #181f35;
+  --m96-bg: #181f35;
+  --m96-ink: #eef3ff;
+  --m96-edge: #393e65;
+}
 
 @media (max-width: 780px) {
   .scms .sidebar:not(.mobile-open) { visibility: hidden; transform: translateX(-100%); box-shadow: none; }
@@ -472,8 +484,30 @@ p { color: var(--muted); }
 .scms .upload-settings[open] { grid-column: 1 / -1; }
 .scms .upload-settings .calibration-container { margin-top: 8px; }
 .m96-start .m96-signin { background: #121834b0; border: 1px solid #656f9c55; color: #eef3ff; }
+.m96-start .m96-signin input:not([type='checkbox']):not([type='radio']) {
+  background-color: #181f35;
+  color: #eef3ff;
+  caret-color: #eef3ff;
+  border-color: #393e65;
+}
+.m96-start .m96-signin input:not([type='checkbox']):not([type='radio'])::placeholder {
+  color: #9ba9c6;
+  opacity: 1;
+}
+.m96-start .m96-signin input:not([type='checkbox']):not([type='radio']):focus {
+  background-color: #1e2741;
+  color: #eef3ff;
+  border-color: #918bff;
+  box-shadow: 0 0 0 2px rgba(145, 139, 255, 0.28);
+}
 .m96-start .m96-signin .btn-primary { background: #655cf6; border-color: #655cf6; color: white; }
 .m96-start .m96-signin .btn-primary:hover { background: #7c73ff; border-color: #7c73ff; color: white; }
+.m96-start .m96-signin .callout-warning {
+  background-color: #322614;
+  border-color: #694f26;
+  color: #ffe7b8;
+  --color-ink: #ffe7b8;
+}
 
 .scms-icon { display: inline-block; width: 1em; height: 1em; fill: currentColor; vertical-align: -.125em; }
 .scms .main-nav .scms-icon { font-size: .85rem; }

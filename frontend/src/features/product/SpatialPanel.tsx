@@ -23,42 +23,58 @@ class RendererBoundary extends Component<{ children: ReactNode }, { failed: bool
 }
 
 /** Keep the existing playhead as the only producer for the optional spatial view. */
-export function useSpatialPanel(maxGap: number, artifactId?: string | null, twin?: TwinOptions, kind: Artifact['kind'] = 'job') {
+export function useSpatialPanel(
+  maxGap: number,
+  artifactId?: string | null,
+  twin?: TwinOptions,
+  kind: Artifact['kind'] = 'job',
+  resetKey?: string,
+) {
+  const effectiveResetKey = resetKey ?? artifactId ?? '';
   const [openId, setOpenId] = useState<string | null>(null);
-  const [sample, setSample] = useState<{ id: string; frame: SpatialViewFrame } | null>(null);
+  const [sample, setSample] = useState<{ id: string; resetKey: string; frame: SpatialViewFrame } | null>(null);
   const openRef = useRef(false);
   useEffect(() => {
     setOpenId(null);
     setSample(null);
-  }, [artifactId]);
+  }, [artifactId, effectiveResetKey]);
   const open = Boolean(artifactId && artifactId === openId);
   openRef.current = open;
   const editor = useSceneLayout(artifactId ? { kind, id: artifactId } : undefined, open);
-  const frame = sample?.id === artifactId ? sample?.frame ?? null : null;
+  const frame = sample?.id === artifactId && sample?.resetKey === effectiveResetKey ? sample?.frame ?? null : null;
   const publish = useCallback((selection: SpatialSelection | null, generation: number, decoded?: DecodedSpatialFrame) => {
     // Keep only the latest authorized sample when the optional panel is closed.
     if (!artifactId) return;
     const at = performance.now();
     setSample(previous => ({
       id: artifactId,
-      frame: advanceSpatialView(previous?.id === artifactId ? previous.frame : null,
-        selection, generation, maxGap, at, openRef.current, decoded),
+      resetKey: effectiveResetKey,
+      frame: advanceSpatialView(
+        previous?.id === artifactId && previous.resetKey === effectiveResetKey ? previous.frame : null,
+        selection,
+        generation,
+        maxGap,
+        at,
+        openRef.current,
+        decoded,
+      ),
     }));
-  }, [artifactId, maxGap]);
+  }, [artifactId, effectiveResetKey, maxGap]);
   const publishLive = useCallback((snapshot: LiveSnapshot, measurement: Measurement | null, fresh: boolean) => {
     const at = performance.now();
     setSample(previous => ({
       id: snapshot.id,
+      resetKey: effectiveResetKey,
       frame: advanceLiveSpatialView(
-        previous?.id === snapshot.id ? previous.frame : null,
+        previous?.id === snapshot.id && previous.resetKey === effectiveResetKey ? previous.frame : null,
         snapshot,
         measurement,
         fresh,
         at,
       ),
     }));
-  }, []);
-  const panel = <section key={artifactId} className="panel m98-spatial-panel" aria-label="Spatial view">
+  }, [effectiveResetKey]);
+  const panel = <section key={effectiveResetKey} className="panel m98-spatial-panel" aria-label="Spatial view">
     <button className="btn btn-secondary" type="button" aria-expanded={open} onClick={() => {
       if (open) setSample(prior => prior && {
         ...prior, frame: { ...prior.frame, history: prior.frame.selection ? [prior.frame.selection[0]] : [] },

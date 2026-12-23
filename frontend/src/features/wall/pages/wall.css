@@ -174,11 +174,10 @@
 }
 
 .wall-tile-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   gap: 10px;
-  flex-wrap: wrap;
 }
 
 .wall-tile-title-wrap {
@@ -186,12 +185,16 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  flex: 1 1 190px;
+  max-width: 100%;
 }
 
 .wall-tile-select {
   width: 100%;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 700;
 }
 
@@ -412,5 +415,11 @@
   .wall-search-input {
     max-width: none;
     width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .wall-tile-head {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
