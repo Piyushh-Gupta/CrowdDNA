@@ -423,14 +423,16 @@ def test_concurrent_start_patch_delete_race_is_atomic_and_single_slot(
         assert start_statuses.count(200) <= 1, mixed_results
         if start_statuses.count(200) == 1:
             assert start_statuses.count(409) == 1, mixed_results
-            assert mixed_results["patch"] == 409, mixed_results
+            # PATCH can legitimately serialize either before the winning start (200) or after it (409).
+            assert mixed_results["patch"] in {200, 409}, mixed_results
             assert mixed_results["delete"] == 409, mixed_results
             assert admission.snapshot()["active_live_sessions"] == 1
         else:
             assert mixed_results["delete"] == 204, mixed_results
             assert mixed_results["start1"] == 404, mixed_results
             assert mixed_results["start2"] == 404, mixed_results
-            assert mixed_results["patch"] == 404, mixed_results
+            # PATCH can legitimately serialize either before DELETE (200) or after DELETE (404).
+            assert mixed_results["patch"] in {200, 404}, mixed_results
             assert admission.snapshot()["active_live_sessions"] == 0
 
 
