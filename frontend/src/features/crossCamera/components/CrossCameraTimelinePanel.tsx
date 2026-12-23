@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../../../api/client';
+import { useAuth } from '../../../providers/AuthProvider';
+import { promoteCorrelatedGroup } from '../../alerts/api';
 import { loadCameras } from '../../cameras/api';
 import {
   crossCameraExportUrl,
@@ -24,6 +26,7 @@ import '../crossCamera.css';
 
 interface CrossCameraTimelinePanelProps {
   initialCameraId?: string;
+  onPromoted?: (incidentId: string) => void;
 }
 
 const WINDOW_PRESETS: ReadonlyArray<{ value: CrossCameraWindowPreset; label: string }> = [
@@ -144,7 +147,14 @@ function buildDrillDownLinks(item: {
   return { monitoring, wall, reports };
 }
 
-export function CrossCameraTimelinePanel({ initialCameraId }: CrossCameraTimelinePanelProps) {
+export function CrossCameraTimelinePanel({
+  initialCameraId,
+  onPromoted,
+}: CrossCameraTimelinePanelProps) {
+  const { account } = useAuth();
+  const canPromote = account?.role === 'admin' || account?.role === 'operator';
+  const [promotingGroupId, setPromotingGroupId] = useState('');
+  const [promoteFeedback, setPromoteFeedback] = useState<Record<string, string>>({});
   const [selectedCameraIds, setSelectedCameraIds] = useState<string[]>(() =>
     initialCameraId ? [initialCameraId] : [],
   );
@@ -634,6 +644,55 @@ export function CrossCameraTimelinePanel({ initialCameraId }: CrossCameraTimelin
                 )}
 
                 <p className="cc-corr-note">{group.evidence_note}</p>
+
+                {canPromote && (
+                  <div className="cc-drill-links" style={{ marginBottom: '6px' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={promotingGroupId === group.correlation_id}
+                      onClick={() => {
+                        setPromotingGroupId(group.correlation_id);
+                        const memberCams = Array.from(
+                          new Set(
+                            group.members
+                              .map((m) => m.camera_id)
+                              .filter((id): id is string => Boolean(id)),
+                          ),
+                        );
+                        void promoteCorrelatedGroup({
+                          correlated_group_id: group.correlation_id,
+                          title: group.rule_name,
+                          severity: group.members.some((m) => m.severity === 'critical')
+                            ? 'critical'
+                            : 'warning',
+                          camera_ids: memberCams,
+                          summary: group.evidence_note,
+                        })
+                          .then((created) => {
+                            setPromoteFeedback((prev) => ({
+                              ...prev,
+                              [group.correlation_id]: 'Promoted to incident inbox.',
+                            }));
+                            onPromoted?.(created.id);
+                          })
+                          .catch((err) => {
+                            setPromoteFeedback((prev) => ({
+                              ...prev,
+                              [group.correlation_id]:
+                                err instanceof Error ? err.message : 'Unable to promote group.',
+                            }));
+                          })
+                          .finally(() => setPromotingGroupId(''));
+                      }}
+                    >
+                      Promote to incident
+                    </button>
+                    {promoteFeedback[group.correlation_id] && (
+                      <span className="cc-cell-sub">{promoteFeedback[group.correlation_id]}</span>
+                    )}
+                  </div>
+                )}
 
                 <ul className="cc-corr-members">
                   {group.members.map((member: CrossCameraCorrelationMember) => {
