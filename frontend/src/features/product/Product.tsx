@@ -10,7 +10,12 @@ import type { CombinedDiagnosticReport, TimelineEntryDTO } from '../../api/types
 import { useAuth } from '../../providers/AuthProvider';
 import { useTheme } from '../../providers/ThemeProvider';
 import { loadCameras, type CameraListResponse } from '../cameras/api';
+import { AlertRulesPanel } from '../alerts/components/AlertRulesPanel';
+import { IncidentAnalyticsPanel } from '../alerts/components/IncidentAnalyticsPanel';
+import { IncidentInboxPanel } from '../alerts/components/IncidentInboxPanel';
+import { NotificationBell } from '../alerts/components/NotificationBell';
 import { crossCameraExportUrl } from '../crossCamera/api';
+import '../alerts/alerts.css';
 import { CrossCameraTimelinePanel } from '../crossCamera/components/CrossCameraTimelinePanel';
 import { loadLiveSessions, sessionPath, type LiveSnapshot } from '../live/api';
 import * as Lazy from '../../routing/lazy';
@@ -136,6 +141,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
             >
               <Icon symbol={dark ? faSun : faMoon} />
             </button>
+            {account && <NotificationBell />}
             {account && (
               <details className="m96-account">
                 <summary>
@@ -589,8 +595,18 @@ function classifyEvent(row: Incident): Exclude<EventCategory, 'all'> {
 
 export function ProductEvents() {
   const { account } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const initialCameraId = searchParams.get('camera_id') || undefined;
+  const requestedIncidentId = searchParams.get('incident') || '';
+  const initialTab = (() => {
+    const paramTab = searchParams.get('tab');
+    if (requestedIncidentId || paramTab === 'inbox') return 'inbox' as const;
+    if (paramTab === 'rules') return 'rules' as const;
+    if (paramTab === 'analytics') return 'analytics' as const;
+    return 'timeline' as const;
+  })();
+  const [eventsTab, setEventsTab] = useState<'timeline' | 'inbox' | 'rules' | 'analytics'>(initialTab);
+  const [selectedIncidentId, setSelectedIncidentId] = useState(requestedIncidentId);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<EventCategory>('all');
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -600,6 +616,13 @@ export function ProductEvents() {
   const [more, setMore] = useState(false);
   const [pending, setPending] = useState('');
   const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    if (requestedIncidentId) {
+      setSelectedIncidentId(requestedIncidentId);
+      setEventsTab('inbox');
+    }
+  }, [requestedIncidentId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -669,10 +692,64 @@ export function ProductEvents() {
     [entries, category, query],
   );
 
+  function selectEventsTab(nextTab: 'timeline' | 'inbox' | 'rules' | 'analytics') {
+    setEventsTab(nextTab);
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', nextTab);
+    if (nextTab !== 'inbox') next.delete('incident');
+    setSearchParams(next, { replace: true });
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0, width: '100%', maxWidth: '100%' }}>
-      <CrossCameraTimelinePanel initialCameraId={initialCameraId} />
-      <section className="panel event-log">
+      <div className="panel alerts-subnav" role="navigation" aria-label="Event logs and incident sections">
+        <div className="alerts-tabs" role="tablist" aria-label="Alert and event workspace views">
+          {(
+            [
+              ['timeline', 'Cross-Camera & Audit'],
+              ['inbox', 'Incident Inbox'],
+              ['rules', 'Alert Rules'],
+              ['analytics', 'Response & Preferences'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={eventsTab === key}
+              className={`alerts-tab ${eventsTab === key ? 'is-active' : ''}`}
+              onClick={() => selectEventsTab(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
+          Unified M9.11 alerts, rules, and operational incident workflow
+        </span>
+      </div>
+
+      {eventsTab === 'inbox' && (
+        <IncidentInboxPanel
+          initialIncidentId={selectedIncidentId}
+          initialCameraId={initialCameraId ?? ''}
+        />
+      )}
+
+      {eventsTab === 'rules' && <AlertRulesPanel />}
+
+      {eventsTab === 'analytics' && <IncidentAnalyticsPanel />}
+
+      {eventsTab === 'timeline' && (
+        <>
+          <CrossCameraTimelinePanel
+            initialCameraId={initialCameraId}
+            onPromoted={(incId) => {
+              setSelectedIncidentId(incId);
+              selectEventsTab('inbox');
+            }}
+          />
+          <section className="panel event-log">
         <div className="panel-heading"><div><h2>Operational audit trail</h2><p>Search retained incidents, measurements and operator bookmarks.</p></div>
           <button type="button" className="btn btn-secondary btn-sm" disabled={loading || Boolean(pending)} onClick={() => { setLoading(true); setRefresh(value => value + 1); }}>Refresh</button>
         </div>
@@ -795,7 +872,9 @@ export function ProductEvents() {
             </button>
           </div>
         )}
-      </section>
+          </section>
+        </>
+      )}
     </div>
   );
 }

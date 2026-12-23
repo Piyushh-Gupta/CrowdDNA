@@ -22,6 +22,7 @@ import time
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from crowdflow_dna.alerts.store import AlertStore
     from crowdflow_dna.venues.store import VenueStore
 
 Role = Literal["admin", "operator", "viewer"]
@@ -76,6 +77,7 @@ class SecurityStore:
             yield connection
 
     def _initialize(self, connection: sqlite3.Connection) -> None:
+        from crowdflow_dna.alerts.store import ALERT_SCHEMA, ALERT_SCHEMA_VERSION
         from crowdflow_dna.venues.store import VENUE_REGISTRY_SCHEMA_VERSION, VENUE_SCHEMA
 
         with self._schema_lock:
@@ -101,7 +103,7 @@ class SecurityStore:
                     id INTEGER PRIMARY KEY, recorded_at INTEGER NOT NULL,
                     actor TEXT, event TEXT NOT NULL, target TEXT
                 );
-                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA + VENUE_SCHEMA
+                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA + VENUE_SCHEMA + ALERT_SCHEMA
             )
             connection.execute(
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
@@ -114,6 +116,10 @@ class SecurityStore:
             connection.execute(
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
                 ("venue_registry", VENUE_REGISTRY_SCHEMA_VERSION, time.time()),
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
+                ("alert_registry", ALERT_SCHEMA_VERSION, time.time()),
             )
             connection.commit()
             self._initialized = True
@@ -148,6 +154,13 @@ class SecurityStore:
         from crowdflow_dna.venues.store import VenueStore
 
         return VenueStore(self._connect, floorplan_root=self.floorplan_root)
+
+    @property
+    def alerts(self) -> AlertStore:
+        """Access persistent alert rules, unified incidents, audit trail, and notifications."""
+        from crowdflow_dna.alerts.store import AlertStore
+
+        return AlertStore(self._connect)
 
     def remove_artifact(self, kind: str, artifact: str, author: str, event: str) -> None:
         """Remove authorization and dependent operational evidence after artifact purge."""

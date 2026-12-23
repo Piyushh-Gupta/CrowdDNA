@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from crowdflow_dna.alerts.evaluator import alert_evaluator
 from crowdflow_dna.api.access import actor, token_for
 from crowdflow_dna.api.operational_exports import evidence_images, operational_csv, operational_snapshot, with_operations
 from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis
@@ -271,10 +272,44 @@ def _allocate_session_locked(
             check_storage((reserved + 1) * 256 * 1024**2)
         except StorageLimitError as error:
             raise HTTPException(507, str(error)) from None
+    def _alert_sink(row: dict[str, Any], _counters: dict[str, Any]) -> None:
+        try:
+            store_ref = security_store()
+            rules = store_ref.alerts.list_enabled_rules()
+            if not rules:
+                return
+            venue_ids, floor_ids, event_ids = store_ref.alerts.camera_context(camera_id, item.id)
+            region_occ: dict[str, int] = {}
+            if item.operational_analysis is not None:
+                active_run = item.operational_analysis.active
+                if active_run is not None:
+                    region_occ = {
+                        str(shape_id): int(state.metric.occupancy)
+                        for shape_id, state in active_run.evaluator.states.items()
+                    }
+            calibrated = bool(item._metadata.get("calibration") == "PHYSICAL")
+            triggers = alert_evaluator.evaluate_observation(
+                rules=rules,
+                observation=row,
+                camera_id=camera_id,
+                session_id=item.id,
+                calibrated=calibrated,
+                venue_ids=venue_ids,
+                floor_ids=floor_ids,
+                event_ids=event_ids,
+                region_occupancies=region_occ,
+                geometry_revision=row.get("geometry_revision"),
+            )
+            for trig in triggers:
+                store_ref.alerts.record_triggered_alert(trig, owner_username=owner_username)
+        except Exception as exc:
+            logger.warning("live_alert_evaluation_failed type=%s", type(exc).__name__)
+
     item = LiveSession(
         settings,
         source,
         _root(),
+        observation_sink=_alert_sink,
         camera_id=camera_id,
         session_history_sink=session_history_sink,
     )
@@ -465,6 +500,8 @@ def control(session_id: UUID, action: str, request: Request) -> dict[str, Any]:
         raise HTTPException(404, "Unknown live session action.")
     try:
         operation()
+        if action in {"stop", "pause", "reconnect"}:
+            alert_evaluator.invalidate_scope(f"{item.camera_id or item.id}:")
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
     return item.snapshot(include_frame=False)
