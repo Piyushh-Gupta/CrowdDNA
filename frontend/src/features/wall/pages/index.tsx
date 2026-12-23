@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../../../api/errors';
 import { useAuth } from '../../../providers/AuthProvider';
 import {
   ACTIVE_CAMERA_STATUSES,
   loadCameras,
+  type CameraFilters,
   type CameraListResponse,
   type ManagedCamera,
 } from '../../cameras/api';
+import { listFloors, listOperationalEvents, listVenues } from '../../venues/api';
+import type { Floor, OperationalEvent, Venue } from '../../venues/types';
 import { CameraWallTile } from '../components/CameraWallTile';
 import './wall.css';
 
@@ -69,6 +72,14 @@ export function MultiCameraWallPage() {
   const [tileCameraIds, setTileCameraIds] = useState<Array<string | null>>([null, null, null, null]);
   const initializedSlotsRef = useRef(false);
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [venues, setVenues] = useState<Venue[]>([]);
+  const [venueFloors, setVenueFloors] = useState<Floor[]>([]);
+  const [venueEvents, setVenueEvents] = useState<OperationalEvent[]>([]);
+  const [venueFilter, setVenueFilter] = useState(() => searchParams.get('venue_id') ?? '');
+  const [floorFilter, setFloorFilter] = useState(() => searchParams.get('floor_id') ?? '');
+  const [eventFilter, setEventFilter] = useState(() => searchParams.get('event_id') ?? '');
+
   const [showBoxes, setShowBoxes] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [search, setSearch] = useState('');
@@ -76,9 +87,70 @@ export function MultiCameraWallPage() {
 
   const pollControllerRef = useRef<AbortController | null>(null);
 
+  // Defensive venue option fetch before main wall camera inventory fetch
+  useEffect(() => {
+    const controller = new AbortController();
+    listVenues(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setVenues(list);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setVenues([]);
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!venueFilter) {
+      setVenueFloors([]);
+      setVenueEvents([]);
+      return;
+    }
+    const controller = new AbortController();
+    Promise.allSettled([
+      listFloors(venueFilter, controller.signal),
+      listOperationalEvents(venueFilter, undefined, controller.signal),
+    ]).then(([floorsRes, eventsRes]) => {
+      if (controller.signal.aborted) return;
+      setVenueFloors(floorsRes.status === 'fulfilled' ? floorsRes.value : []);
+      setVenueEvents(eventsRes.status === 'fulfilled' ? eventsRes.value : []);
+    });
+    return () => controller.abort();
+  }, [venueFilter]);
+
+  const updateVenueScope = useCallback(
+    (patch: { venue_id?: string; floor_id?: string; event_id?: string }) => {
+      const nextVenue = patch.venue_id !== undefined ? patch.venue_id : venueFilter;
+      const nextFloor = patch.floor_id !== undefined ? patch.floor_id : floorFilter;
+      const nextEvent = patch.event_id !== undefined ? patch.event_id : eventFilter;
+      setVenueFilter(nextVenue);
+      setFloorFilter(nextFloor);
+      setEventFilter(nextEvent);
+      initializedSlotsRef.current = false;
+
+      const params = new URLSearchParams(searchParams);
+      if (nextVenue) params.set('venue_id', nextVenue);
+      else params.delete('venue_id');
+      if (nextFloor) params.set('floor_id', nextFloor);
+      else params.delete('floor_id');
+      if (nextEvent) params.set('event_id', nextEvent);
+      else params.delete('event_id');
+      setSearchParams(params, { replace: true });
+    },
+    [venueFilter, floorFilter, eventFilter, searchParams, setSearchParams],
+  );
+
   const fetchCameras = useCallback((signal: AbortSignal, silent: boolean) => {
     if (!silent) setLoading(true);
-    loadCameras(undefined, signal)
+    const scopeFilters: CameraFilters | undefined =
+      venueFilter || floorFilter || eventFilter
+        ? {
+            venue_id: venueFilter || undefined,
+            floor_id: floorFilter || undefined,
+            event_id: eventFilter || undefined,
+          }
+        : undefined;
+    loadCameras(scopeFilters, signal)
       .then(payload => {
         if (signal.aborted) return;
         setData(payload);
@@ -111,7 +183,7 @@ export function MultiCameraWallPage() {
       .finally(() => {
         if (!signal.aborted) setLoading(false);
       });
-  }, []);
+  }, [venueFilter, floorFilter, eventFilter]);
 
   useEffect(() => {
     pollControllerRef.current?.abort();
@@ -280,7 +352,10 @@ export function MultiCameraWallPage() {
           >
             Refresh wall
           </button>
-          <Link to="/cameras" className="btn btn-secondary btn-sm">
+          <Link
+            to={venueFilter ? `/cameras?venue_id=${encodeURIComponent(venueFilter)}` : '/cameras'}
+            className="btn btn-secondary btn-sm"
+          >
             Manage Cameras
           </Link>
         </div>
@@ -431,6 +506,43 @@ export function MultiCameraWallPage() {
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
+          <select
+            className="form-select"
+            aria-label="Filter wall by venue"
+            value={venueFilter}
+            onChange={e =>
+              updateVenueScope({ venue_id: e.target.value, floor_id: '', event_id: '' })
+            }
+          >
+            <option value="">All venues</option>
+            {venues.map(v => (
+              <option key={v.id} value={v.id}>{v.name}</option>
+            ))}
+          </select>
+          <select
+            className="form-select"
+            aria-label="Filter wall by floor"
+            disabled={!venueFilter}
+            value={floorFilter}
+            onChange={e => updateVenueScope({ floor_id: e.target.value })}
+          >
+            <option value="">All floors</option>
+            {venueFloors.map(f => (
+              <option key={f.id} value={f.id}>L{f.level_order} · {f.name}</option>
+            ))}
+          </select>
+          <select
+            className="form-select"
+            aria-label="Filter wall by operational event"
+            disabled={!venueFilter}
+            value={eventFilter}
+            onChange={e => updateVenueScope({ event_id: e.target.value })}
+          >
+            <option value="">All events</option>
+            {venueEvents.map(ev => (
+              <option key={ev.id} value={ev.id}>{ev.name} ({ev.status})</option>
+            ))}
+          </select>
           <div className="wall-quick-filters" role="group" aria-label="Status quick filter">
             {(
               [

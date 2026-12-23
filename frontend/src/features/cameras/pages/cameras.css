@@ -303,6 +303,10 @@
   .cam-main-grid { grid-template-columns: 1fr; }
 }
 
+@media (max-width: 1120px) {
+  .cam-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 780px) {
   .cam-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cam-filter-bar { grid-template-columns: 1fr; }

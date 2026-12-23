@@ -156,6 +156,9 @@ export interface CameraFilters {
   kind?: string;
   tag?: string;
   enabled?: '' | 'true' | 'false';
+  venue_id?: string;
+  floor_id?: string;
+  event_id?: string;
 }
 
 export interface CameraCreatePayload {
@@ -206,6 +209,9 @@ export function loadCameras(filters?: CameraFilters, signal?: AbortSignal): Prom
   if (filters?.enabled === 'true' || filters?.enabled === 'false') {
     params.set('enabled', filters.enabled);
   }
+  if (filters?.venue_id) params.set('venue_id', filters.venue_id);
+  if (filters?.floor_id) params.set('floor_id', filters.floor_id);
+  if (filters?.event_id) params.set('event_id', filters.event_id);
   const qs = params.toString();
   return apiClient.get<CameraListResponse>(qs ? `/api/cameras?${qs}` : '/api/cameras', signal);
 }

@@ -35,6 +35,9 @@ export const Live = lazy(() =>
 export const Cameras = lazy(() =>
   import('../features/cameras/pages/index').catch(() => ({ default: Fallback }))
 );
+export const Venues = lazy(() =>
+  import('../features/venues/pages/index').catch(() => ({ default: Fallback }))
+);
 export const Wall = lazy(() =>
   import('../features/wall/pages/index').catch(() => ({ default: Fallback }))
 );

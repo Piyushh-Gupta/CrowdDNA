@@ -92,7 +92,8 @@ def _derive_status(
     return "registered", last_error, obs
 
 
-def _camera_view(cam: dict[str, Any], sources: dict[str, Source]) -> dict[str, Any]:
+def build_camera_view(cam: dict[str, Any], sources: dict[str, Source]) -> dict[str, Any]:
+    """Build an authorized camera inventory, status, and diagnostics payload."""
     active_session, snap = camera_session_snapshot(cam["id"], cam.get("last_session_id"))
     status, last_error, obs = _derive_status(cam, active_session, snap)
     source = sources.get(cam["source_id"])
@@ -180,6 +181,9 @@ def _camera_view(cam: dict[str, Any], sources: dict[str, Source]) -> dict[str, A
     }
 
 
+_camera_view = build_camera_view
+
+
 def _inventory_summary(views: list[dict[str, Any]]) -> dict[str, int]:
     active_set = {"connecting", "streaming", "stale", "paused", "reconnecting"}
     return {
@@ -220,15 +224,35 @@ def list_cameras(
     kind: str | None = Query(default=None, max_length=24),
     tag: str | None = Query(default=None, max_length=40),
     enabled: bool | None = Query(default=None),
+    venue_id: UUID | None = Query(default=None),
+    floor_id: UUID | None = Query(default=None),
+    event_id: UUID | None = Query(default=None),
 ) -> dict[str, Any]:
     """List authorized registered cameras, lifecycle status, summary counts and shared capacity."""
     _require_local(request)
     identity = actor(request)
-    store = security_store().cameras
+    sec_store = security_store()
+    allowed_venue_cameras: set[str] | None = None
+    if venue_id is not None or floor_id is not None or event_id is not None:
+        from crowdflow_dna.venues.store import VenueNotFoundError
+
+        try:
+            allowed_venue_cameras = sec_store.venues.resolve_camera_filter_ids(
+                identity,
+                venue_id=str(venue_id) if venue_id is not None else None,
+                floor_id=str(floor_id) if floor_id is not None else None,
+                event_id=str(event_id) if event_id is not None else None,
+            )
+        except VenueNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from None
+
+    store = sec_store.cameras
     sources = _sources_map()
-    all_views = [_camera_view(cam, sources) for cam in store.list_cameras(identity)]
+    all_views = [build_camera_view(cam, sources) for cam in store.list_cameras(identity)]
 
     filtered = all_views
+    if allowed_venue_cameras is not None:
+        filtered = [v for v in filtered if v["id"] in allowed_venue_cameras]
     if search and search.strip():
         needle = search.strip().lower()
         filtered = [

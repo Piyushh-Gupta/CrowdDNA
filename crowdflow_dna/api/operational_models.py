@@ -6,34 +6,18 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from crowdflow_dna.spatial.polygon import (
+    Point,
+    Unit as Unit,
+    _cross as _cross,
+    validate_polygon as _validate_polygon,
+)
+
 ArtifactKind = Literal["job", "live"]
-Unit = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Counter = Annotated[int, Field(ge=0, le=100_000_000)]
 Seconds = Annotated[float, Field(ge=0, le=1_000_000_000, allow_inf_nan=False)]
-Point = tuple[Unit, Unit]
 IncidentType = Literal["A → B", "B → A", "Entry", "Exit", "Capacity exceeded", "Restricted entry",
                        "Restricted presence", "Bookmark"]
-
-
-def _cross(a: Point, b: Point, c: Point) -> float:
-    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-
-def _validate_polygon(points: list[Point]) -> None:
-    edges = list(zip(points, points[1:] + points[:1]))
-    area = sum(a[0] * b[1] - b[0] * a[1] for a, b in edges)
-    if len(edges) < 3 or abs(area) <= 0.0002:
-        raise ValueError("A zone needs a nondegenerate polygon.")
-    for i, (a, b) in enumerate(edges):
-        if hypot(a[0] - b[0], a[1] - b[1]) < 0.008:
-            raise ValueError("Zone vertices must be distinct.")
-        for j, (c, d) in enumerate(edges[i + 2:], i + 2):
-            if i == 0 and j == len(edges) - 1:
-                continue
-            overlaps = all(max(min(a[k], b[k]), min(c[k], d[k])) <= min(max(a[k], b[k]), max(c[k], d[k]))
-                           for k in (0, 1))
-            if overlaps and _cross(a, b, c) * _cross(a, b, d) <= 0 and _cross(c, d, a) * _cross(c, d, b) <= 0:
-                raise ValueError("Zone edges must not intersect.")
 
 
 class Shape(BaseModel):
