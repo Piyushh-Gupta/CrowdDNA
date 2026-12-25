@@ -91,7 +91,7 @@ export function AlertRulesPanel() {
         camera_id: scopeKind === 'camera' ? cameraId || null : null,
         venue_id: scopeKind === 'venue' ? venueId || null : null,
         zone_id: metricKind === 'zone_occupancy' ? zoneId.trim() || null : null,
-        zone_name: zoneName.trim(),
+        zone_name: metricKind === 'zone_occupancy' ? zoneName.trim() : '',
         metric_kind: metricKind,
         operator: isExp ? 'state_in' : operator === 'state_in' ? 'gte' : operator,
         threshold_value: isExp ? null : Number(thresholdValue),
@@ -173,6 +173,9 @@ export function AlertRulesPanel() {
               Experimental or predictive indicator rules remain unvalidated against external human ground truth
               and are visually badged as experimental in all incident views and exports.
             </div>
+          )}
+          {metricKind === 'predictive_anomaly' && (
+            <p className="caption">Predictive rules use scene-wide observations for each eligible camera.</p>
           )}
           <div className="alerts-form-grid">
             <label className="alerts-field">

@@ -24,6 +24,7 @@ class _RuleMonitorState:
     active: bool = False
     clear_since: float | None = None
     last_triggered_at: float = float("-inf")
+    session_id: str | None = None
 
 
 def _compare_numeric(operator: str, value: float, threshold: float) -> bool:
@@ -165,10 +166,19 @@ class AlertRuleEvaluator:
                     continue
 
                 zone_id = rule.get("zone_id")
+                metric_kind = str(rule["metric_kind"])
+                # Guard persisted rules predating create-time scope validation.
+                if metric_kind == "predictive_anomaly" and (zone_id or rule.get("zone_name")):
+                    continue
                 state_key = (str(rule["id"]), f"{scope_prefix}{zone_id or 'scene'}")
                 state = self._states.setdefault(state_key, _RuleMonitorState())
 
-                metric_kind = str(rule["metric_kind"])
+                if metric_kind == "predictive_anomaly" and state.session_id != session_id:
+                    state.session_id = session_id
+                    state.condition_since = None
+                    state.clear_since = None
+                    state.active = False
+                cooldown_clock = captured_at if metric_kind == "predictive_anomaly" else ts
                 persistence_s = float(rule.get("persistence_s", 0.0))
                 hysteresis_delta = float(rule.get("hysteresis_delta", 0.0))
                 cooldown_s = float(rule.get("cooldown_s", 0.0))
@@ -273,10 +283,10 @@ class AlertRuleEvaluator:
                     if (
                         not state.active
                         and (ts - state.condition_since) >= persistence_s
-                        and (ts - state.last_triggered_at) >= cooldown_s
+                        and (cooldown_clock - state.last_triggered_at) >= cooldown_s
                     ):
                         state.active = True
-                        state.last_triggered_at = ts
+                        state.last_triggered_at = cooldown_clock
                         classification = (
                             "experimental_indicator"
                             if metric_kind in {"experimental_indicator", "predictive_anomaly"}

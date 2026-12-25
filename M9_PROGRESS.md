@@ -13,3 +13,7 @@
 - Completed 1802.97 seconds of continuous maintained-runtime RTSP worker validation. The authenticated browser role, export and offline workflow checks passed.
 - Added focused frontend Vitest security tests (`frontend/tests/m9_security.test.tsx`), enumerated legacy `.venv-gpu` dependency findings and reachability, and verified 912 backend tests (9 skipped) + 87 frontend tests cleanly.
 - Full backend, maintained API, frontend, scientific and parity evidence is recorded in the M9 acceptance manifest.
+
+## Later M9 milestones
+
+- M9.12 closure verifies continuity, observation provenance, experimental alert eligibility and the deployed occupancy forecast. The [acceptance report](CROWDNA_M9_12_ACCEPTANCE.md) includes the corrected benchmark and remaining scientific limits.

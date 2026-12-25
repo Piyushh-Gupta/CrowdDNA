@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections import deque
 import statistics
-from typing import Sequence
+from typing import Callable, Iterator, Sequence
 from uuid import NAMESPACE_URL, uuid5
 
 from crowdflow_dna.predictive.schemas import AnomalyFinding, TemporalFeaturePoint
@@ -19,7 +20,7 @@ def _flush_episode(
     persistence_s: float,
     calibrated: bool,
     artifact_id: str,
-    explain_fn: callable,  # type: ignore[valid-type]
+    explain_fn: Callable[[TemporalFeaturePoint, float], tuple[float, float, float, float, str]],
     limitations: list[str],
 ) -> None:
     if not buf:
@@ -141,92 +142,54 @@ def detect_temporal_anomalies(
         ],
     )
 
-    # 2. Abnormal Positive Accumulation Slope (dN/dt)
-    rates = [p.rate_of_change_per_s for p in points if p.rate_of_change_per_s is not None]
-    if len(rates) >= 6:
-        r_med = statistics.median(rates)
-        r_mad = statistics.median(abs(v - r_med) for v in rates)
-        r_scale = max(1.4826 * r_mad, 0.5)
-        slope_buf: list[TemporalFeaturePoint] = []
-        slope_z_map: dict[int, float] = {}
-        for pt in points:
-            if pt.gap_before or pt.rate_of_change_per_s is None:
-                if slope_buf:
-                    _emit_slope_finding(
-                        findings,
-                        slope_buf,
-                        slope_z_map,
-                        r_med,
-                        r_mad,
-                        persistence_s,
-                        calibrated,
-                        artifact_id,
-                    )
-                slope_buf = []
-                continue
-            rz = (pt.rate_of_change_per_s - r_med) / r_scale
-            slope_z_map[pt.index] = rz
-            if rz >= z_threshold and pt.rate_of_change_per_s > 0.5:
-                slope_buf.append(pt)
-            else:
-                if slope_buf:
-                    _emit_slope_finding(
-                        findings,
-                        slope_buf,
-                        slope_z_map,
-                        r_med,
-                        r_mad,
-                        persistence_s,
-                        calibrated,
-                        artifact_id,
-                    )
-                slope_buf = []
-        if slope_buf:
-            _emit_slope_finding(
-                findings,
-                slope_buf,
-                slope_z_map,
-                r_med,
-                r_mad,
-                persistence_s,
-                calibrated,
-                artifact_id,
-            )
-
-    # 3. Movement Pattern / Stagnation Shift (only where stagnant_ratio is present)
-    stag_pts = [p for p in points if p.stagnant_ratio is not None]
-    if len(stag_pts) >= 6:
-        s_vals = [float(p.stagnant_ratio) for p in stag_pts if p.stagnant_ratio is not None]
-        s_med = statistics.median(s_vals)
-        s_mad = statistics.median(abs(v - s_med) for v in s_vals)
-        s_scale = max(1.4826 * s_mad, 0.08)
-        move_buf: list[TemporalFeaturePoint] = []
-        move_z: dict[int, float] = {}
-        for pt in points:
-            if pt.gap_before or pt.stagnant_ratio is None:
-                if move_buf:
-                    _emit_movement_finding(
-                        findings, move_buf, move_z, s_med, s_mad, persistence_s, calibrated, artifact_id
-                    )
-                move_buf = []
-                continue
-            rz = (pt.stagnant_ratio - s_med) / s_scale
-            move_z[pt.index] = rz
-            if rz >= z_threshold and pt.stagnant_ratio >= 0.45:
-                move_buf.append(pt)
-            else:
-                if move_buf:
-                    _emit_movement_finding(
-                        findings, move_buf, move_z, s_med, s_mad, persistence_s, calibrated, artifact_id
-                    )
-                move_buf = []
-        if move_buf:
-            _emit_movement_finding(
-                findings, move_buf, move_z, s_med, s_mad, persistence_s, calibrated, artifact_id
-            )
+    # Each baseline precedes its candidate and restarts on a gap.
+    for metric, minimum, scale_floor, emit in (
+        ("rate_of_change_per_s", 0.5, 0.5, _emit_slope_finding),
+        ("stagnant_ratio", 0.45, 0.08, _emit_movement_finding),
+    ):
+        for episode, baselines in _causal_episodes(points, metric, minimum, scale_floor, z_threshold):
+            peak = max(episode, key=lambda point: baselines[point.index][2])
+            median, mad, _ = baselines[peak.index]
+            z_scores = {idx: value[2] for idx, value in baselines.items()}
+            emit(findings, episode, z_scores, median, mad, persistence_s, calibrated, artifact_id)
 
     findings.sort(key=lambda item: (item.start_timestamp_s, item.kind))
     return findings
+
+
+def _causal_episodes(
+    points: Sequence[TemporalFeaturePoint],
+    metric: str,
+    minimum: float,
+    scale_floor: float,
+    threshold: float,
+) -> Iterator[tuple[list[TemporalFeaturePoint], dict[int, tuple[float, float, float]]]]:
+    history: deque[float] = deque(maxlen=20)
+    episode: list[TemporalFeaturePoint] = []
+    baselines: dict[int, tuple[float, float, float]] = {}
+    for point in points:
+        value = getattr(point, metric)
+        if point.gap_before or value is None:
+            history.clear()
+            if episode:
+                yield episode, baselines
+                episode, baselines = [], {}
+        hit = False
+        if value is not None:
+            if len(history) >= 6:
+                median = statistics.median(history)
+                mad = statistics.median(abs(sample - median) for sample in history)
+                z_score = (value - median) / max(1.4826 * mad, scale_floor)
+                if value >= minimum and z_score >= threshold:
+                    hit = True
+                    episode.append(point)
+                    baselines[point.index] = (median, mad, z_score)
+            history.append(value)
+        if not hit and episode:
+            yield episode, baselines
+            episode, baselines = [], {}
+    if episode:
+        yield episode, baselines
 
 
 def _emit_slope_finding(

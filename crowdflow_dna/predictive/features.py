@@ -51,28 +51,33 @@ def extract_predictive_series(
 
     prev_valid_ts: float | None = None
     prev_valid_occ: float | None = None
+    previous: Mapping[str, Any] | None = None
+    interrupted = False
     ema_val: float | None = None
     rolling: deque[float] = deque(maxlen=max(3, baseline_window_points))
 
     for row in raw_points:
         ts = _finite(row.get("timestamp_s"))
         occ = _finite(row.get("occupancy"))
-        if row.get("valid") is False or row.get("fresh") is False or ts is None or occ is None or ts < 0.0 or occ < 0.0:
+        ordinal = _finite(row.get("source_frame_index"))
+        ordinal_required = row.get("source_frame_index") is not None or row.get("sampling_step") is not None
+        if (
+            row.get("valid") is False or row.get("fresh") is False
+            or ts is None or occ is None or ts < 0.0 or occ < 0.0
+            or (prev_valid_ts is not None and ts <= prev_valid_ts)
+            or (ordinal_required and (ordinal is None or ordinal < 1 or not ordinal.is_integer()))
+        ):
             dropped += 1
-            # Do not bridge rate-of-change or EMA blindly across invalid frames
+            interrupted = True
             continue
-
-        if prev_valid_ts is not None and ts <= prev_valid_ts:
-            # Enforce strictly non-decreasing source/session timeline without fabricating future ticks
-            if ts < prev_valid_ts:
-                dropped += 1
-                continue
 
         gap_before = False
         dt = (ts - prev_valid_ts) if prev_valid_ts is not None else None
         obs_gap = _finite(row.get("observed_interval_s"))
-        if prev_valid_ts is not None and (
-            (dt is not None and dt > gap_threshold_s)
+        if previous is not None and (
+            interrupted
+            or _source_boundary(previous, row)
+            or (dt is not None and dt > gap_threshold_s)
             or (obs_gap is not None and obs_gap > gap_threshold_s)
         ):
             gap_before = True
@@ -132,8 +137,24 @@ def extract_predictive_series(
         )
         prev_valid_ts = ts
         prev_valid_occ = occ
+        previous = row
+        interrupted = False
 
+    if points and interrupted:
+        points[-1].continuity_ended = True
     return points, gap_count, dropped
+
+
+def _source_boundary(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """Detect revision changes and missing sequenced observations."""
+    if any(previous.get(key) != current.get(key) for key in ("epoch", "geometry_revision", "sampling_step")):
+        return True
+    a, b = _finite(previous.get("observation")), _finite(current.get("observation"))
+    if a is not None and b is not None and b - a != 1:
+        return True
+    a, b = _finite(previous.get("source_frame_index")), _finite(current.get("source_frame_index"))
+    step = _finite(current.get("sampling_step"))
+    return a is not None and b is not None and (b <= a or (step is not None and b - a != step))
 
 
 def extract_features_from_job(
@@ -143,6 +164,7 @@ def extract_features_from_job(
     zone_id: str | None = None,
     calibrated: bool = False,
     gap_threshold_s: float = 2.0,
+    sampling_step: int | None = None,
 ) -> tuple[list[TemporalFeaturePoint], int, int]:
     """Extract camera or zone-scoped temporal features from an offline job timeline."""
     raw_rows: list[dict[str, Any]] = []
@@ -150,14 +172,20 @@ def extract_features_from_job(
 
     for entry in timeline:
         data = entry.model_dump() if hasattr(entry, "model_dump") else dict(entry)
+        source_index = data.get("source_frame_index")
+        frame_index = _finite(data.get("frame_index"))
+        if (
+            source_index is None and sampling_step is not None and sampling_step > 0
+            and frame_index is not None and frame_index >= 0 and frame_index.is_integer()
+        ):
+            source_index = int(frame_index) * sampling_step + 1
         ts = _finite(data.get("timestamp_s"))
         if ts is None:
-            s_idx = _finite(data.get("source_frame_index"))
-            f_idx = _finite(data.get("frame_index"))
+            s_idx = _finite(source_index)
             if s_idx is not None:
                 ts = max(0.0, (s_idx - 1.0) / safe_fps)
-            elif f_idx is not None:
-                ts = max(0.0, f_idx / safe_fps)
+            elif frame_index is not None:
+                ts = max(0.0, frame_index / safe_fps)
 
         if zone_id is not None:
             regions = data.get("region_measurements") or []
@@ -165,7 +193,7 @@ def extract_features_from_job(
                 (r for r in regions if str(r.get("region_id")) == str(zone_id)),
                 None,
             )
-            if matched is None:
+            if matched is None or matched.get("status") in {"UNAVAILABLE", "INSUFFICIENT_DATA"}:
                 raw_rows.append({"timestamp_s": ts, "occupancy": None, "valid": False})
                 continue
             occ = _finite(matched.get("pedestrian_count"))
@@ -197,15 +225,19 @@ def extract_features_from_job(
             {
                 "timestamp_s": ts,
                 "occupancy": occ,
-                "active_tracks": _finite(data.get("active_tracks")),
-                "raw_detections": _finite(data.get("pedestrian_count")),
+                "source_frame_index": source_index,
+                "epoch": data.get("epoch"),
+                "geometry_revision": data.get("geometry_revision"),
+                "sampling_step": sampling_step,
+                "active_tracks": _finite(data.get("active_tracks")) if zone_id is None else None,
+                "raw_detections": _finite(data.get("pedestrian_count")) if zone_id is None else None,
                 "stagnant_ratio": stagnant,
                 "counterflow_ratio": counterflow,
                 "flow_order_param": order,
                 "bbox_coverage_proxy": coverage,
-                "physical_density_m2": _finite(data.get("density_ped_m2")) if calibrated else None,
-                "mean_speed_mps": _finite(data.get("mean_speed_mps")) if calibrated else None,
-                "valid": occ is not None and data.get("status") != "UNAVAILABLE",
+                "physical_density_m2": _finite(data.get("density_ped_m2")) if calibrated and zone_id is None else None,
+                "mean_speed_mps": _finite(data.get("mean_speed_mps")) if calibrated and zone_id is None else None,
+                "valid": occ is not None and data.get("status") not in {"UNAVAILABLE", "DETECTOR_ERROR"},
             }
         )
 
@@ -224,7 +256,7 @@ def extract_features_from_live_rows(
     for row in rows:
         ts = _finite(row.get("timestamp_s"))
         valid_flag = row.get("valid") is not False and row.get("fresh") is not False
-        win = row.get("window") if isinstance(row.get("window"), Mapping) else {}
+        win = row["window"] if isinstance(row.get("window"), Mapping) else {}
 
         if zone_id is not None:
             regions = row.get("regions") or []
@@ -232,7 +264,7 @@ def extract_features_from_live_rows(
                 (r for r in regions if isinstance(r, Mapping) and str(r.get("region_id")) == str(zone_id)),
                 None,
             )
-            if matched is None:
+            if matched is None or matched.get("status") in {"UNAVAILABLE", "INSUFFICIENT_DATA"}:
                 raw_rows.append({"timestamp_s": ts, "occupancy": None, "valid": False})
                 continue
             occ = _finite(matched.get("pedestrian_count"))
@@ -262,14 +294,19 @@ def extract_features_from_live_rows(
             {
                 "timestamp_s": ts,
                 "occupancy": occ,
-                "active_tracks": _finite(row.get("active_tracks")),
-                "raw_detections": _finite(row.get("pedestrian_count")),
+                "observation": row.get("observation"),
+                "source_frame_index": row.get("source_frame_index"),
+                "epoch": row.get("epoch"),
+                "geometry_revision": row.get("geometry_revision"),
+                "sampling_step": row.get("sampling_step"),
+                "active_tracks": _finite(row.get("active_tracks")) if zone_id is None else None,
+                "raw_detections": _finite(row.get("pedestrian_count")) if zone_id is None else None,
                 "observed_interval_s": _finite(row.get("observed_interval_s")),
                 "stagnant_ratio": stagnant,
                 "counterflow_ratio": counterflow,
                 "flow_order_param": order,
                 "bbox_coverage_proxy": coverage,
-                "physical_density_m2": _finite(row.get("physical_density_m2")) if calibrated else None,
+                "physical_density_m2": _finite(row.get("physical_density_m2")) if calibrated and zone_id is None else None,
                 "mean_speed_mps": None,
                 "valid": valid_flag and occ is not None,
             }
