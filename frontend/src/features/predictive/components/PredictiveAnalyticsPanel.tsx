@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiClient, type JobResponse } from '../../../api/client';
 import { useAuth } from '../../../providers/AuthProvider';
 import { loadCameras } from '../../cameras/api';
 import { loadLiveSessions, type LiveSnapshot } from '../../live/api';
-import { analyzePredictive, getPredictiveEvaluation, rerunPredictiveEvaluation } from '../api';
+import { analyzePredictive, getPredictiveEvaluation, rerunPredictiveEvaluation, type PredictiveAnalyzeQuery } from '../api';
 import '../predictive.css';
 import type { PredictiveAnalysisResponse, PredictiveEvaluationReport } from '../types';
 
@@ -11,6 +11,18 @@ function formatOpt(val: number | null | undefined, digits = 1, suffix = ''): str
   if (val == null || !Number.isFinite(val)) return '—';
   return `${val.toFixed(digits)}${suffix}`;
 }
+
+const evidenceLabels: Record<PredictiveAnalysisResponse['evidence_kind'], string> = {
+  job: 'Historical upload observations',
+  recording: 'Historical recording observations',
+  live: 'Live observations',
+  stale: 'Stale observations',
+  unavailable: 'Observations unavailable',
+};
+
+type AnalysisState = { query: PredictiveAnalyzeQuery; refresh: number } & (
+  { response: PredictiveAnalysisResponse; checkedAt: number } | { error: string }
+);
 
 export function PredictiveAnalyticsPanel() {
   const { account } = useAuth();
@@ -25,12 +37,12 @@ export function PredictiveAnalyticsPanel() {
   const [zThreshold, setZThreshold] = useState('2.8');
   const [persistenceS, setPersistenceS] = useState('1.5');
   const [zoneId, setZoneId] = useState('');
+  const [refresh, setRefresh] = useState(0);
 
-  const [analysis, setAnalysis] = useState<PredictiveAnalysisResponse | null>(null);
+  const [analysisState, setAnalysisState] = useState<AnalysisState | null>(null);
   const [evaluation, setEvaluation] = useState<PredictiveEvaluationReport | null>(null);
-  const [loading, setLoading] = useState(false);
   const [evalBusy, setEvalBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [evaluationError, setEvaluationError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -38,22 +50,18 @@ export function PredictiveAnalyticsPanel() {
       apiClient.listJobs(controller.signal).catch(() => []),
       loadLiveSessions(controller.signal).catch(() => []),
       loadCameras({}, controller.signal).catch(() => ({ cameras: [] })),
-      getPredictiveEvaluation(controller.signal).catch(() => null),
-    ]).then(([jobList, sessList, camRes, evalData]) => {
+    ]).then(([jobList, sessList, camRes]) => {
       if (controller.signal.aborted) return;
       const doneJobs = Array.isArray(jobList)
         ? jobList.filter((j) => j.status === 'completed')
         : [];
-      const recs = Array.isArray(sessList)
-        ? sessList.filter((s) => Boolean(s?.recording?.exports_ready))
-        : [];
+      const recs = Array.isArray(sessList) ? sessList : [];
       const cams = Array.isArray(camRes?.cameras)
         ? camRes.cameras.map((c) => ({ id: c.id, display_name: c.display_name }))
         : [];
       setJobs(doneJobs);
       setSessions(recs);
       setCameras(cams);
-      if (evalData) setEvaluation(evalData);
       if (doneJobs.length > 0) setSourceRef(`job:${doneJobs[0].job_id}`);
       else if (recs.length > 0) setSourceRef(`session:${recs[0].id}`);
       else if (cams.length > 0) setSourceRef(`camera:${cams[0].id}`);
@@ -61,50 +69,56 @@ export function PredictiveAnalyticsPanel() {
     return () => controller.abort();
   }, []);
 
-  const runAnalysis = useCallback(async (signal?: AbortSignal) => {
-    if (!sourceRef) {
-      setAnalysis(null);
-      return;
-    }
-    const [kind, id] = sourceRef.split(':');
-    if (!kind || !id) return;
-    setLoading(true);
-    setError('');
-    try {
-      const res = await analyzePredictive(
-        {
-          job_id: kind === 'job' ? id : undefined,
-          session_id: kind === 'session' ? id : undefined,
-          camera_id: kind === 'camera' ? id : undefined,
-          zone_id: zoneId.trim() || undefined,
-          horizon_s: Number(horizonS),
-          step_s: 5,
-          z_threshold: Number(zThreshold),
-          persistence_s: Number(persistenceS),
-        },
-        signal,
-      );
-      if (!signal?.aborted) setAnalysis(res);
-    } catch (err) {
-      if (!signal?.aborted) {
-        setAnalysis(null);
-        setError(err instanceof Error ? err.message : 'Unable to compute predictive analysis.');
+  useEffect(() => {
+    const controller = new AbortController();
+    void getPredictiveEvaluation(controller.signal).then((report) => {
+      if (!controller.signal.aborted) setEvaluation(report);
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setEvaluationError(error instanceof Error ? error.message : 'Benchmark unavailable.');
       }
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
+    });
+    return () => controller.abort();
+  }, []);
+
+  const query = useMemo<PredictiveAnalyzeQuery | null>(() => {
+    const [kind, id] = sourceRef.split(':');
+    if (!id) return null;
+    return {
+      job_id: kind === 'job' ? id : undefined,
+      session_id: kind === 'session' ? id : undefined,
+      camera_id: kind === 'camera' ? id : undefined,
+      zone_id: zoneId.trim() || undefined,
+      horizon_s: Number(horizonS),
+      step_s: 5,
+      z_threshold: Number(zThreshold),
+      persistence_s: Number(persistenceS),
+    };
   }, [sourceRef, horizonS, zThreshold, persistenceS, zoneId]);
 
   useEffect(() => {
+    if (!query) return;
     const controller = new AbortController();
-    void runAnalysis(controller.signal);
+    void analyzePredictive(query, controller.signal).then((response) => {
+      if (!controller.signal.aborted) setAnalysisState({ query, refresh, response, checkedAt: Date.now() });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) {
+        setAnalysisState({ query, refresh, error: error instanceof Error ? error.message : 'Unable to compute predictive analysis.' });
+      }
+    });
     return () => controller.abort();
-  }, [runAnalysis]);
+  }, [query, refresh]);
+
+  const current = analysisState?.query === query && analysisState.refresh === refresh ? analysisState : null;
+  const analysis = current && 'response' in current ? current.response : null;
+  const error = current && 'error' in current ? current.error : '';
+  const loading = Boolean(query && !current);
+  const withholdForecast = analysis?.evidence_kind === 'stale' || analysis?.evidence_kind === 'unavailable';
 
   const chartSvg = useMemo(() => {
     if (!analysis || analysis.history.length === 0) return null;
     const hist = analysis.history.slice(-80);
-    const pred = analysis.forecast.points ?? [];
+    const pred = withholdForecast ? [] : analysis.forecast.points;
     const w = 780;
     const h = 250;
     const padX = 48;
@@ -125,7 +139,10 @@ export function PredictiveAnalyticsPanel() {
     const yOf = (v: number) => padY + innerH - (v / maxVal) * innerH;
 
     const originX = xOf(maxHistT);
-    const histLine = hist.map((p) => `${xOf(p.timestamp_s).toFixed(1)},${yOf(p.occupancy).toFixed(1)}`).join(' ');
+    const histPath = hist.map((p, index) => {
+      const command = !index || p.gap_before ? 'M' : 'L';
+      return `${command}${xOf(p.timestamp_s).toFixed(1)},${yOf(p.occupancy).toFixed(1)}`;
+    }).join(' ');
 
     const originPt = `${originX.toFixed(1)},${yOf(hist[hist.length - 1].occupancy).toFixed(1)}`;
     const predLine =
@@ -161,7 +178,7 @@ export function PredictiveAnalyticsPanel() {
       maxT,
       minT,
       maxVal,
-      histLine,
+      histPath,
       predLine,
       persistenceLine,
       band95,
@@ -170,7 +187,7 @@ export function PredictiveAnalyticsPanel() {
       xOf,
       yOf,
     };
-  }, [analysis]);
+  }, [analysis, withholdForecast]);
 
   return (
     <div className="pred-shell" data-testid="predictive-analytics-panel">
@@ -184,8 +201,8 @@ export function PredictiveAnalyticsPanel() {
         <div className="pred-toolbar">
           <label className="pred-field">
             Observation artifact
-            <select value={sourceRef} onChange={(e) => setSourceRef(e.target.value)}>
-              <option value="">Select job, live recording, or camera</option>
+            <select value={sourceRef} onChange={(e) => { setSourceRef(e.target.value); setZoneId(''); }}>
+              <option value="">Select upload, session, or camera</option>
               {jobs.map((j) => (
                 <option key={j.job_id} value={`job:${j.job_id}`}>
                   Upload: {j.source_filename || j.job_id.slice(0, 8)}
@@ -193,7 +210,7 @@ export function PredictiveAnalyticsPanel() {
               ))}
               {sessions.map((s) => (
                 <option key={s.id} value={`session:${s.id}`}>
-                  Live recording: {s.source.id} ({s.id.slice(0, 8)})
+                  {s.recording?.exports_ready ? 'Recording' : 'Session'}: {s.source.id} ({s.id.slice(0, 8)})
                 </option>
               ))}
               {cameras.map((c) => (
@@ -244,6 +261,14 @@ export function PredictiveAnalyticsPanel() {
               placeholder="Scene-wide if empty"
             />
           </label>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={!query || loading}
+            onClick={() => setRefresh((value) => value + 1)}
+          >
+            Refresh observations
+          </button>
         </div>
       </section>
 
@@ -263,14 +288,24 @@ export function PredictiveAnalyticsPanel() {
       ) : (
         analysis && (
           <>
+            <section className="panel" aria-label="Observation provenance">
+              <h3>{evidenceLabels[analysis.evidence_kind]}</h3>
+              {current && 'checkedAt' in current && (
+                <p className="caption">Checked at {new Date(current.checkedAt).toLocaleTimeString()}</p>
+              )}
+              {(analysis.evidence_kind === 'stale' || analysis.evidence_kind === 'unavailable') && (
+                <p>{analysis.forecast.unavailable_reason ?? 'Current predictive telemetry is unavailable.'}</p>
+              )}
+              {analysis.zone_id && <p>Zone {analysis.zone_id}</p>}
+            </section>
             <div className="pred-kpis">
               <div className="pred-kpi">
-                <small>Latest occupancy</small>
+                <small>Last observed occupancy</small>
                 <strong>{formatOpt(analysis.historical_summary.latest_occupancy, 0, ' peds')}</strong>
               </div>
               <div className="pred-kpi">
                 <small>Trend slope (dN/dt)</small>
-                <strong>{formatOpt(analysis.forecast.recent_slope_per_s, 2, ' /s')}</strong>
+                <strong>{formatOpt(withholdForecast ? null : analysis.forecast.recent_slope_per_s, 2, ' /s')}</strong>
               </div>
               <div className="pred-kpi">
                 <small>Contiguous valid points</small>
@@ -282,7 +317,7 @@ export function PredictiveAnalyticsPanel() {
               </div>
               <div className="pred-kpi">
                 <small>Forecast status</small>
-                <strong>{analysis.forecast.status}</strong>
+                <strong>{withholdForecast ? 'UNAVAILABLE' : analysis.forecast.status}</strong>
               </div>
             </div>
 
@@ -291,8 +326,7 @@ export function PredictiveAnalyticsPanel() {
                 <div>
                   <h3>Historical Observations vs Short-Horizon Forecast</h3>
                   <p>
-                    Observed frames appear on the left; shaded experimental predictions appear strictly
-                    to the right of the forecast origin boundary.
+                    The shaded area after the forecast origin shows experimental predictions.
                   </p>
                 </div>
                 <span className="alerts-badge">
@@ -309,6 +343,14 @@ export function PredictiveAnalyticsPanel() {
 
               {chartSvg ? (
                 <div className="pred-chart-wrap">
+                  <div className="pred-chart-labels">
+                    <span>HISTORICAL OBSERVATIONS</span>
+                    {chartSvg.predLine && (
+                      <span className="pred-forecast-label">
+                        EXPERIMENTAL FORECAST (+{analysis.forecast.horizon_s}s)
+                      </span>
+                    )}
+                  </div>
                   <svg
                     viewBox={`0 0 ${chartSvg.w} ${chartSvg.h}`}
                     role="img"
@@ -329,27 +371,6 @@ export function PredictiveAnalyticsPanel() {
                       height={chartSvg.innerH}
                       fill="rgba(228, 154, 32, 0.07)"
                     />
-                    <text
-                      x={chartSvg.padX + 8}
-                      y={chartSvg.padY + 14}
-                      fontSize="11"
-                      fill="var(--muted)"
-                      fontWeight="700"
-                    >
-                      HISTORICAL OBSERVATIONS
-                    </text>
-                    {analysis.forecast.points.length > 0 && (
-                      <text
-                        x={Math.min(chartSvg.originX + 8, chartSvg.w - 170)}
-                        y={chartSvg.padY + 14}
-                        fontSize="11"
-                        fill="var(--amber)"
-                        fontWeight="700"
-                      >
-                        EXPERIMENTAL FORECAST (+{analysis.forecast.horizon_s}s)
-                      </text>
-                    )}
-
                     {chartSvg.band95 && (
                       <polygon points={chartSvg.band95} fill="rgba(228, 154, 32, 0.16)" />
                     )}
@@ -367,11 +388,11 @@ export function PredictiveAnalyticsPanel() {
                       strokeWidth="1.5"
                     />
 
-                    <polyline
+                    <path
                       fill="none"
                       stroke="var(--primary)"
                       strokeWidth="2.5"
-                      points={chartSvg.histLine}
+                      d={chartSvg.histPath}
                     />
                     {chartSvg.persistenceLine && (
                       <polyline
@@ -384,6 +405,7 @@ export function PredictiveAnalyticsPanel() {
                     )}
                     {chartSvg.predLine && (
                       <polyline
+                        className="pred-line-forecast"
                         fill="none"
                         stroke="var(--amber)"
                         strokeDasharray="6 4"
@@ -411,14 +433,18 @@ export function PredictiveAnalyticsPanel() {
                       <span className="pred-legend-dot" style={{ background: 'var(--primary)' }} />
                       Observed occupancy
                     </span>
-                    <span>
-                      <span className="pred-legend-dot" style={{ borderTop: '2px dashed var(--amber)' }} />
-                      Damped Holt extrapolation
-                    </span>
-                    <span>
-                      <span className="pred-legend-dot" style={{ background: 'rgba(228,154,32,0.35)', height: '10px' }} />
-                      Conformal 80% / 95% residual intervals
-                    </span>
+                    {chartSvg.predLine && (
+                      <>
+                        <span>
+                          <span className="pred-legend-dot" style={{ borderTop: '2px dashed var(--amber)' }} />
+                          Damped Holt extrapolation
+                        </span>
+                        <span>
+                          <span className="pred-legend-dot" style={{ background: 'rgba(228,154,32,0.35)', height: '10px' }} />
+                          Nominal 80% / 95% prediction intervals
+                        </span>
+                      </>
+                    )}
                     <span>
                       <span className="pred-legend-dot" style={{ background: 'var(--red)', borderRadius: '50%', height: '8px', width: '8px' }} />
                       Anomaly peak
@@ -440,7 +466,9 @@ export function PredictiveAnalyticsPanel() {
                   </p>
                 </div>
               </div>
-              {analysis.anomalies.length === 0 ? (
+              {withholdForecast || analysis.history.length === 0 ? (
+                <div className="empty-state">Anomaly analysis requires available observations.</div>
+              ) : analysis.anomalies.length === 0 ? (
                 <div className="empty-state">
                   No sustained anomalies detected above baseline thresholds in the observed interval.
                 </div>
@@ -474,14 +502,20 @@ export function PredictiveAnalyticsPanel() {
         )
       )}
 
+      {evaluationError && <p className="field-error" role="alert">{evaluationError}</p>}
       {evaluation && (
         <section className="panel" aria-label="Reproducible offline predictive benchmark">
           <div className="panel-heading">
             <div>
-              <h3>Offline Ground-Truth Benchmark (Chronological &amp; LOSO Splits)</h3>
+              <h3>Offline Forecast Benchmark</h3>
               <p>
-                Sources: {evaluation.ground_truth_sources.join(', ')} ({evaluation.total_evaluation_windows}{' '}
-                evaluation windows).
+                Chronological ground-truth summary. Sources include {evaluation.ground_truth_sources.join(', ')}.
+                Interval coverage is the empirical share of holdout observations within each nominal interval.
+              </p>
+              <p>
+                {evaluation.detector_estimate_sources.length
+                  ? `Detector-estimate results are listed separately for ${evaluation.detector_estimate_sources.join(', ')}.`
+                  : 'Detector-estimate results are unavailable in this report.'}
               </p>
             </div>
             {canWrite && (
@@ -491,8 +525,12 @@ export function PredictiveAnalyticsPanel() {
                 disabled={evalBusy}
                 onClick={() => {
                   setEvalBusy(true);
+                  setEvaluationError('');
                   void rerunPredictiveEvaluation()
                     .then((updated) => setEvaluation(updated))
+                    .catch((error: unknown) => setEvaluationError(
+                      error instanceof Error ? error.message : 'Unable to rerun the benchmark.',
+                    ))
                     .finally(() => setEvalBusy(false));
                 }}
               >
@@ -509,8 +547,8 @@ export function PredictiveAnalyticsPanel() {
                   <th>Mean MAE (ped)</th>
                   <th>Mean RMSE (ped)</th>
                   <th>sMAPE (%)</th>
-                  <th>PI80 Cov.</th>
-                  <th>PI95 Cov.</th>
+                  <th>Empirical PI80 coverage</th>
+                  <th>Empirical PI95 coverage</th>
                 </tr>
               </thead>
               <tbody>
@@ -528,6 +566,47 @@ export function PredictiveAnalyticsPanel() {
               </tbody>
             </table>
           </div>
+          {evaluation.results.length > 0 && (
+            <details>
+              <summary>Results by dataset, horizon, input and split</summary>
+              <div className="table-container">
+                <table className="data-table" aria-label="Per-dataset forecast metrics">
+                  <thead>
+                    <tr>
+                      <th>Dataset</th>
+                      <th>Input</th>
+                      <th>Split</th>
+                      <th>Horizon</th>
+                      <th>Model</th>
+                      <th>Samples</th>
+                      <th>MAE (ped)</th>
+                      <th>RMSE (ped)</th>
+                      <th>sMAPE</th>
+                      <th>Empirical PI80 coverage</th>
+                      <th>Empirical PI95 coverage</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {evaluation.results.map((result) => (
+                      <tr key={`${result.sequence_id}:${result.input_kind}:${result.split_kind}:${result.horizon_s}:${result.model_name}`}>
+                        <td>{result.sequence_id}</td>
+                        <td>{result.input_kind === 'ground_truth_counts' ? 'Ground-truth counts' : 'Detector estimates'}</td>
+                        <td>{result.split_kind === 'chronological_holdout' ? 'Chronological holdout' : 'Leave one sequence out'}</td>
+                        <td>+{result.horizon_s}s</td>
+                        <td className="mono-value">{result.model_name}</td>
+                        <td>{result.n_samples}</td>
+                        <td>{formatOpt(result.mae, 3)}</td>
+                        <td>{formatOpt(result.rmse, 3)}</td>
+                        <td>{formatOpt(result.smape_pct, 2, '%')}</td>
+                        <td>{formatOpt(result.pi80_coverage_pct, 1, '%')}</td>
+                        <td>{formatOpt(result.pi95_coverage_pct, 1, '%')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
           <p className="caption" style={{ marginTop: '10px' }}>
             {evaluation.limitations.join(' ')}
           </p>

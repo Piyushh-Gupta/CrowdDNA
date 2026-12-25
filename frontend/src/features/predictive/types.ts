@@ -76,6 +76,7 @@ export interface AnomalyFinding {
 
 export interface PredictiveAnalysisResponse {
   source_kind: 'job' | 'live' | 'series';
+  evidence_kind: 'job' | 'recording' | 'live' | 'stale' | 'unavailable';
   artifact_id: string;
   camera_id: string | null;
   zone_id: string | null;
@@ -92,6 +93,10 @@ export interface PredictiveAnalysisResponse {
 }
 
 export interface BaselineModelComparison {
+  input_kind: 'ground_truth_counts' | 'detector_estimates';
+  observation_fps: number;
+  observation_sample_stride: number;
+  interval_method: string | null;
   model_name: string;
   split_kind: 'chronological_holdout' | 'leave_one_sequence_out';
   sequence_id: string;
@@ -105,8 +110,10 @@ export interface BaselineModelComparison {
 }
 
 export interface PredictiveEvaluationReport {
+  methodology_version: 'deployed_native_cadence_v1';
   generated_at: number;
   ground_truth_sources: string[];
+  detector_estimate_sources: string[];
   step_s: number;
   horizons_s: number[];
   total_evaluation_windows: number;

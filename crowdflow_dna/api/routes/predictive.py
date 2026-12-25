@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import statistics
+from threading import Lock
 from typing import Any
 from uuid import UUID
 
@@ -25,10 +26,12 @@ from crowdflow_dna.predictive import (
     forecast_short_horizon,
     run_predictive_benchmark,
 )
+from crowdflow_dna.predictive.schemas import PredictiveEvidenceKind
 
 router = APIRouter(prefix="/api/predictive", tags=["Predictive intelligence"])
 
-_EVAL_CACHE_PATH = Path("data/m912/m912_predictive_eval.json")
+_EVAL_CACHE_PATH = Path("data/m912-closure/predictive_eval.json")
+_EVAL_LOCK = Lock()
 
 
 def _summarize_history(points: list[Any], calibrated: bool) -> dict[str, float | int | None]:
@@ -46,10 +49,7 @@ def _summarize_history(points: list[Any], calibrated: bool) -> dict[str, float |
         }
     occ_vals = [float(p.occupancy) for p in points]
     stag_vals = [float(p.stagnant_ratio) for p in points if p.stagnant_ratio is not None]
-    last_rate = next(
-        (float(p.rate_of_change_per_s) for p in reversed(points) if p.rate_of_change_per_s is not None),
-        None,
-    )
+    last_rate = points[-1].rate_of_change_per_s if not points[-1].continuity_ended else None
     span = round(max(0.0, float(points[-1].timestamp_s) - float(points[0].timestamp_s)), 3)
     return {
         "count_observations": len(points),
@@ -64,33 +64,41 @@ def _summarize_history(points: list[Any], calibrated: bool) -> dict[str, float |
     }
 
 
-def _live_rows_for_session(session_id: UUID, identity: Identity) -> tuple[list[dict[str, Any]], bool, str | None]:
+def _live_rows_for_session(
+    session_id: UUID, identity: Identity,
+) -> tuple[list[dict[str, Any]], bool, str | None, PredictiveEvidenceKind]:
     store = security_store()
     if not store.permits(identity, "live", str(session_id)):
         raise HTTPException(404, "Live session not found.")
     sess = session_if_present(str(session_id))
-    calibrated = False
-    camera_id = None
-    rows: list[dict[str, Any]] = []
     if sess is not None:
-        snap = sess.snapshot(include_frame=False)
-        calibrated = bool(snap.get("metadata", {}).get("calibration") == "PHYSICAL")
-        camera_id = snap.get("camera_id")
+        state, rows, fresh = sess.predictive_snapshot()
+        if state not in {"stopped", "completed", "failed"}:
+            calibrated = sess.snapshot(include_frame=False)["metadata"].get("calibration") == "PHYSICAL"
+            evidence: PredictiveEvidenceKind = "live" if fresh else "stale" if rows else "unavailable"
+            return rows, calibrated, sess.camera_id, evidence
     rec_root = _recording(session_id)
     obs_path = rec_root / "observations.jsonl"
     sess_path = rec_root / "session.json"
-    if sess_path.is_file():
-        try:
-            meta = json.loads(sess_path.read_text(encoding="utf-8"))
-            calibrated = calibrated or bool(meta.get("metadata", {}).get("calibration") == "PHYSICAL")
-            camera_id = camera_id or meta.get("camera_id")
-        except (ValueError, OSError):
-            pass
-    if obs_path.is_file():
-        rows = list(_iter_observations_jsonl(obs_path))
-    elif sess is None:
-        raise HTTPException(404, "Completed live recording not found.")
-    return rows, calibrated, camera_id
+    try:
+        if obs_path.resolve() != obs_path or sess_path.resolve() != sess_path:
+            return [], False, None, "unavailable"
+        meta = json.loads(sess_path.read_text(encoding="utf-8"))
+        if not isinstance(meta, dict) or meta.get("id") != str(session_id):
+            return [], False, None, "unavailable"
+        metadata = meta.get("metadata")
+        calibrated = isinstance(metadata, dict) and metadata.get("calibration") == "PHYSICAL"
+        rows = list(_iter_observations_jsonl(obs_path, include_invalid=True))
+        config = meta.get("config")
+        if isinstance(config, dict) and config.get("sampling") == "fixed":
+            interval = config.get("interval")
+            if isinstance(interval, int) and not isinstance(interval, bool) and 1 <= interval <= 30:
+                for row in rows:
+                    if row.get("sampling_step") is None:
+                        row["sampling_step"] = interval
+    except (ValueError, OSError, RuntimeError):
+        return [], False, None, "unavailable"
+    return rows, calibrated, meta.get("camera_id"), "recording" if rows else "unavailable"
 
 
 @router.get("/analyze", response_model=PredictiveAnalysisResponse)
@@ -127,8 +135,10 @@ def analyze_predictive_timeline(
             fps=fps,
             zone_id=zone_id,
             calibrated=calibrated,
+            sampling_step=record.result.metadata.sample_rate if record.result.metadata else None,
         )
         source_kind = "job"
+        evidence_kind: PredictiveEvidenceKind = "job"
         artifact_id = job_str
         resolved_cam = None
     else:
@@ -142,6 +152,7 @@ def analyze_predictive_timeline(
             if not last_sid:
                 return PredictiveAnalysisResponse(
                     source_kind="live",
+                    evidence_kind="unavailable",
                     artifact_id=str(camera_id),
                     camera_id=str(camera_id),
                     zone_id=zone_id,
@@ -154,11 +165,11 @@ def analyze_predictive_timeline(
                     history=[],
                     forecast=forecast_short_horizon([], horizon_s=horizon_s, step_s=step_s, scope_kind="zone" if zone_id else "scene", scope_id=zone_id),
                     anomalies=[],
-                    disclosures=[PREDICTIVE_DISCLAIMER, "Camera has no recorded monitoring session yet."],
+                    disclosures=[PREDICTIVE_DISCLAIMER, "Camera has no monitoring session yet."],
                 )
             target_sid = UUID(str(last_sid))
         assert target_sid is not None
-        rows, calibrated, sess_cam = _live_rows_for_session(target_sid, identity)
+        rows, calibrated, sess_cam, evidence_kind = _live_rows_for_session(target_sid, identity)
         resolved_cam = resolved_cam or sess_cam
         features, gaps, dropped = extract_features_from_live_rows(
             rows,
@@ -168,8 +179,9 @@ def analyze_predictive_timeline(
         source_kind = "live"
         artifact_id = str(target_sid)
 
+    current_evidence = evidence_kind not in {"stale", "unavailable"}
     forecast = forecast_short_horizon(
-        features,
+        features if current_evidence else [],
         horizon_s=horizon_s,
         step_s=step_s,
         scope_kind="zone" if zone_id else "scene",
@@ -181,17 +193,26 @@ def analyze_predictive_timeline(
         z_threshold=z_threshold,
         persistence_s=persistence_s,
         calibrated=calibrated,
-    )
+    ) if current_evidence else []
     disclosures = [
         PREDICTIVE_DISCLAIMER,
         (
             "Spatial calibration is active for this stream; physical density/speed values reflect configured ground-plane transforms."
-            if calibrated
+            if calibrated and zone_id is None
+            else "Zone forecasts use observed zone counts and available zone movement proxies."
+            if zone_id is not None
             else "Spatial calibration is unavailable; predictions and anomalies operate solely on image-space occupancy and movement proxies."
         ),
     ]
+    if evidence_kind == "stale":
+        disclosures.append("Live observations are stale. Retained history is shown without a current forecast.")
+    elif evidence_kind == "unavailable":
+        disclosures.append("No live or recorded observations are available for this session.")
+    elif evidence_kind == "recording":
+        disclosures.append("This analysis replays retained historical observations.")
     return PredictiveAnalysisResponse(
         source_kind=source_kind,  # type: ignore[arg-type]
+        evidence_kind=evidence_kind,
         artifact_id=artifact_id,
         camera_id=resolved_cam,
         zone_id=zone_id,
@@ -213,14 +234,15 @@ def get_predictive_evaluation(request: Request) -> PredictiveEvaluationReport:
     """Return the reproducible MOT20 & PETS2009 chronological baseline benchmark report."""
     _require_local(request)
     _ = actor(request)
-    if _EVAL_CACHE_PATH.is_file():
-        try:
-            payload = json.loads(_EVAL_CACHE_PATH.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and math.isfinite(float(payload.get("generated_at", 0.0))):
-                return PredictiveEvaluationReport.model_validate(payload)
-        except (ValueError, OSError):
-            pass
-    return run_predictive_benchmark(workspace_root=Path.cwd(), output_path=_EVAL_CACHE_PATH)
+    with _EVAL_LOCK:
+        if _EVAL_CACHE_PATH.is_file():
+            try:
+                cached = PredictiveEvaluationReport.model_validate_json(_EVAL_CACHE_PATH.read_bytes())
+                if math.isfinite(cached.generated_at):
+                    return cached
+            except (ValueError, OSError):
+                pass
+        return run_predictive_benchmark(workspace_root=Path.cwd(), output_path=_EVAL_CACHE_PATH)
 
 
 @router.post("/evaluation/run", response_model=PredictiveEvaluationReport)
@@ -230,4 +252,5 @@ def rerun_predictive_evaluation(request: Request) -> PredictiveEvaluationReport:
     identity = actor(request)
     if identity.role not in {"admin", "operator"}:
         raise HTTPException(403, "Operator access required.")
-    return run_predictive_benchmark(workspace_root=Path.cwd(), output_path=_EVAL_CACHE_PATH)
+    with _EVAL_LOCK:
+        return run_predictive_benchmark(workspace_root=Path.cwd(), output_path=_EVAL_CACHE_PATH)

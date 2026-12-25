@@ -1,64 +1,47 @@
-# CrowdDNA M9.12 — Predictive Intelligence & Anomaly Detection Acceptance Report
+# CrowdDNA M9.12 Predictive Intelligence & Anomaly Detection
 
-**Status:** `M9.12_ACCEPTED_WITH_DISCLOSED_LIMITATIONS`
-**Branch:** `feat/m912-predictive-intelligence` (from verified `develop` [`d286b55`](https://github.com/Piyushh-Gupta/CrowdDNA/commit/d286b55))
+## Closure scope
 
----
+Predictive analytics extrapolates observed pedestrian occupancy at horizons of 5 to 30 seconds. The forecaster and anomaly indicators remain experimental. The existing deployment classifiers use synthetic or heuristic Fruin regime labels and are outside this validation. No perception configuration or model weights changed.
 
-## 1. Existing Asset Audit & Scientific Methodology
+- Each invalid sample, source-time break, replay or tracking-epoch change, and geometry revision ends a continuity segment. Forecasts use only the latest valid contiguous history. The timeline breaks at the same boundaries. The anomaly baseline is causal and restarts with the segment.
+- The authenticated analysis endpoint identifies completed uploads, historical recordings, active live telemetry, stale telemetry and unavailable telemetry. Paused or stale live observations lose current forecasts and anomalies. Stopped unrecorded sessions have no historical forecast. Recorded artifacts remain available through owner-scoped access.
+- Predictive alert rules use camera-scene observations and require fixed sampling with explicit experimental-notification opt-in. Create and edit reject unsupported zone-specific rules, and the evaluator skips persisted rules with obsolete zone scopes. Analysis still supports a requested zone when authoritative occupancy exists.
+- The predictive workspace cancels in-flight queries on source or parameter changes and checks response provenance before display. The benchmark groups results by input, sequence, split and horizon, with sample counts and empirical coverage.
 
-- Audited `crowdflow_dna/model/` (`deployment_model.py`, `temporal_tcn.py`, `baseline_rules.py`, `baseline_ml.py`, `xgboost_ml.py`) and `experiments/deployment_validation/`. Existing classifiers map macroscopic Fruin features into categorical regimes (`Safe`, `Congesting`, `Severe Gridlock`) tied to synthetic/heuristic thresholds lacking external human behavioral labels (`PENDING_INDEPENDENT_HUMAN_ANNOTATIONS`).
-- Rather than repurposing unvalidated safety-regime labels, M9.12 builds **evidence-based short-horizon pedestrian occupancy trend extrapolation (`+5s` to `+30s`) and historical-baseline anomaly detection** on verified temporal observations, evaluated against authentic `MOT20` (`MOT20-01`, `MOT20-02`, `MOT20-03`, `MOT20-05`) and `PETS2009-S2L1` ground-truth trajectory counts at `1.0 Hz`.
+## Forecast evaluation
 
----
+The original 1 Hz experiment reported 71.4% and 83.8% interval coverage. That experiment used a different evaluator. The closure benchmark supersedes those numbers for the deployed predictor.
 
-## 2. Delivered Capabilities & Architecture
+`python -m scripts.benchmark_m912_predictive --output data/m912-closure/paired-evaluation.json` runs the production job feature adapter, 30-point history window, `forecast_short_horizon()` and its deployed empirical residual-quantile intervals. Add `--pair SEQUENCE FIRST_GT_FRAME JOB_JSON` for each independently aligned, locally owned detector clip. Ground-truth inputs follow the deployed stride of three at the native source FPS. Each target comes from the independent annotation count at its matching source frame. Chronological holdouts score origins in the second half. Cross-sequence comparisons score after local causal warm-up, with Ridge fit only on other sequences. The deployed statistical forecaster has no cross-sequence training. Metrics include every supported 5, 10, 15, 20, 25 and 30 second horizon. The CLI JSON retains dataset, input, split, horizon, sample size, MAE, RMSE, sMAPE, and empirical PI80/PI95 coverage. Rows with no eligible origins have null metrics.
 
-### Backend (`crowdflow_dna/predictive/`, `alerts/`, `api/routes/predictive.py`, `api/routes/live.py`)
-- **Gap-Aware Causal Feature Extraction (`predictive/features.py`):** Extracts scene- and zone-scoped occupancy, rate-of-change (`dN/dt`), rolling mean/std, EMA, causal median, MAD, robust z-score, and movement proxies (`stagnant_ratio`, `counterflow_ratio`, `flow_order_param`, `bbox_coverage_proxy`). Stale/invalid rows are dropped; observation gaps (`> gap_threshold_s`) reset rolling history and slopes without ever interpolating across missing frames.
-- **Statistical Baselines & Fail-Closed Forecaster (`predictive/forecaster.py`):** Compares `last_value_persistence`, `damped_linear_trend`, and `damped_holt_conformal` with causal walk-forward conformal residual prediction intervals (`80%` and `95%` quantile widths scaled by horizon step `sqrt(k)`, clamped `>= 0`). Fails closed (`status = "INSUFFICIENT_DATA"`, empty `points`) whenever trailing contiguous history has fewer than `8` observations or insufficient duration.
-- **Explainable Temporal Anomaly Detector (`predictive/anomaly.py`):** Detects sustained `occupancy_surge`, `accumulation_spike`, and `movement_pattern_shift` intervals using configurable robust MAD z-threshold (`z_threshold`) and minimum duration (`persistence_s`), emitting traceable baseline medians, MAD values, robust z-scores, calibration flags, and scientific limitations.
-- **APIs & M9.11 Experimental Rule Integration (`api/routes/predictive.py`, `alerts/`, `routes/live.py`):**
-  - Authorized `GET /api/predictive/analyze` (`job_id`, `session_id`, `camera_id`, optional `zone_id`) with `_require_local` and cross-owner `404` isolation, `GET /api/predictive/evaluation`, and admin/operator `POST /api/predictive/evaluation/run` (`403` for `viewer`).
-  - Added `predictive_anomaly` (`state_in`) rules classified strictly as `experimental_indicator` with `EXPERIMENTAL_ALERT_NOTICE`, evaluated inside `LiveSession`'s bounded 60-observation ring buffer only when enabled.
+Ground-truth inputs cover MOT20-01, MOT20-02, MOT20-03, MOT20-05 and PETS2009-S2L1. The detector-estimate inputs use retained completed MOT20-05 and PETS2009-S2L1 clips. The 1,050-frame MOT20 clip runs at 25 FPS and the 315-frame PETS clip at 7 FPS. Both align from annotation frame 1, with decoded-frame checks at the start, middle and end. Detector scores measure combined perception and forecast error. Raw evidence stays local. The authenticated app benchmark exposes the ground-truth run.
 
-### Frontend (`frontend/src/features/predictive/`, `analytics/`, `alerts/`)
-- **SCMS `/analytics?view=predictive` Workspace (`PredictiveAnalyticsPanel.tsx`):**
-  - Prominent epistemic disclaimer (`PREDICTIVE_DISCLAIMER`).
-  - Interactive artifact picker (completed upload jobs, recorded live sessions, managed cameras), horizon (`+5s`..`+30s`), z-threshold, persistence, and zone scope controls.
-  - Visual separation in SVG timeline: solid observed occupancy series (`HISTORICAL OBSERVATIONS`) left of the dashed vertical forecast origin vs dashed damped Holt forecast curve, dotted persistence baseline, and shaded 80%/95% conformal intervals (`EXPERIMENTAL FORECAST`) on the right — or explicit `INSUFFICIENT_DATA` notice when history is insufficient.
-  - Explainable anomaly cards and Offline Ground-Truth Benchmark table + `"Predictive anomaly proxy (Exp.)"` selector option in `AlertRulesPanel`.
+| Model | Chronological ground-truth samples | MAE (people) | RMSE (people) | sMAPE | PI80 coverage | PI95 coverage |
+|---|---:|---:|---:|---:|---:|---:|
+| Deployed damped Holt | 6,456 | 22.726 | 32.444 | 22.37% | 12.9% | 17.9% |
+| Last-value persistence | 6,456 | 18.395 | 23.271 | 19.71% | — | — |
+| Damped linear trend | 6,456 | 29.556 | 42.860 | 28.04% | — | — |
 
----
+The paired run scored 16,878 distinct input, sequence, origin and horizon windows across the two splits. Of 282 report rows, 239 have eligible windows. The following chronological 5-second results show the variation across datasets and input types. Coverage is empirical. The nominal levels are labels for the heuristic bands.
 
-## 3. Reproducible Benchmark Results (`MOT20` & `PETS2009-S2L1`)
+| Dataset and input | Samples | MAE (people) | RMSE (people) | sMAPE | PI80 coverage | PI95 coverage |
+|---|---:|---:|---:|---:|---:|---:|
+| MOT20-01 annotations | 30 | 3.914 | 5.340 | 7.68% | 26.7% | 40.0% |
+| MOT20-02 annotations | 422 | 7.612 | 9.091 | 12.09% | 7.8% | 11.4% |
+| MOT20-03 annotations | 359 | 12.915 | 16.694 | 8.27% | 14.2% | 16.4% |
+| MOT20-05 annotations | 511 | 9.999 | 12.662 | 5.24% | 13.5% | 20.0% |
+| PETS2009-S2L1 annotations | 121 | 0.794 | 0.977 | 17.54% | 63.6% | 88.4% |
+| MOT20-05 detector estimates | 134 | 82.913 | 86.120 | 53.16% | 0.0% | 0.0% |
+| PETS2009-S2L1 detector estimates | 41 | 1.029 | 1.448 | 20.54% | 61.0% | 73.2% |
 
-Evaluated deterministically across **2,280 total evaluation windows** (`1.0 Hz`, horizons `5.0s`, `10.0s`, `15.0s`) on `MOT20-01`, `MOT20-02`, `MOT20-03`, `MOT20-05`, and `PETS2009-S2L1` using chronological 50%/50% holdouts for statistical baselines and Leave-One-Sequence-Out (LOSO) training for `ridge_ar_lags`:
+## Verification
 
-| Model | Split Strategy | Windows (`N`) | Mean MAE (ped) | Mean RMSE (ped) | sMAPE (%) | PI80 Cov. | PI95 Cov. |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `damped_holt_conformal` | Chronological holdout | 570 | 10.897 | 12.713 | 16.02% | 71.4% | 83.8% |
-| `damped_linear_trend` | Chronological holdout | 570 | 10.663 | 13.392 | 17.54% | 71.2% | 82.5% |
-| `last_value_persistence` | Chronological holdout | 570 | 11.651 | 13.154 | 16.02% | 73.7% | 84.4% |
-| `ridge_ar_lags` | Leave-One-Sequence-Out | 570 | 12.063 | 13.879 | 17.17% | 63.7% | 77.7% |
+- The full backend suite passed 1,086 tests with the retained model checkpoint. Ruff 0.3.2 passed. The production frontend build passed, all 181 Vitest tests passed, and Oxlint reported the 14 existing warnings with zero errors.
+- Independent review verified the deployed benchmark path and found legacy cadence and predictive alert eligibility gaps. Focused regressions cover legacy completed jobs, fixed and adaptive archive cadence, epoch and geometry boundaries, invalid observations, ownership, unsupported scopes, notification opt-in and delayed workspace responses.
+- On 25 December 2026 IST, authenticated Edge QA exercised real MOT20-05 replay through loopback RTSP, archive selection, source switching, pause, and stop. Live analysis produced forecasts at 5, 10 and 15 seconds from a 24-observation history. The paused source retained 27 historical observations with no current forecast. The stopped unrecorded source reported unavailable. The screen recording and screenshots are in `data/m912-closure/qa-20261225-180658/`.
+- Browser QA on the final workspace confirmed the legacy stride-three archive retained all 147 observations, showed five discontinuities and produced an experimental forecast from 28 trailing valid samples. Desktop and fresh 390 px dark-theme loads showed separate chart headings with no page overflow. Screenshots and tested source hashes are in `data/m912-closure/qa-20261225-180956/`.
 
-Key finding: Simple statistical damped baselines outperform the cross-sequence Ridge lag ML model across heterogeneous crowd densities, while conformal interval coverage (`71.4%`/`83.8%` vs nominal `80%`/`95%`) reflects non-stationary transition under-coverage — directly confirming why forecasts are flagged experimental.
+## Limitations
 
----
-
-## 4. Verification Results
-
-- **Backend Ruff:** `ruff check crowdflow_dna/ tests/ training/` → **`0` errors**
-- **Backend Pytest (authentic `deployment.pt`):** `pytest tests/ -rs -q` → **`1,074 passed, 0 failed, 0 skipped`** (`222.97 s`, including `tests/test_m912_predictive_analytics.py` `5/5`)
-- **Frontend Production Build (`tsc -b && vite build`):** **Exited `0`** (`0` errors)
-- **Frontend Lint (`oxlint`):** **`0` errors** (`14` pre-existing `react(only-export-components)` warnings in unrelated files)
-- **Frontend Vitest (`npm test`):** **`34` test files / `180` tests passed** (`11.37 s`, including `src/features/predictive/predictive.test.tsx` `2/2`)
-- **Real-Browser GPU QA (`http://127.0.0.1:8012`, `1440×900` Light/Dark & `390×844` Mobile):**
-  - Registered `North Predictive RTSP` (`rtsp_gate`), caught and resolved `camera_id` argument swap `HTTP 500` in `routes/predictive.py`, verified pre-stream `GET /api/predictive/analyze?camera_id=...` returns `HTTP 200` with `INSUFFICIENT_DATA`, streamed RTSP footage (`70` observations @ `~12.2 FPS`), verified post-stream `camera_id` and `session_id` forecasts (`HTTP 200`, `27 peds`, `+1.38 /s`, separated `HISTORICAL OBSERVATIONS` vs dashed `EXPERIMENTAL FORECAST (+15s)` chart), verified MOT20/PETS2009 benchmark table & `POST /api/predictive/evaluation/run` (`HTTP 200`), created `predictive_anomaly` alert rule (`HTTP 201`), verified Light/Dark `1440×900` and `390×844` mobile layout with zero horizontal overflow (`data/m912/screenshots/`).
-
----
-
-## 5. Known Limitations
-1. Real ground-truth benchmarks evaluate short-horizon pedestrian count extrapolation only; crowd panic, injury, or incident causality remain unvalidated without human behavioral annotations (`PENDING_INDEPENDENT_HUMAN_ANNOTATIONS`).
-2. Under uncalibrated cameras, density and speed-shift anomaly explanations describe image-space proxies rather than physical metric units (`m/s`, `ped/m^2`).
-3. Causal conformal intervals under-cover during rapid arrivals/departures (`71.4%` empirical PI80 vs nominal `80%`).
+The prediction bands substantially under-cover, and persistence has lower pooled error on these chronological holdouts. The clips validate occupancy extrapolation only. Safety outcomes, behavioral warning validity, and camera transfer beyond the paired clips remain unverified. Uncalibrated motion and density explanations describe image-space proxies. A source with too little contiguous history has insufficient data.

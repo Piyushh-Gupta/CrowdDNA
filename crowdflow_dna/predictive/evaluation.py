@@ -1,345 +1,353 @@
-"""Reproducible leakage-free chronological and cross-sequence forecasting benchmark over MOT20 & PETS2009 GT."""
+"""Measure the deployed forecaster on time-aligned annotated sequences."""
 
 from __future__ import annotations
 
-from collections import defaultdict
 import configparser
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
 import statistics
+from tempfile import NamedTemporaryFile
 import time
+from typing import Literal
 
 import numpy as np
 
-from crowdflow_dna.predictive.forecaster import damped_holt_extrapolate
-from crowdflow_dna.predictive.schemas import (
-    BaselineModelComparison,
-    PredictiveEvaluationReport,
-)
+from crowdflow_dna.predictive.features import extract_features_from_job
+from crowdflow_dna.predictive.forecaster import FORECAST_WINDOW_POINTS, forecast_short_horizon
+from crowdflow_dna.predictive.schemas import BaselineModelComparison, PredictiveEvaluationReport
+
+FORECAST_STEP_S = 5.0
+BENCHMARK_HORIZONS_S = (5.0, 10.0, 15.0, 20.0, 25.0, 30.0)
+DEFAULT_SAMPLE_STRIDE = 3
+_HOLT = "damped_holt_conformal"
+_RIDGE = "ridge_ar_lags"
+_STATISTICAL_MODELS = (_HOLT, "last_value_persistence", "damped_linear_trend")
+_Split = Literal["chronological_holdout", "leave_one_sequence_out"]
+_Input = Literal["ground_truth_counts", "detector_estimates"]
 
 
-def _load_mot_gt_counts(gt_path: Path, *, fps: float, max_frames: int | None = None, step_s: float = 1.0) -> tuple[list[float], list[float]]:
-    """Aggregate official pedestrian counts per sampled timestamp from a ground-truth MOT file."""
-    frame_counts: dict[int, int] = defaultdict(int)
-    min_frame = 10**9
-    max_frame = 0
-    with gt_path.open(encoding="utf-8", errors="replace") as handle:
+@dataclass(frozen=True)
+class AnnotatedSequence:
+    """Pedestrian counts on the dataset's native, one-based frame grid."""
+
+    fps: float
+    counts: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class AlignedDetectorInput:
+    """Explicit local mapping from a retained completed job to a dataset clip."""
+
+    job_path: Path
+    first_gt_frame: int
+
+
+@dataclass(frozen=True)
+class _Series:
+    sequence_id: str
+    input_kind: _Input
+    fps: float
+    stride: int
+    timeline: list[dict]
+    targets: tuple[int, ...]
+
+    def target(self, timestamp_s: float) -> int | None:
+        index = round(timestamp_s * self.fps)
+        return self.targets[index] if 0 <= index < len(self.targets) else None
+
+
+def _annotation_counts(gt_path: Path, *, frames: int | None = None, mot20: bool) -> tuple[int, ...]:
+    occupants: dict[int, set[int]] = defaultdict(set)
+    last_frame = 0
+    with gt_path.open(encoding="utf-8") as handle:
         for line in handle:
             parts = line.strip().split(",")
-            if len(parts) < 7:
+            if not line.strip():
                 continue
-            try:
-                frame_idx = int(parts[0])
-                conf = float(parts[6])
-                cls_id = int(parts[7]) if len(parts) >= 8 and parts[7].lstrip("-").isdigit() else 1
-            except ValueError:
-                continue
-            if conf <= 0:
-                continue
-            if len(parts) >= 8 and cls_id != 1 and cls_id in {2, 7, 8, 12}:
-                continue
-            frame_counts[frame_idx] += 1
-            min_frame = min(min_frame, frame_idx)
-            max_frame = max(max_frame, frame_idx)
-
-    if max_frame < min_frame:
-        return [], []
-    if max_frames is not None:
-        max_frame = min(max_frame, min_frame + max_frames - 1)
-
-    stride = max(1, int(round(fps * step_s)))
-    ts_vals: list[float] = []
-    y_vals: list[float] = []
-    for f in range(min_frame, max_frame + 1, stride):
-        ts_vals.append(round((f - min_frame) / fps, 4))
-        y_vals.append(float(frame_counts.get(f, 0)))
-    return ts_vals, y_vals
+            ordinal, identity = int(parts[0]), int(parts[1])
+            last_frame = max(last_frame, ordinal)
+            if float(parts[6]) > 0 and (not mot20 or int(parts[7]) == 1):
+                occupants[ordinal].add(identity)
+    return tuple(len(occupants.get(i, ())) for i in range(1, (frames or last_frame) + 1))
 
 
-def discover_authentic_sequences(workspace_root: Path | None = None) -> dict[str, tuple[list[float], list[float]]]:
-    """Discover real MOT20 and PETS2009 ground-truth sequences on local disk without downloading."""
+def discover_authentic_sequences(workspace_root: Path | None = None) -> dict[str, AnnotatedSequence]:
+    """Read local native-cadence MOT20 and PETS2009 annotations."""
+
     root = workspace_root or Path.cwd()
-    sequences: dict[str, tuple[list[float], list[float]]] = {}
-
-    mot_candidates = [
-        Path(r"C:\Users\piyus\Downloads\MOT20\MOT20\train"),
-        root / "data" / "raw" / "mot20" / "train",
-    ]
-    for base in mot_candidates:
+    sequences: dict[str, AnnotatedSequence] = {}
+    for base in (root / "data/raw/mot20/train", root.parent / "MOT20/MOT20/train"):
         if not base.is_dir():
             continue
-        for seq_dir in sorted(base.iterdir()):
-            seq_name = seq_dir.name
-            if seq_name in sequences:
+        for seq_dir in sorted(base.glob("MOT20-*")):
+            gt_path, metadata = seq_dir / "gt/gt.txt", seq_dir / "seqinfo.ini"
+            if seq_dir.name in sequences or not gt_path.is_file() or not metadata.is_file():
                 continue
-            gt_path = seq_dir / "gt" / "gt.txt"
-            ini_path = seq_dir / "seqinfo.ini"
-            if gt_path.is_file() and ini_path.is_file():
-                parser = configparser.ConfigParser()
-                parser.read(ini_path, encoding="utf-8")
-                fps = float(parser["Sequence"].get("frameRate", "25")) if "Sequence" in parser else 25.0
-                seq_len = int(parser["Sequence"].get("seqLength", "0")) if "Sequence" in parser else None
-                ts, ys = _load_mot_gt_counts(gt_path, fps=fps, max_frames=seq_len or None, step_s=1.0)
-                if len(ys) >= 16:
-                    sequences[seq_name] = (ts, ys)
+            parser = configparser.ConfigParser()
+            parser.read(metadata, encoding="utf-8")
+            config = parser["Sequence"]
+            counts = _annotation_counts(gt_path, frames=config.getint("seqLength"), mot20=True)
+            if counts:
+                sequences[seq_dir.name] = AnnotatedSequence(config.getfloat("frameRate"), counts)
 
-    pets_gt = root / "data" / "raw" / "pets2009" / "gt" / "gt.txt"
-    if pets_gt.is_file():
-        ts, ys = _load_mot_gt_counts(pets_gt, fps=7.0, step_s=1.0)
-        if len(ys) >= 16:
-            sequences["PETS2009-S2L1"] = (ts, ys)
-
+    pets_gt = root / "data/raw/pets2009/gt/gt.txt"
+    if pets_gt.is_file() and (counts := _annotation_counts(pets_gt, mot20=False)):
+        sequences["PETS2009-S2L1"] = AnnotatedSequence(7.0, counts)
     return sequences
 
 
-def _smape(y_true: list[float], y_pred: list[float]) -> float | None:
-    if not y_true:
-        return None
-    terms: list[float] = []
-    for yt, yp in zip(y_true, y_pred):
-        denom = abs(yt) + abs(yp)
-        terms.append(0.0 if denom < 1e-9 else (200.0 * abs(yt - yp) / denom))
-    return round(statistics.fmean(terms), 2)
+def _ground_truth(sequence_id: str, source: AnnotatedSequence) -> _Series:
+    stride = DEFAULT_SAMPLE_STRIDE
+    rows = [
+        {"source_frame_index": i + 1, "timestamp_s": i / source.fps, "pedestrian_count": source.counts[i]}
+        for i in range(0, len(source.counts), stride)
+    ]
+    return _Series(sequence_id, "ground_truth_counts", source.fps, stride, rows, source.counts)
 
 
-def _ols_damped_pred(ts_hist: list[float], y_hist: list[float], k_steps: int, step_s: float) -> float:
-    tail_t = ts_hist[-min(len(ts_hist), 10) :]
-    tail_y = y_hist[-min(len(y_hist), 10) :]
-    t_end = tail_t[-1]
-    xs = [t - t_end for t in tail_t]
-    mx = statistics.fmean(xs)
-    my = statistics.fmean(tail_y)
-    den = sum((x - mx) ** 2 for x in xs)
-    slope = sum((x - mx) * (y - my) for x, y in zip(xs, tail_y)) / den if den > 1e-9 else 0.0
-    level = my - slope * mx
-    phi = 0.85
-    accum = sum((phi**j) * step_s for j in range(1, k_steps + 1))
-    return max(0.0, level + slope * accum)
+def _detector_estimates(sequence_id: str, source: AnnotatedSequence, pairing: AlignedDetectorInput) -> _Series:
+    raw = json.loads(pairing.job_path.read_bytes())
+    if raw.get("status") != "completed":
+        raise ValueError(f"{sequence_id} requires an explicitly aligned completed inference job.")
+    result = raw["result"]
+    metadata = result["metadata"]
+    fps = float(metadata["fps"])
+    stride = int(metadata["sample_rate"])
+    length = int(metadata["frame_count"])
+    offset = pairing.first_gt_frame - 1
+    rows = result["timeline"]
+    if (not math.isclose(fps, source.fps, rel_tol=1e-6) or stride < 1 or length < 1
+            or offset < 0 or offset + length > len(source.counts) or not rows):
+        raise ValueError(f"{sequence_id} job metadata and dataset alignment disagree.")
+    previous = 0
+    for row in rows:
+        ordinal = row.get("source_frame_index")
+        if not isinstance(ordinal, int) or not previous < ordinal <= length:
+            raise ValueError(f"{sequence_id} requires strictly increasing source frame ordinals.")
+        timestamp = row.get("timestamp_s")
+        if timestamp is None or not math.isclose(float(timestamp), (ordinal - 1) / fps, abs_tol=0.5 / fps):
+            raise ValueError(f"{sequence_id} job timestamps do not align to the native dataset frame grid.")
+        previous = ordinal
+    return _Series(sequence_id, "detector_estimates", fps, stride, rows, source.counts[offset:offset + length])
 
 
-def _fit_ridge_ar(
-    train_sequences: list[tuple[list[float], list[float]]],
-    *,
-    lags: int = 5,
-    k_steps: int = 5,
-    l2: float = 5.0,
-) -> tuple[np.ndarray, float] | None:
-    """Fit a regularized linear autoregressive model on lag differences predicting delta y_{t+k} - y_t."""
-    X_rows: list[list[float]] = []
-    y_targets: list[float] = []
-    for _, ys in train_sequences:
-        if len(ys) <= lags + k_steps:
-            continue
-        for idx in range(lags, len(ys) - k_steps):
-            y_cur = ys[idx]
-            diffs = [ys[idx - j] - ys[idx - j - 1] for j in range(lags)]
-            slope_recent = (ys[idx] - ys[idx - lags + 1]) / max(1, lags - 1)
-            X_rows.append([1.0, *diffs, slope_recent])
-            y_targets.append(ys[idx + k_steps] - y_cur)
-    if len(X_rows) < 20:
-        return None
-    X = np.asarray(X_rows, dtype=np.float64)
-    y = np.asarray(y_targets, dtype=np.float64)
-    reg = np.eye(X.shape[1], dtype=np.float64) * l2
-    reg[0, 0] = 0.0  # Do not penalize intercept
-    weights = np.linalg.solve(X.T @ X + reg, X.T @ y)
-    # Estimate training residual std for empirical prediction interval
-    res = np.abs(y - X @ weights)
-    q80 = float(np.quantile(res, 0.80))
-    return weights, max(1.0, q80)
+@dataclass
+class _Scores:
+    error: list[float] = field(default_factory=list)
+    smape: list[float] = field(default_factory=list)
+    coverage80: list[bool] = field(default_factory=list)
+    coverage95: list[bool] = field(default_factory=list)
+
+    def add(self, actual: float, estimate: float, bounds: tuple[float, float, float, float] | None = None) -> None:
+        difference = abs(actual - estimate)
+        self.error.append(difference)
+        self.smape.append(200.0 * difference / (actual + estimate) if actual + estimate else 0.0)
+        if bounds is not None:
+            lower80, upper80, lower95, upper95 = bounds
+            self.coverage80.append(lower80 <= actual <= upper80)
+            self.coverage95.append(lower95 <= actual <= upper95)
+
+    def measurements(self) -> dict[str, float | int | None]:
+        return {
+            "n_samples": len(self.error),
+            "mae": round(statistics.fmean(self.error), 3) if self.error else None,
+            "rmse": round(math.sqrt(statistics.fmean(e * e for e in self.error)), 3) if self.error else None,
+            "smape_pct": round(statistics.fmean(self.smape), 2) if self.smape else None,
+            "pi80_coverage_pct": round(100 * statistics.fmean(self.coverage80), 1) if self.coverage80 else None,
+            "pi95_coverage_pct": round(100 * statistics.fmean(self.coverage95), 1) if self.coverage95 else None,
+        }
 
 
-def _score_model_on_series(
-    model_name: str,
-    split_kind: str,
-    sequence_id: str,
-    ts_vals: list[float],
-    y_vals: list[float],
-    *,
-    horizon_s: float,
-    step_s: float = 1.0,
-    min_train_fraction: float = 0.5,
-    ridge_model: tuple[np.ndarray, float] | None = None,
-) -> BaselineModelComparison:
-    k_steps = max(1, int(round(horizon_s / step_s)))
-    start_idx = max(10, int(len(y_vals) * min_train_fraction))
-    end_idx = len(y_vals) - k_steps
-    if end_idx <= start_idx:
-        return BaselineModelComparison(
-            model_name=model_name,
-            split_kind=split_kind,  # type: ignore[arg-type]
-            sequence_id=sequence_id,
-            horizon_s=horizon_s,
-            n_samples=0,
-            mae=None,
-            rmse=None,
-            smape_pct=None,
-            pi80_coverage_pct=None,
-            pi95_coverage_pct=None,
+def _lag_vector(occupancy: Sequence[float]) -> list[float]:
+    return [1.0, *(b - a for a, b in zip(occupancy[-6:-1], occupancy[-5:]))]
+
+
+def _ridge_examples(series: _Series, horizon: float) -> tuple[list[list[float]], list[float]]:
+    features: list[list[float]] = []
+    targets: list[float] = []
+    counts = [float(row["pedestrian_count"]) for row in series.timeline]
+    for index in range(5, len(counts)):
+        target = series.target(float(series.timeline[index]["timestamp_s"]) + horizon)
+        if target is None:
+            break
+        features.append(_lag_vector(counts[index - 5:index + 1]))
+        targets.append(target - counts[index])
+    return features, targets
+
+
+def _leave_one_out_models(
+    series: list[_Series], horizons_s: tuple[float, ...],
+) -> dict[tuple[str, float], np.ndarray]:
+    models: dict[tuple[str, float], np.ndarray] = {}
+    for horizon in horizons_s:
+        training = {item.sequence_id: _ridge_examples(item, horizon) for item in series}
+        for held_out in training:
+            x_rows: list[list[float]] = []
+            targets: list[float] = []
+            for other, (rows, outcome) in training.items():
+                if other != held_out:
+                    x_rows.extend(rows)
+                    targets.extend(outcome)
+            if len(targets) < 20:
+                continue
+            x = np.asarray(x_rows)
+            penalty = np.eye(x.shape[1]) * 5.0
+            penalty[0, 0] = 0.0
+            models[held_out, horizon] = np.linalg.solve(x.T @ x + penalty, x.T @ np.asarray(targets))
+    return models
+
+
+def _evaluate(
+    series: _Series, horizons_s: tuple[float, ...], ridge_models: Mapping[tuple[str, float], np.ndarray],
+    *, cross_sequence: bool,
+) -> tuple[list[BaselineModelComparison], dict[str, _Scores], int]:
+    eligible_splits: list[_Split] = ["chronological_holdout"]
+    if cross_sequence:
+        eligible_splits.append("leave_one_sequence_out")
+    scores = {
+        (split, horizon, model): _Scores()
+        for split in eligible_splits
+        for horizon in horizons_s
+        for model in (
+            (*_STATISTICAL_MODELS, _RIDGE)
+            if split == "leave_one_sequence_out" and series.input_kind == "ground_truth_counts"
+            else _STATISTICAL_MODELS
         )
+    }
+    chronological: dict[str, _Scores] = defaultdict(_Scores)
+    windows = 0
+    interval_method: str | None = None
+    cutoff = len(series.targets) / (2 * series.fps)
 
-    y_true: list[float] = []
-    y_pred: list[float] = []
-    cov80_hits = 0
-    cov95_hits = 0
-    prior_errors: list[float] = []
+    for index, origin in enumerate(series.timeline):
+        timestamp = float(origin["timestamp_s"])
+        splits: list[_Split] = []
+        if timestamp >= cutoff:
+            splits.append("chronological_holdout")
+        if cross_sequence:
+            splits.append("leave_one_sequence_out")
+        if not splits or series.target(timestamp + min(horizons_s)) is None:
+            continue
+        # Include only observations knowable at issue time. The extra row preserves
+        # boundary detection at the start of the deployed forecaster's bounded window.
+        history = series.timeline[max(0, index - FORECAST_WINDOW_POINTS):index + 1]
+        features, _, _ = extract_features_from_job(history, fps=series.fps, sampling_step=series.stride)
+        forecast = forecast_short_horizon(features, horizon_s=max(horizons_s), step_s=FORECAST_STEP_S)
+        if not forecast.points or forecast.origin_timestamp_s is None:
+            continue
+        if abs(forecast.origin_timestamp_s - timestamp) > 0.0001:
+            continue
+        interval_method = forecast.interval_method
+        for point in forecast.points:
+            if point.horizon_s not in horizons_s:
+                continue
+            actual = series.target(point.target_timestamp_s)
+            if actual is None:
+                continue
+            windows += 1
+            bounds = (point.lower_80, point.upper_80, point.lower_95, point.upper_95)
+            for split in splits:
+                estimates = {
+                    _HOLT: point.predicted_occupancy,
+                    "last_value_persistence": point.persistence_baseline,
+                    "damped_linear_trend": point.damped_trend_baseline,
+                }
+                if split == "leave_one_sequence_out" and series.input_kind == "ground_truth_counts":
+                    weights = ridge_models.get((series.sequence_id, point.horizon_s))
+                    if weights is not None:
+                        history_counts = [row.occupancy for row in features[-6:]]
+                        estimates[_RIDGE] = max(0.0, history_counts[-1] + float(_lag_vector(history_counts) @ weights))
+                for name, estimate in estimates.items():
+                    band = bounds if name == _HOLT else None
+                    key = split, point.horizon_s, name
+                    scores[key].add(actual, estimate, band)
+                    if series.input_kind == "ground_truth_counts" and split == "chronological_holdout":
+                        chronological[name].add(actual, estimate, band)
 
-    for idx in range(start_idx, end_idx):
-        hist_t = ts_vals[: idx + 1]
-        hist_y = y_vals[: idx + 1]
-        target = y_vals[idx + k_steps]
-
-        if model_name == "last_value_persistence":
-            pred = max(0.0, hist_y[-1])
-        elif model_name == "damped_linear_trend":
-            pred = _ols_damped_pred(hist_t, hist_y, k_steps, step_s)
-        elif model_name == "damped_holt_conformal":
-            preds, _, _ = damped_holt_extrapolate(hist_t, hist_y, horizon_steps=k_steps, step_s=step_s)
-            pred = preds[-1]
-        elif model_name == "ridge_ar_lags" and ridge_model is not None:
-            weights, _ = ridge_model
-            lags = 5
-            diffs = [hist_y[-1 - j] - hist_y[-2 - j] for j in range(lags)]
-            slope_recent = (hist_y[-1] - hist_y[-lags]) / max(1, lags - 1)
-            feat = np.asarray([1.0, *diffs, slope_recent], dtype=np.float64)
-            pred = max(0.0, hist_y[-1] + float(feat @ weights))
-        else:
-            pred = max(0.0, hist_y[-1])
-
-        # Causal conformal width estimated strictly from earlier residuals in the held-out stream
-        if len(prior_errors) >= 5:
-            s_err = sorted(prior_errors)
-            w80 = s_err[min(len(s_err) - 1, int(0.80 * (len(s_err) - 1)))]
-            w95 = s_err[min(len(s_err) - 1, int(0.95 * (len(s_err) - 1)))]
-        else:
-            w80 = max(2.0, 0.15 * max(hist_y[-1], 1.0))
-            w95 = max(3.5, 0.25 * max(hist_y[-1], 1.0))
-
-        if target >= max(0.0, pred - w80) and target <= pred + w80:
-            cov80_hits += 1
-        if target >= max(0.0, pred - w95) and target <= pred + w95:
-            cov95_hits += 1
-
-        # Record realized error only AFTER horizon k_steps would have elapsed in online order
-        y_true.append(target)
-        y_pred.append(pred)
-        if idx - start_idx >= k_steps:
-            lag_idx = idx - k_steps - start_idx
-            prior_errors.append(abs(y_true[lag_idx] - y_pred[lag_idx]))
-
-    n = len(y_true)
-    abs_errs = [abs(a - b) for a, b in zip(y_true, y_pred)]
-    sq_errs = [(a - b) ** 2 for a, b in zip(y_true, y_pred)]
-    return BaselineModelComparison(
-        model_name=model_name,
-        split_kind=split_kind,  # type: ignore[arg-type]
-        sequence_id=sequence_id,
-        horizon_s=horizon_s,
-        n_samples=n,
-        mae=round(statistics.fmean(abs_errs), 3),
-        rmse=round(math.sqrt(statistics.fmean(sq_errs)), 3),
-        smape_pct=_smape(y_true, y_pred),
-        pi80_coverage_pct=round(100.0 * cov80_hits / n, 1),
-        pi95_coverage_pct=round(100.0 * cov95_hits / n, 1),
-    )
+    results = [
+        BaselineModelComparison(
+            model_name=name, split_kind=split, sequence_id=series.sequence_id, horizon_s=horizon,
+            input_kind=series.input_kind, observation_sample_stride=series.stride, observation_fps=series.fps,
+            interval_method=interval_method if name == _HOLT and metric.error else None,
+            **metric.measurements(),
+        )
+        for (split, horizon, name), metric in sorted(scores.items())
+    ]
+    return results, chronological, windows
 
 
 def run_predictive_benchmark(
     *,
     workspace_root: Path | None = None,
     output_path: Path | None = None,
-    horizons_s: tuple[float, ...] = (5.0, 10.0, 15.0),
+    horizons_s: tuple[float, ...] = BENCHMARK_HORIZONS_S,
+    detector_inputs: Mapping[str, AlignedDetectorInput] | None = None,
 ) -> PredictiveEvaluationReport:
-    """Run reproducible chronological holdout & leave-one-sequence-out benchmarks on real GT data."""
-    sequences = discover_authentic_sequences(workspace_root)
+    """Score runtime forecasts and interval coverage against native annotated frames."""
+
+    if not horizons_s or not set(horizons_s) <= set(BENCHMARK_HORIZONS_S):
+        raise ValueError("Benchmark horizons must be selected from 5, 10, 15, 20, 25, and 30 seconds.")
+    annotations = discover_authentic_sequences(workspace_root)
+    ground_truth = [_ground_truth(name, source) for name, source in sorted(annotations.items())]
+    paired: list[_Series] = []
+    for name, pairing in sorted((detector_inputs or {}).items()):
+        if name not in annotations:
+            raise ValueError(f"Annotations unavailable for paired input {name}.")
+        paired.append(_detector_estimates(name, annotations[name], pairing))
+    ridge = _leave_one_out_models(ground_truth, horizons_s)
     results: list[BaselineModelComparison] = []
-    step_s = 1.0
-
-    # 1. Within-sequence chronological 50%/50% holdout for statistical baselines
-    for seq_id, (ts_vals, y_vals) in sorted(sequences.items()):
-        for h_s in horizons_s:
-            for model in ("last_value_persistence", "damped_linear_trend", "damped_holt_conformal"):
-                row = _score_model_on_series(
-                    model,
-                    "chronological_holdout",
-                    seq_id,
-                    ts_vals,
-                    y_vals,
-                    horizon_s=h_s,
-                    step_s=step_s,
-                )
-                if row.n_samples > 0:
-                    results.append(row)
-
-    # 2. Cross-sequence Leave-One-Sequence-Out (LOSO) evaluation comparing ML Ridge AR lags vs baselines
-    seq_items = sorted(sequences.items())
-    if len(seq_items) >= 2:
-        for seq_id, (ts_vals, y_vals) in seq_items:
-            train_others = [pair for sid, pair in seq_items if sid != seq_id]
-            for h_s in horizons_s:
-                k_steps = max(1, int(round(h_s / step_s)))
-                ridge = _fit_ridge_ar(train_others, lags=5, k_steps=k_steps)
-                if ridge is not None:
-                    row = _score_model_on_series(
-                        "ridge_ar_lags",
-                        "leave_one_sequence_out",
-                        seq_id,
-                        ts_vals,
-                        y_vals,
-                        horizon_s=h_s,
-                        step_s=step_s,
-                        ridge_model=ridge,
-                    )
-                    if row.n_samples > 0:
-                        results.append(row)
-
-    # Aggregate weighted averages across sequences per model
-    by_model: dict[str, list[BaselineModelComparison]] = defaultdict(list)
-    for row in results:
-        by_model[row.model_name].append(row)
-
-    aggregate: dict[str, dict[str, float | int | None]] = {}
-    for m_name, rows in sorted(by_model.items()):
-        tot_n = sum(r.n_samples for r in rows)
-        if tot_n == 0:
-            continue
-        aggregate[m_name] = {
-            "total_samples": tot_n,
-            "mean_mae": round(sum((r.mae or 0.0) * r.n_samples for r in rows) / tot_n, 3),
-            "mean_rmse": round(sum((r.rmse or 0.0) * r.n_samples for r in rows) / tot_n, 3),
-            "mean_smape_pct": round(sum((r.smape_pct or 0.0) * r.n_samples for r in rows) / tot_n, 2),
-            "mean_pi80_coverage_pct": round(
-                sum((r.pi80_coverage_pct or 0.0) * r.n_samples for r in rows) / tot_n, 1
-            ),
-            "mean_pi95_coverage_pct": round(
-                sum((r.pi95_coverage_pct or 0.0) * r.n_samples for r in rows) / tot_n, 1
-            ),
-        }
+    windows = 0
+    aggregate: dict[str, _Scores] = defaultdict(_Scores)
+    for series in ground_truth + paired:
+        rows, chronological, n_windows = _evaluate(series, horizons_s, ridge, cross_sequence=len(ground_truth) >= 2)
+        results.extend(rows)
+        windows += n_windows
+        for name, metrics in chronological.items():
+            total = aggregate[name]
+            total.error.extend(metrics.error)
+            total.smape.extend(metrics.smape)
+            total.coverage80.extend(metrics.coverage80)
+            total.coverage95.extend(metrics.coverage95)
 
     report = PredictiveEvaluationReport(
+        methodology_version="deployed_native_cadence_v1",
         generated_at=time.time(),
-        ground_truth_sources=sorted(sequences.keys()),
-        step_s=step_s,
-        horizons_s=list(horizons_s),
-        total_evaluation_windows=sum(r.n_samples for r in results),
+        ground_truth_sources=sorted(annotations),
+        detector_estimate_sources=[item.sequence_id for item in paired],
+        step_s=FORECAST_STEP_S,
+        horizons_s=sorted(set(horizons_s)),
+        total_evaluation_windows=windows,
         methodology_notes=[
-            "Evaluated exclusively on authentic MOT20 and PETS2009 pedestrian ground-truth trajectories sampled at 1.0 Hz.",
-            "Chronological holdout uses the trailing 50% of each sequence as strict future evaluation windows with causal online conformal residual intervals.",
-            "Leave-one-sequence-out (LOSO) trains the Ridge autoregressive lag model strictly on held-in sequences and evaluates on the unseen target sequence.",
-            "No synthetic risk labels or circular threshold-derived labels are used.",
+            "Originate forecasts at every supported native analyzed frame, using the job feature adapter and deployed history, forecast, and interval code. Ground truth uses the default stride of three source frames. Paired jobs retain their recorded cadence.",
+            "Chronological scores use origins in the latter half of each clip. Cross-sequence scores use each unseen sequence after local causal warm-up. Ridge fits exclusively to the other annotated sequences and is scored on ground-truth inputs. The deployed statistical forecast has no cross-sequence training.",
+            "Targets are independent annotation counts at the corresponding native source frame. A window counts once per sequence, input kind, origin, and forecast horizon. The aggregate table pools only chronological ground-truth scores, including squared errors before computing RMSE.",
         ],
         limitations=[
-            "Ground-truth sequences validate count-horizon forecasting accuracy only; real-world panic, injury, and behavioral warning validity remain unverified without external human annotations.",
-            "Existing GNN/TCN/XGBoost classifiers output experimental categorical flow regimes tied to unvalidated Fruin thresholds and are not repurposed as validated predictors.",
+            "Ground-truth counts isolate forecast error. Paired detector timelines include inference error and require verified alignment to the annotated clip. Unavailable paired evidence produces no detector-estimate scores.",
+            "The deployed bounds are nominal levels from an empirical residual heuristic. Coverage is measured on held-out outcomes. Persistence, trend and Ridge comparison rows have no deployed bounds.",
+            "Rows with zero samples have insufficient eligible history or targets for that sequence, split and horizon.",
+            "These offline clips evaluate occupancy extrapolation. Behavioral warning and safety validity remain unverified.",
         ],
-        aggregate_by_model=aggregate,
+        aggregate_by_model={
+            name: {
+                ("total_samples" if key == "n_samples" else f"mean_{key}"): value
+                for key, value in scores.measurements().items()
+            }
+            for name, scores in sorted(aggregate.items())
+        },
         results=results,
     )
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(report.model_dump(mode="json"), indent=2),
-            encoding="utf-8",
-        )
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_path.parent, delete=False) as handle:
+            temp_path = Path(handle.name)
+            handle.write(report.model_dump_json(indent=2))
+        try:
+            temp_path.replace(output_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
     return report

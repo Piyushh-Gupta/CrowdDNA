@@ -86,6 +86,8 @@ class AlertRuleCreate(BaseModel):
             raise ValueError("Event-scoped alert rule requires venue_id and event_id.")
         if self.metric_kind == "zone_occupancy" and self.zone_id is None:
             raise ValueError("Zone occupancy rules require zone_id.")
+        if self.metric_kind == "predictive_anomaly" and (self.zone_id is not None or self.zone_name):
+            raise ValueError("Predictive anomaly alerts support scene-wide observations only.")
         if self.metric_kind in {"experimental_indicator", "predictive_anomaly"}:
             if self.operator != "state_in":
                 raise ValueError("Experimental or predictive indicator rules must use operator 'state_in'.")

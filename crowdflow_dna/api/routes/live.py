@@ -273,26 +273,15 @@ def _allocate_session_locked(
             check_storage((reserved + 1) * 256 * 1024**2)
         except StorageLimitError as error:
             raise HTTPException(507, str(error)) from None
-    predictive_buffer: deque[dict[str, Any]] = deque(maxlen=60)
+    predictive_alerts_enabled = settings.sampling == "fixed" and settings.experimental_notifications
 
     def _alert_sink(row: dict[str, Any], _counters: dict[str, Any]) -> None:
         try:
-            if row.get("valid") is True and row.get("fresh") is True and row.get("captured_at") is not None:
-                predictive_buffer.append(
-                    {
-                        "timestamp_s": row.get("timestamp_s"),
-                        "valid": row.get("valid"),
-                        "fresh": row.get("fresh"),
-                        "estimated_count": row.get("estimated_count"),
-                        "active_tracks": row.get("active_tracks"),
-                        "pedestrian_count": row.get("pedestrian_count"),
-                        "observed_interval_s": row.get("observed_interval_s"),
-                        "window": row.get("window"),
-                        "physical_density_m2": row.get("physical_density_m2"),
-                    }
-                )
+            observations = item.retain_predictive_observation(row)
             store_ref = security_store()
             rules = store_ref.alerts.list_enabled_rules()
+            if not predictive_alerts_enabled:
+                rules = [rule for rule in rules if rule.get("metric_kind") != "predictive_anomaly"]
             if not rules:
                 return
             venue_ids, floor_ids, event_ids = store_ref.alerts.camera_context(camera_id, item.id)
@@ -306,12 +295,18 @@ def _allocate_session_locked(
                     }
             calibrated = bool(item._metadata.get("calibration") == "PHYSICAL")
             eval_row = row
-            if any(str(r.get("metric_kind")) == "predictive_anomaly" for r in rules):
-                feats, _, _ = extract_features_from_live_rows(list(predictive_buffer), calibrated=calibrated)
-                if len(feats) >= 8:
-                    anoms = detect_temporal_anomalies(feats, artifact_id=item.id, persistence_s=1.0, calibrated=calibrated)
-                    latest_ts = feats[-1].timestamp_s
-                    active_anom = next((a for a in anoms if latest_ts - a.end_timestamp_s <= 2.0), None)
+            if any(
+                r.get("metric_kind") == "predictive_anomaly" and not (r.get("zone_id") or r.get("zone_name"))
+                for r in rules
+            ):
+                features, _, _ = extract_features_from_live_rows(observations, calibrated=calibrated)
+                first = next((i for i in reversed(range(len(features))) if features[i].gap_before), 0)
+                segment = features[first:]
+                if len(segment) >= 8 and not segment[-1].continuity_ended:
+                    anoms = detect_temporal_anomalies(
+                        segment, artifact_id=item.id, persistence_s=1.0, calibrated=calibrated,
+                    )
+                    active_anom = next((a for a in anoms if a.end_timestamp_s == segment[-1].timestamp_s), None)
                     eval_row = {
                         **row,
                         "predictive_state": ("CRITICAL" if active_anom.severity == "critical" else "HIGH")
@@ -618,8 +613,8 @@ async def snapshots(socket: WebSocket, session_id: UUID) -> None:
         _release_ws(sid)
 
 
-def _iter_observations_jsonl(path: Path) -> Iterator[dict[str, Any]]:
-    """Yield parsed JSON object rows from observations.jsonl, skipping blank or crash-truncated lines."""
+def _iter_observations_jsonl(path: Path, *, include_invalid: bool = False) -> Iterator[dict[str, Any]]:
+    """Yield parsed rows and optionally mark malformed records as continuity breaks."""
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             stripped = line.strip()
@@ -628,9 +623,11 @@ def _iter_observations_jsonl(path: Path) -> Iterator[dict[str, Any]]:
             try:
                 parsed = json.loads(stripped)
             except ValueError:
-                continue
+                parsed = None
             if isinstance(parsed, dict):
                 yield parsed
+            elif include_invalid:
+                yield {"valid": False}
 
 
 def _stream_record(path: Path, operations: dict[str, Any]) -> Iterator[str]:

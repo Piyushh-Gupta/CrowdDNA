@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../../api/client';
@@ -29,12 +29,14 @@ function renderWithAuth(ui: React.ReactNode, initialEntries = ['/analytics?view=
 }
 
 const sampleEval: PredictiveEvaluationReport = {
+  methodology_version: 'deployed_native_cadence_v1',
   generated_at: 1_760_000_000,
   ground_truth_sources: ['MOT20-01', 'MOT20-02', 'PETS2009-S2L1'],
-  step_s: 1.0,
+  detector_estimate_sources: [],
+  step_s: 5.0,
   horizons_s: [5.0, 10.0, 15.0],
   total_evaluation_windows: 960,
-  methodology_notes: ['Chronological 50% holdout evaluated at 1 Hz.'],
+  methodology_notes: ['Chronological holdout evaluated at deployment cadence.'],
   limitations: ['Validates short-horizon pedestrian count extrapolation only.'],
   aggregate_by_model: {
     damped_holt_conformal: {
@@ -54,11 +56,27 @@ const sampleEval: PredictiveEvaluationReport = {
       mean_pi95_coverage_pct: 84.4,
     },
   },
-  results: [],
+  results: [{
+    model_name: 'damped_holt_conformal',
+    split_kind: 'chronological_holdout',
+    input_kind: 'ground_truth_counts',
+    observation_fps: 25,
+    observation_sample_stride: 3,
+    interval_method: 'walk_forward_conformal_quantile_sqrt_h',
+    sequence_id: 'MOT20-01',
+    horizon_s: 5,
+    n_samples: 20,
+    mae: 3.2,
+    rmse: 4.6,
+    smape_pct: 5.2,
+    pi80_coverage_pct: 71.4,
+    pi95_coverage_pct: 83.8,
+  }],
 };
 
 const sampleAnalysis: PredictiveAnalysisResponse = {
   source_kind: 'job',
+  evidence_kind: 'job',
   artifact_id: 'job-1',
   camera_id: null,
   zone_id: null,
@@ -223,7 +241,9 @@ describe('M9.12 Predictive Intelligence & Anomaly UI', () => {
     expect(screen.getByText('HISTORICAL OBSERVATIONS')).toBeInTheDocument();
     expect(screen.getByText('EXPERIMENTAL FORECAST (+15s)')).toBeInTheDocument();
     expect(screen.getByText(/Observed occupancy reached 28.0/i)).toBeInTheDocument();
-    expect(screen.getByText('damped_holt_conformal')).toBeInTheDocument();
+    expect(screen.getByText('Historical upload observations')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Results by dataset, horizon, input and split'));
+    expect(screen.getByText('Ground-truth counts')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Re-run benchmark/i })).toBeInTheDocument();
   });
 
@@ -266,5 +286,48 @@ describe('M9.12 Predictive Intelligence & Anomaly UI', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('predictive-analytics-panel')).not.toBeInTheDocument(),
     );
+  });
+
+  it('clears obsolete analysis at selection time and discards a delayed response from another source', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/auth/session')) return makeAccount('operator') as never;
+      if (url.startsWith('/api/live/sessions')) return [] as never;
+      if (url.startsWith('/api/cameras')) return { cameras: [{ id: 'camera-1', display_name: 'Plaza entrance' }] } as never;
+      return [] as never;
+    });
+    vi.spyOn(apiClient, 'listJobs').mockResolvedValue(['job-1', 'job-delayed'].map((job_id) => ({
+      job_id,
+      status: 'completed',
+    }) as never));
+    vi.spyOn(predApi, 'getPredictiveEvaluation').mockResolvedValue(sampleEval);
+    let resolveOld!: (value: PredictiveAnalysisResponse) => void;
+    let resolveCamera!: (value: PredictiveAnalysisResponse) => void;
+    const oldResponse = new Promise<PredictiveAnalysisResponse>((resolve) => { resolveOld = resolve; });
+    const cameraResponse = new Promise<PredictiveAnalysisResponse>((resolve) => { resolveCamera = resolve; });
+    const analyze = vi.spyOn(predApi, 'analyzePredictive').mockImplementation(({ job_id }) => {
+      if (job_id === 'job-delayed') return oldResponse;
+      return job_id === 'job-1' ? Promise.resolve(sampleAnalysis) : cameraResponse;
+    });
+
+    renderWithAuth(<PredictiveAnalyticsPanel />);
+    expect(await screen.findByText('28 peds')).toBeInTheDocument();
+    const selector = screen.getByRole('combobox', { name: 'Observation artifact' });
+    fireEvent.change(selector, { target: { value: 'job:job-delayed' } });
+    expect(screen.queryByText('28 peds')).not.toBeInTheDocument();
+    await waitFor(() => expect(analyze).toHaveBeenCalledWith(expect.objectContaining({ job_id: 'job-delayed' }), expect.anything()));
+    fireEvent.change(selector, { target: { value: 'camera:camera-1' } });
+
+    await act(async () => resolveCamera({
+      ...sampleAnalysis,
+      source_kind: 'live',
+      evidence_kind: 'stale',
+      forecast: { ...sampleAnalysis.forecast, status: 'UNAVAILABLE', unavailable_reason: 'Live observations have expired.' },
+    }));
+    expect(await screen.findByText('Stale observations')).toBeInTheDocument();
+    expect(screen.queryByText('EXPERIMENTAL FORECAST (+15s)')).not.toBeInTheDocument();
+    await act(async () => resolveOld({ ...sampleAnalysis, artifact_id: 'job-delayed' }));
+    expect(screen.getByText('Stale observations')).toBeInTheDocument();
+    expect(screen.queryByText('Historical upload observations')).not.toBeInTheDocument();
+    expect(analyze.mock.calls.find(([query]) => query.job_id === 'job-delayed')?.[1]?.aborted).toBe(true);
   });
 });

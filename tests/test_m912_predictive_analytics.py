@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 from typing import Iterator
+from uuid import UUID
 
 import cv2
 import numpy as np
@@ -160,14 +161,20 @@ def predictive_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
     monkeypatch.setenv("CROWDDNA_FLOORPLAN_DIR", str(tmp_path / "floorplans"))
     monkeypatch.setenv("CROWDDNA_LIVE_REPLAY_ROOT", str(replay_root))
     monkeypatch.setenv("CROWDDNA_LIVE_RECORDING_ROOT", str(live_root))
-    monkeypatch.setenv("CROWDDNA_JOBS_ROOT", str(tmp_path / "jobs"))
+    monkeypatch.setenv("CROWDDNA_JOBS_DIR", str(tmp_path / "jobs"))
     monkeypatch.setenv("CROWDDNA_LIVE_NETWORKS", "127.0.0.1/32")
 
     import crowdflow_dna.api.app as app_mod
     import crowdflow_dna.api.routes.live as live_mod
+    import crowdflow_dna.api.routes.predictive as predictive_mod
     import crowdflow_dna.api.security as sec_mod
     import crowdflow_dna.live.admission as adm_mod
     import crowdflow_dna.live.session as sess_mod
+
+    # A legacy report with a valid timestamp must never be served as current evaluation.
+    cache = tmp_path / "predictive_eval.json"
+    cache.write_text(json.dumps({"generated_at": 1_760_000_000.0, "methodology_version": "legacy"}), encoding="utf-8")
+    monkeypatch.setattr(predictive_mod, "_EVAL_CACHE_PATH", cache)
 
     sec_mod._store_at.cache_clear()
     store = sec_mod.security_store()
@@ -234,10 +241,27 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
     res = client.get(f"/api/predictive/analyze?session_id={sess_id}&horizon_s=15&step_s=5")
     assert res.status_code == 200, res.text
     body = res.json()
+    assert body["evidence_kind"] == "recording"
     assert body["experimental_notice"] == PREDICTIVE_DISCLAIMER
     assert body["forecast"]["status"] == "EXPERIMENTAL"
     assert len(body["forecast"]["points"]) == 3
     assert any(a["kind"] == "occupancy_surge" for a in body["anomalies"])
+
+    obs_path = rec_dir / "observations.jsonl"
+    with obs_path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"timestamp_s": 25.0, "valid": False, "fresh": True}) + "\n")
+    cutoff = client.get(f"/api/predictive/analyze?session_id={sess_id}").json()
+    assert cutoff["evidence_kind"] == "recording"
+    assert cutoff["forecast"]["points"] == []
+    assert cutoff["historical_summary"]["latest_rate_of_change_per_s"] is None
+    obs_path.write_text("\n".join(obs_lines) + "\n", encoding="utf-8")
+
+    unrecorded = str(UUID(int=42))
+    sec_mod.security_store().claim("live", unrecorded, "operator-a")
+    unavailable = client.get(f"/api/predictive/analyze?session_id={unrecorded}")
+    assert unavailable.status_code == 200
+    assert unavailable.json()["evidence_kind"] == "unavailable"
+    assert unavailable.json()["history"] == []
 
     # Operator-A also queries by camera_id (before session -> unavailable empty state 200; linked -> forecast 200)
     admin_csrf = _login(client, "admin-m912")
@@ -251,6 +275,7 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
     _login(client, "operator-a")
     unlinked_res = client.get(f"/api/predictive/analyze?camera_id={cam_unlinked['id']}")
     assert unlinked_res.status_code == 200
+    assert unlinked_res.json()["evidence_kind"] == "unavailable"
     assert unlinked_res.json()["forecast"]["status"] == "INSUFFICIENT_DATA"
 
     sec_mod.security_store().cameras.record_session_state(cam_unlinked["id"], session_id=sess_id)
@@ -267,6 +292,7 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
     viewer_csrf = _login(client, "viewer-a")
     eval_res = client.get("/api/predictive/evaluation")
     assert eval_res.status_code == 200
+    assert eval_res.json()["methodology_version"] == "deployed_native_cadence_v1"
     assert "methodology_notes" in eval_res.json()
     assert client.post("/api/predictive/evaluation/run", headers=viewer_csrf).status_code == 403
 
@@ -279,34 +305,59 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
     ).json()
 
     op_a_csrf = _login(client, "operator-a")
-    rule = client.post(
+    zone_rule = client.post(
         "/api/alerts/rules",
         headers=op_a_csrf,
         json={
-            "name": "Predictive Surge Proxy",
+            "name": "Unsupported zone forecast",
             "scope_kind": "camera",
             "camera_id": cam["id"],
+            "zone_id": str(UUID(int=1)),
             "metric_kind": "predictive_anomaly",
             "operator": "state_in",
-            "threshold_states": ["HIGH", "CRITICAL"],
-            "persistence_s": 0.0,
-            "severity": "warning",
+            "threshold_states": ["HIGH"],
         },
-    ).json()
+    )
+    assert zone_rule.status_code == 422
+    payload = {
+        "name": "Predictive Surge Proxy",
+        "scope_kind": "camera",
+        "camera_id": cam["id"],
+        "metric_kind": "predictive_anomaly",
+        "operator": "state_in",
+        "threshold_states": ["HIGH", "CRITICAL"],
+        "persistence_s": 0.0,
+        "severity": "warning",
+    }
+    rule = client.post("/api/alerts/rules", headers=op_a_csrf, json=payload).json()
     assert rule["experimental_notice"] is not None
+    update = client.patch(
+        f"/api/alerts/rules/{rule['id']}",
+        headers=op_a_csrf,
+        json={"zone_id": str(UUID(int=1))},
+    )
+    assert update.status_code in {409, 422}
 
-    try:
-        src = live_mod._source(replay_id)
+    legacy_rule = client.post(
+        "/api/alerts/rules", headers=op_a_csrf,
+        json={**payload, "name": "Legacy zone predictive rule"},
+    ).json()
+    with sec_mod.security_store().alerts._connect() as db:
+        db.execute("UPDATE alert_rules SET zone_name=? WHERE id=?", ("Legacy zone", legacy_rule["id"]))
+
+    src = live_mod._source(replay_id)
+
+    def emit_surge(config: SessionConfig) -> None:
         with live_mod._lock:
             sess = live_mod._allocate_session_locked(
-                SessionConfig(source_id=replay_id),
+                config,
                 src,
                 owner_username="operator-a",
                 actor_username="operator-a",
                 camera_id=cam["id"],
             )
         assert sess._observation_sink is not None
-        now = time.time()
+        now = time.time() - 18
         for t in range(18):
             occ = 6 if t < 13 else 30
             sess._observation_sink(
@@ -318,12 +369,22 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
                     "estimated_count": occ,
                     "active_tracks": occ,
                     "pedestrian_count": occ,
-                    "source_frame_index": t + 1,
+                    "source_frame_index": t * config.interval + 1,
+                    "sampling_step": config.interval,
                 },
                 {},
             )
+
+    try:
+        emit_surge(SessionConfig(source_id=replay_id))
+        assert client.get("/api/alerts/incidents").json()["total"] == 0
+        emit_surge(SessionConfig(source_id=replay_id, sampling="adaptive"))
+        assert client.get("/api/alerts/incidents").json()["total"] == 0
+        emit_surge(SessionConfig(source_id=replay_id, experimental_notifications=True))
         listed = client.get("/api/alerts/incidents").json()
-        assert listed["total"] >= 1
+        assert listed["total"] == 1
+        assert listed["items"][0]["rule_id"] == rule["id"]
         assert listed["items"][0]["evidence_classification"] == "experimental_indicator"
     finally:
         alert_evaluator.clear_rule(rule["id"])
+        alert_evaluator.clear_rule(legacy_rule["id"])

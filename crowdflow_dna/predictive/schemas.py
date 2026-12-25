@@ -12,6 +12,7 @@ PREDICTIVE_DISCLAIMER = (
 )
 
 AvailabilityStatus = Literal["AVAILABLE", "EXPERIMENTAL", "INSUFFICIENT_DATA", "UNAVAILABLE"]
+PredictiveEvidenceKind = Literal["job", "recording", "live", "stale", "unavailable"]
 
 
 class TemporalFeaturePoint(BaseModel):
@@ -39,6 +40,7 @@ class TemporalFeaturePoint(BaseModel):
     mean_speed_mps: float | None = Field(default=None, ge=0.0)
     gap_before: bool = False
     valid: bool = True
+    continuity_ended: bool = False
 
 
 class PredictiveHorizonPoint(BaseModel):
@@ -102,6 +104,7 @@ class PredictiveAnalysisResponse(BaseModel):
     """Combined camera/job/zone predictive analytics response separated into history vs forecast."""
 
     source_kind: Literal["job", "live", "series"]
+    evidence_kind: PredictiveEvidenceKind
     artifact_id: str
     camera_id: str | None = None
     zone_id: str | None = None
@@ -123,6 +126,10 @@ class BaselineModelComparison(BaseModel):
     model_name: str
     split_kind: Literal["chronological_holdout", "leave_one_sequence_out"]
     sequence_id: str
+    input_kind: Literal["ground_truth_counts", "detector_estimates"]
+    observation_sample_stride: int = Field(ge=1)
+    observation_fps: float = Field(gt=0)
+    interval_method: str | None = None
     horizon_s: float
     n_samples: int = Field(ge=0)
     mae: float | None
@@ -135,8 +142,10 @@ class BaselineModelComparison(BaseModel):
 class PredictiveEvaluationReport(BaseModel):
     """Reproducible chronological & cross-sequence evaluation report over real benchmark data."""
 
+    methodology_version: Literal["deployed_native_cadence_v1"]
     generated_at: float
     ground_truth_sources: list[str]
+    detector_estimate_sources: list[str] = Field(default_factory=list)
     step_s: float
     horizons_s: list[float]
     total_evaluation_windows: int

@@ -1,4 +1,4 @@
-"""Short-horizon statistical occupancy forecaster with conformal residual intervals."""
+"""Short-horizon statistical occupancy forecaster with empirical residual bands."""
 
 from __future__ import annotations
 
@@ -12,9 +12,11 @@ from crowdflow_dna.predictive.schemas import (
     TemporalFeaturePoint,
 )
 
+FORECAST_WINDOW_POINTS = 30
+
 
 def _trailing_contiguous(points: Sequence[TemporalFeaturePoint]) -> list[TemporalFeaturePoint]:
-    if not points:
+    if not points or points[-1].continuity_ended:
         return []
     segment: list[TemporalFeaturePoint] = []
     for pt in reversed(points):
@@ -98,11 +100,11 @@ def forecast_short_horizon(
     horizon_s: float = 15.0,
     step_s: float = 5.0,
     min_history_points: int = 8,
-    window_points: int = 30,
+    window_points: int = FORECAST_WINDOW_POINTS,
     scope_kind: str = "scene",
     scope_id: str | None = None,
 ) -> OccupancyForecastResult:
-    """Forecast short-horizon occupancy using statistical baselines + empirical conformal intervals.
+    """Forecast short-horizon occupancy with statistical baselines and empirical residual bands.
 
     Fails closed (`status="INSUFFICIENT_DATA"`, empty predictions) whenever contiguous
     observation history falls below ``min_history_points`` or timestamps span too little duration.
@@ -162,7 +164,7 @@ def forecast_short_horizon(
             points=[],
         )
 
-    # Walk-forward in-sample 1-step & multi-step empirical residuals for distribution-free intervals
+    # One-step walk-forward residuals approximate band widths at the requested horizons.
     residual_abs: list[float] = []
     min_warm = min(6, len(y_vals) - 2)
     for split in range(min_warm, len(y_vals) - 1):
@@ -220,11 +222,11 @@ def forecast_short_horizon(
         contiguous_points=len(segment),
         residual_mae=res_mae,
         residual_rmse=res_rmse,
-        interval_method="walk_forward_conformal_quantile_sqrt_h",
+        interval_method="walk_forward_empirical_quantile_sqrt_steps",
         unavailable_reason=None,
         limitations=[
             "Short-horizon extrapolation assumes recent movement trend persists smoothly; sudden crowd arrivals/dispersals are outside model observability.",
-            "Conformal intervals reflect trailing walk-forward residual dispersion rather than guaranteed coverage under regime shifts.",
+            "Nominal 80% and 95% bands use trailing one-step residuals with heuristic horizon scaling. Actual coverage varies by source and horizon.",
         ],
         points=horizon_points,
     )

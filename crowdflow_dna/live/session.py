@@ -28,6 +28,11 @@ if TYPE_CHECKING:
     from crowdflow_dna.api.operational_runner import LiveOperationalAnalysis
 
 _ACTIVE = {"connecting", "streaming", "reconnecting", "paused", "stopping"}
+_PREDICTIVE_FIELDS = (
+    "observation", "timestamp_s", "source_frame_index", "epoch", "geometry_revision", "sampling_step",
+    "observed_interval_s", "valid", "fresh", "estimated_count", "active_tracks", "pedestrian_count",
+    "window", "regions", "physical_density_m2",
+)
 
 
 class LiveSession:
@@ -63,6 +68,7 @@ class LiveSession:
         self._counters: dict[str, Any] = {}
         self._observation_at: float | None = None
         self._observation_sink = observation_sink
+        self._predictive_rows: deque[dict[str, Any]] = deque(maxlen=60)
         self._session_history_sink = session_history_sink
         self._reconnect_count = 0
         self._gap_count = 0
@@ -299,6 +305,25 @@ class LiveSession:
                     and (self.recording_root / "observations.jsonl").is_file(),
                 },
             }
+
+    def retain_predictive_observation(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        """Retain bounded predictive observations without video, identities or credentials."""
+        with self._lock:
+            self._predictive_rows.append({key: row.get(key) for key in _PREDICTIVE_FIELDS})
+            return list(self._predictive_rows)
+
+    def predictive_snapshot(self) -> tuple[str, list[dict[str, Any]], bool]:
+        """Return session state, recent telemetry and trustworthy freshness together."""
+        with self._lock:
+            rows = list(self._predictive_rows)
+            fresh = (
+                self._state == "streaming" and self._latest is not None and bool(rows)
+                and rows[-1]["observation"] == self._latest["observation"]
+                and rows[-1]["valid"] is True and rows[-1]["fresh"] is True
+                and self._observation_at is not None
+                and time.perf_counter() - self._observation_at <= self.settings.stale_after_s
+            )
+            return self._state, rows, fresh
 
     def _run(self) -> None:
         final_state, detail = "completed", None
@@ -587,6 +612,7 @@ class LiveSession:
                             "observation": counter, "timestamp_s": timestamp, "captured_at": frame.receipt_unix,
                             "source_frame_index": frame.index, "source_timestamp_s": frame.source_timestamp_s,
                             "epoch": epoch, "observed_interval_s": gap, "valid": count is not None, "fresh": fresh,
+                            "sampling_step": frame.sampling_interval or interval,
                             "geometry_revision": geo_rev, "gate_revision": gate_rev,
                             "estimated_count": count.density_assisted_count if count else None,
                             "active_tracks": count.active_track_count if count else None,
@@ -621,7 +647,7 @@ class LiveSession:
                             capture.interval = interval
                         became_streaming = False
                         with self._lock:
-                            if self._pause_reset and self._reconnect.is_set():
+                            if self._stop.is_set() or self._reconnect.is_set() or not self._resumed.is_set():
                                 continue
                             if self._state != "streaming":
                                 self._state_change("streaming", emit_history=False)
