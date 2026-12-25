@@ -32,6 +32,7 @@ from crowdflow_dna.api.routes.security import router as security_router
 from crowdflow_dna.api.routes.generated_reports import router as generated_reports_router
 from crowdflow_dna.api.routes.operations import router as operations_router
 from crowdflow_dna.api.routes.predictive import router as predictive_router
+from crowdflow_dna.api.routes.queues import router as queues_router
 from crowdflow_dna.api.routes.system import router as system_router
 from crowdflow_dna.api.routes.venues import router as venues_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
@@ -259,6 +260,7 @@ def create_app(
     app.include_router(venues_router)
     app.include_router(alerts_router)
     app.include_router(predictive_router)
+    app.include_router(queues_router)
     application_lifespan = app.router.lifespan_context
 
     @asynccontextmanager

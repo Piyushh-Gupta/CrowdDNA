@@ -1,0 +1,87 @@
+.queue-workspace { display: grid; gap: 16px; min-width: 0; }
+.queue-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px; }
+.queue-head h2, .queue-head p { margin: 0; }
+.queue-head p, .queue-footage-state, .queue-kpi p, .queue-geometry-list small, .queue-events small { color: var(--muted); }
+.queue-toolbar { display: grid; gap: 10px; }
+.queue-toolbar p { margin: 0; }
+.queue-inline { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.queue-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.queue-workspace label { display: grid; gap: 4px; min-width: 0; font-size: 0.79rem; font-weight: 700; }
+.queue-workspace input, .queue-workspace select { min-width: 0; width: 100%; max-width: min(100%, 365px); }
+.queue-status, .queue-experimental {
+  display: inline-flex; align-self: center; border: 1px solid var(--line); border-radius: 999px;
+  padding: 3px 9px; font-size: 0.72rem; font-weight: 700;
+}
+.queue-experimental { color: var(--amber); }
+.queue-notice { border-inline-start: 3px solid var(--amber); padding: 6px 9px; }
+.queue-layout, .queue-evidence-details { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+.queue-layout .panel, .queue-evidence-details .panel { min-width: 0; }
+.queue-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.queue-kpi { padding: 14px 16px; min-width: 0; }
+.queue-kpi h3 { margin: 0 0 4px; font-size: 0.82rem; }
+.queue-kpi strong { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.queue-kpi p, .queue-footage-state { margin: 4px 0 0; font-size: 0.77rem; }
+.queue-media { background: #10192b; position: relative; isolation: isolate; overflow: hidden; border-radius: 8px; margin: 8px 0; }
+.queue-media img, .queue-media video { display: block; width: 100%; height: auto; margin: 0; }
+.queue-media video:focus-visible { position: relative; z-index: 1; }
+.queue-footage-empty {
+  display: grid; place-items: center; min-height: 136px; padding: 12px; margin-top: 8px;
+  border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); text-align: center;
+}
+.queue-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.queue-overlay-edit { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.queue-overlay polygon, .queue-overlay polyline { vector-effect: non-scaling-stroke; stroke-width: 2.5px; stroke-linejoin: round; }
+.queue-overlay polyline { fill: none; }
+.queue-region { stroke: #43d9a3; fill: #43d9a32d; }
+.queue-entry_gate { stroke: #58c9ff; fill: #58c9ff; }
+.queue-exit_gate { stroke: #ffad66; fill: #ffad66; }
+.queue-service_gate { stroke: #f8d677; fill: #f8d677; }
+.queue-shape circle[data-endpoint='A'] { fill: #102447; stroke-width: 4px; }
+.queue-sketch { stroke: #f7df8a; fill: #f7df8a25; }
+.queue-sketch circle { fill: #f7df8a; }
+.queue-editor fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.queue-editor legend { font-size: 1.08rem; font-weight: 800; }
+.queue-editor .queue-sketch-form { padding: 12px; border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; }
+.queue-sketch-form legend { padding-inline: 4px; font-size: 0.88rem; }
+.queue-sketch-form ol { max-height: 148px; overflow: auto; padding-inline-start: 24px; }
+.queue-sketch-form li { margin: 4px 0; font-size: 0.78rem; }
+.queue-sketch-form li button { margin-left: 8px; }
+.queue-geometry-list { list-style: none; padding: 0; }
+.queue-geometry-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.queue-geometry-list li div { display: grid; min-width: 92px; }
+.queue-geometry-list strong { font-size: 0.8rem; }
+.queue-geometry-list small, .queue-events small { display: block; font-size: 0.74rem; }
+.queue-history { max-height: 180px; overflow: auto; }
+.queue-chart-svg { display: block; width: 100%; height: auto; }
+.queue-chart-svg text { fill: var(--muted); font-size: 13px; }
+.queue-chart-svg polyline { fill: none; stroke-width: 2.5px; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.queue-grid-line { stroke: var(--line); }
+.queue-primary-series { color: var(--primary); }
+.queue-comparison-series { color: var(--amber); }
+.queue-comparison-series polyline { stroke-dasharray: 6 4; }
+.queue-primary-series polyline, .queue-comparison-series polyline { stroke: currentColor; }
+.queue-primary-series circle, .queue-comparison-series circle { fill: currentColor; }
+.queue-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; padding: 0; margin: 6px 0 0; font-size: 0.75rem; }
+.queue-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.queue-legend span { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); }
+.queue-legend li:nth-child(2) span { background: var(--amber); }
+.queue-geometry-legend li:nth-child(1) span { background: #43d9a3; }
+.queue-geometry-legend li:nth-child(2) span { background: #58c9ff; }
+.queue-geometry-legend li:nth-child(3) span { background: #ffad66; }
+.queue-geometry-legend li:nth-child(4) span { background: #f8d677; }
+.queue-measurement-list { margin: 6px 0; }
+.queue-measurement-list div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; border-bottom: 1px solid var(--line); padding: 8px 0; }
+.queue-measurement-list dd { margin: 0; font-weight: 700; }
+.queue-event-scroll { max-height: 350px; overflow: auto; }
+.queue-events table { width: 100%; border-collapse: collapse; text-align: left; font-size: 0.79rem; }
+.queue-events td, .queue-events th { padding: 8px; border-bottom: 1px solid var(--line); }
+.queue-event-scroll + button { margin-top: 8px; }
+
+@media (max-width: 1050px) {
+  .queue-layout, .queue-evidence-details { grid-template-columns: minmax(0, 1fr); }
+  .queue-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 460px) {
+  .queue-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .queue-kpi { padding: 10px; }
+}

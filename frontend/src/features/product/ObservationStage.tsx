@@ -3,7 +3,7 @@ import { faUsers, faFingerprint, faGaugeHigh, faRightLeft } from '@fortawesome/f
 import { apiClient } from '../../api/client';
 import { frameEvidence, operationalPath, operationalPut, readTelemetry,
   type Artifact, type GeometryRevision, type HeatmapGrids, type OperationalTelemetry } from './operationalArchive';
-import { foot, validPolygon, type Point, type Shape, type Track } from './operations';
+import { foot, footagePoint, validCountingLine, validPolygon, type Point, type Shape, type Track } from './operations';
 
 export interface Observation {
   sequence: number;
@@ -426,7 +426,7 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
     const id = editing ?? crypto.randomUUID();
     const label = name.trim() || `${drawing === 'line' ? 'Line' : 'Zone'} ${shapes.length + 1}`;
     let shape: Shape;
-    if (drawing === 'line' && points.length === 2 && Math.hypot(points[0][0] - points[1][0], points[0][1] - points[1][1]) >= 0.016) {
+    if (drawing === 'line' && validCountingLine(points)) {
       shape = { id, name: label, kind: 'line', points: [points[0], points[1]] };
     } else if (drawing === 'zone' && validPolygon(points)) {
       shape = { id, name: label, kind: 'zone', points, capacity, restricted };
@@ -443,9 +443,8 @@ export function ObservationStage({ observation, fresh, artifact, live = false, r
 
   function addPoint(event: PointerEvent<HTMLCanvasElement>) {
     if (!drawing || saving || !frame?.jpeg) return;
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const point: Point = [(event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height];
-    addVertex(point);
+    const point = footagePoint(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY);
+    if (point) addVertex(point);
   }
 
   function addVertex(point: Point) {

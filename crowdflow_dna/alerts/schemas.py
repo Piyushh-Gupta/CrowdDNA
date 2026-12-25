@@ -13,6 +13,7 @@ AlertMetricKind = Literal[
     "estimated_count",
     "active_tracks",
     "zone_occupancy",
+    "queue_occupancy",
     "experimental_indicator",
     "predictive_anomaly",
 ]
@@ -29,6 +30,7 @@ EvidenceClassification = Literal[
 EXPERIMENTAL_ALERT_NOTICE = (
     "Experimental indicator alert: behavioral risk classifications remain unvalidated against external human ground truth."
 )
+QUEUE_ALERT_NOTICE = "Experimental queue alert based on visible tracker occupancy. Real-world queue accuracy remains unverified."
 SUPPORTED_INDICATOR_STATES = {"NORMAL", "ELEVATED", "HIGH", "CRITICAL"}
 TERMINAL_INCIDENT_STATUSES = {"resolved", "dismissed"}
 
@@ -56,6 +58,7 @@ class AlertRuleCreate(BaseModel):
     event_id: UUID | None = None
     zone_id: UUID | None = None
     zone_name: str = Field(default="", max_length=64)
+    queue_id: UUID | None = None
     metric_kind: AlertMetricKind = "estimated_count"
     operator: AlertOperator = "gte"
     threshold_value: float | None = Field(default=None, ge=-1_000_000.0, le=1_000_000.0)
@@ -86,6 +89,13 @@ class AlertRuleCreate(BaseModel):
             raise ValueError("Event-scoped alert rule requires venue_id and event_id.")
         if self.metric_kind == "zone_occupancy" and self.zone_id is None:
             raise ValueError("Zone occupancy rules require zone_id.")
+        if self.metric_kind == "queue_occupancy":
+            if self.scope_kind != "camera" or self.queue_id is None or self.zone_id or self.zone_name:
+                raise ValueError("Queue occupancy rules require a camera and queue, with no zone scope.")
+            if self.requires_calibration or (self.threshold_value is not None and self.threshold_value < 0):
+                raise ValueError("Queue occupancy thresholds must be non-negative tracked-person counts.")
+        elif self.queue_id is not None:
+            raise ValueError("Only queue occupancy rules can specify a queue.")
         if self.metric_kind == "predictive_anomaly" and (self.zone_id is not None or self.zone_name):
             raise ValueError("Predictive anomaly alerts support scene-wide observations only.")
         if self.metric_kind in {"experimental_indicator", "predictive_anomaly"}:

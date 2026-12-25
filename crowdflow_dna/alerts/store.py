@@ -18,6 +18,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from crowdflow_dna.alerts.schemas import (
     EXPERIMENTAL_ALERT_NOTICE,
+    QUEUE_ALERT_NOTICE,
     TERMINAL_INCIDENT_STATUSES,
     AlertAnalyticsSummary,
     AlertRuleCreate,
@@ -78,6 +79,10 @@ CREATE TABLE IF NOT EXISTS alert_rules (
 );
 CREATE INDEX IF NOT EXISTS alert_rules_owner_idx ON alert_rules(owner_username, updated_at DESC);
 CREATE INDEX IF NOT EXISTS alert_rules_enabled_idx ON alert_rules(enabled, scope_kind);
+CREATE TABLE IF NOT EXISTS queue_alert_links (
+    rule_id TEXT PRIMARY KEY REFERENCES alert_rules(id) ON DELETE CASCADE,
+    queue_id TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS alert_incidents (
     id TEXT PRIMARY KEY,
@@ -239,7 +244,8 @@ class AlertStore:
         "id, version, name, description, enabled, scope_kind, camera_id, venue_id, floor_id, "
         "event_id, zone_id, zone_name, metric_kind, operator, threshold_value, threshold_states, "
         "indicator_id, severity, persistence_s, hysteresis_delta, cooldown_s, dedup_window_s, "
-        "requires_calibration, owner_username, created_by, updated_by, created_at, updated_at"
+        "requires_calibration, owner_username, created_by, updated_by, created_at, updated_at, "
+        "(SELECT queue_id FROM queue_alert_links WHERE rule_id=alert_rules.id)"
     )
     _INCIDENT_COLS = (
         "id, source_kind, ops_kind, ops_artifact, ops_incident_id, ops_run_id, rule_id, rule_version, "
@@ -267,7 +273,7 @@ class AlertStore:
             rid, version, name, desc, enabled, scope_kind, camera_id, venue_id, floor_id, event_id,
             zone_id, zone_name, metric_kind, operator, threshold_value, threshold_states, indicator_id,
             severity, persistence_s, hysteresis_delta, cooldown_s, dedup_window_s, requires_calibration,
-            owner_username, created_by, updated_by, created_at, updated_at,
+            owner_username, created_by, updated_by, created_at, updated_at, queue_id,
         ) = row
         try:
             parsed_states = json.loads(threshold_states) if threshold_states else []
@@ -286,6 +292,7 @@ class AlertStore:
             "event_id": event_id,
             "zone_id": zone_id,
             "zone_name": zone_name,
+            "queue_id": queue_id,
             "metric_kind": metric_kind,
             "operator": operator,
             "threshold_value": threshold_value,
@@ -298,7 +305,7 @@ class AlertStore:
             "dedup_window_s": float(dedup_window_s),
             "requires_calibration": bool(requires_calibration),
             "experimental_notice": (
-                EXPERIMENTAL_ALERT_NOTICE
+                QUEUE_ALERT_NOTICE if metric_kind == "queue_occupancy" else EXPERIMENTAL_ALERT_NOTICE
                 if metric_kind in {"experimental_indicator", "predictive_anomaly"}
                 else None
             ),
@@ -412,7 +419,7 @@ class AlertStore:
             "updated_at": float(updated_at),
             "last_seen_at": float(last_seen_at),
             "experimental_notice": (
-                EXPERIMENTAL_ALERT_NOTICE
+                QUEUE_ALERT_NOTICE if metric_kind == "queue_occupancy" else EXPERIMENTAL_ALERT_NOTICE
                 if evidence_classification == "experimental_indicator"
                 else None
             ),
@@ -546,6 +553,21 @@ class AlertStore:
                 raise AlertNotFoundError("Alert rule not found.")
             return rule
 
+    @staticmethod
+    def _queue_rule_owner(
+        db: sqlite3.Connection, identity: Identity, queue_id: str, camera_id: str,
+    ) -> str:
+        row = db.execute(
+            """SELECT c.owner_username, q.retired FROM queue_definitions q
+               JOIN cameras c ON c.id=q.camera_id WHERE q.id=? AND c.id=?""",
+            (queue_id, camera_id),
+        ).fetchone()
+        if row is None or (identity.role != "admin" and identity.username != row[0]):
+            raise AlertNotFoundError("Queue not found on that camera.")
+        if row[1]:
+            raise AlertConflictError("This queue is retired.")
+        return str(row[0])
+
     def create_rule(self, identity: Identity, payload: AlertRuleCreate) -> dict[str, Any]:
         """Create a validated persistent alert rule within authorized scope."""
         owner = payload.owner_username if (identity.role == "admin" and payload.owner_username) else identity.username
@@ -553,6 +575,10 @@ class AlertStore:
         rid = str(uuid4())
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if payload.queue_id is not None:
+                owner = self._queue_rule_owner(db, identity, str(payload.queue_id), str(payload.camera_id))
+                if payload.owner_username is not None and payload.owner_username != owner:
+                    raise AlertConflictError("Queue rules belong to the current camera owner.")
             if not db.execute("SELECT 1 FROM users WHERE username=?", (owner,)).fetchone():
                 raise AlertConflictError("Target rule owner account does not exist.")
             self._can_access_scope(
@@ -598,6 +624,8 @@ class AlertStore:
                     now,
                 ),
             )
+            if payload.queue_id is not None:
+                db.execute("INSERT INTO queue_alert_links(rule_id, queue_id) VALUES (?, ?)", (rid, str(payload.queue_id)))
             self._audit_security(db, "alert_rule_created", identity.username, rid)
             row = db.execute(f"SELECT {self._RULE_COLS} FROM alert_rules WHERE id=?", (rid,)).fetchone()
         assert row is not None
@@ -618,6 +646,10 @@ class AlertStore:
                 raise AlertConflictError("Alert rule changed in another view. Reload before saving.")
 
             metric_kind = current["metric_kind"]
+            if metric_kind == "queue_occupancy":
+                owner = self._queue_rule_owner(db, identity, current["queue_id"], current["camera_id"])
+                if owner != current["owner_username"]:
+                    raise AlertNotFoundError("Queue rule belongs to a previous camera owner.")
             operator = payload.operator if payload.operator is not None else current["operator"]
             threshold_value = (
                 payload.threshold_value if payload.threshold_value is not None else current["threshold_value"]
@@ -625,6 +657,10 @@ class AlertStore:
             threshold_states = (
                 payload.threshold_states if payload.threshold_states is not None else current["threshold_states"]
             )
+            if metric_kind == "queue_occupancy" and (
+                payload.requires_calibration is True or (threshold_value is not None and threshold_value < 0)
+            ):
+                raise AlertConflictError("Queue occupancy thresholds must be non-negative tracked-person counts.")
             if metric_kind in {"experimental_indicator", "predictive_anomaly"}:
                 if operator != "state_in":
                     raise AlertConflictError("Experimental or predictive indicator rules must use operator 'state_in'.")

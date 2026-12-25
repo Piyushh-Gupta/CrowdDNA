@@ -20,6 +20,7 @@ from crowdflow_dna.api.passage_intelligence import (
     PassageObservation,
 )
 from crowdflow_dna.api.schemas.inference import InferenceResultDTO
+from crowdflow_dna.queueing.runtime import LiveQueueAnalysis
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,7 @@ class LiveOperationalAnalysis:
         self._passage_acc: PassageAccumulator | None = None
         self._passage_shapes: list[Shape] = []
         self._passage_gates: PassageGateChange | Mapping[str, Any] | None = None
+        self.queue_analysis: LiveQueueAnalysis | None = None
 
     def set_clock_name(self, clock_name: str) -> None:
         """Record whether observation timestamps follow source timing or receipt time."""
@@ -100,6 +102,8 @@ class LiveOperationalAnalysis:
             self.clock_name = clock_name
             if self._passage_acc is not None:
                 self._passage_acc.clock = clock_name
+            if self.queue_analysis is not None:
+                self.queue_analysis.set_clock(clock_name)
 
     def _reset_passage_accumulator(
         self,
@@ -189,19 +193,14 @@ class LiveOperationalAnalysis:
                     self.active.evaluator.previous = None
                 self.active.observe(frame=frame, ordinal=ordinal, epoch=epoch, time=time, step=step,
                                     max_gap=max_gap, points=points, valid=valid)
+            observation = PassageObservation(
+                ordinal=ordinal, epoch=epoch, seconds=time, media_us=None, step=step,
+                max_gap=max_gap, points=points, valid=valid,
+            )
             if self._passage_acc is not None:
-                self._passage_acc.observe_frame(
-                    PassageObservation(
-                        ordinal=ordinal,
-                        epoch=epoch,
-                        seconds=time,
-                        media_us=None,
-                        step=step,
-                        max_gap=max_gap,
-                        points=points,
-                        valid=valid,
-                    )
-                )
+                self._passage_acc.observe_frame(observation)
+            if self.queue_analysis is not None:
+                self.queue_analysis.observe(observation)
             self.previous_interval = step
             if now >= self.write_at:
                 self.write_at = now + 1
@@ -222,6 +221,8 @@ class LiveOperationalAnalysis:
     def finish(self) -> None:
         """Flush a stopped session independently from recorder and socket teardown."""
         with self._passage_lock:
+            if self.queue_analysis is not None:
+                self.queue_analysis.finish()
             if self._passage_acc is not None:
                 self._passage_acc.close_active(interrupted=False)
             if self.last_frame:

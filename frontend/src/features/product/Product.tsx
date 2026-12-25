@@ -38,6 +38,7 @@ const pages = [
   ['/wall', 'Camera wall', faTableCells],
   ['/cameras', 'Cameras', faCamera],
   ['/venues', 'Venues', faLayerGroup],
+  ['/queues', 'Queues', faPeopleGroup],
   ['/analytics', 'Analytics', faChartColumn],
   ['/reports', 'Reports', faFileLines],
   ['/logs', 'Event logs', faClipboardList],
@@ -80,7 +81,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const path = location.pathname === '/events' ? '/logs' : location.pathname === '/history' ? '/reports' : location.pathname;
   const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
-    '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/venues': 'Venue & floorplan management', '/analytics': 'Crowd analytics',
+    '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/venues': 'Venue & floorplan management', '/queues': 'Queue intelligence', '/analytics': 'Crowd analytics',
     '/reports': 'Reports', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 

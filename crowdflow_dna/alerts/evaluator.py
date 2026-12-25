@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any
 
-from crowdflow_dna.alerts.schemas import EXPERIMENTAL_ALERT_NOTICE, SUPPORTED_INDICATOR_STATES
+from crowdflow_dna.alerts.schemas import EXPERIMENTAL_ALERT_NOTICE, QUEUE_ALERT_NOTICE, SUPPORTED_INDICATOR_STATES
 
 VALID_INDICATOR_EVIDENCE_LEVELS = frozenset(
     {
@@ -25,6 +25,7 @@ class _RuleMonitorState:
     clear_since: float | None = None
     last_triggered_at: float = float("-inf")
     session_id: str | None = None
+    queue_epoch: int | None = None
 
 
 def _compare_numeric(operator: str, value: float, threshold: float) -> bool:
@@ -120,6 +121,7 @@ class AlertRuleEvaluator:
         floor_ids: set[str] | None = None,
         event_ids: set[str] | None = None,
         region_occupancies: dict[str, int] | None = None,
+        queue_metrics: dict[str, dict[str, Any]] | None = None,
         geometry_revision: int | None = None,
     ) -> list[dict[str, Any]]:
         """Evaluate rules strictly on valid, fresh observations. Returns new trigger payloads."""
@@ -151,6 +153,7 @@ class AlertRuleEvaluator:
                         occ_map[str(reg["region_id"])] = int(c_val)
 
         triggered: list[dict[str, Any]] = []
+        queue_metrics = queue_metrics or {}
         with self._lock:
             for rule in rules:
                 if not _rule_matches_context(
@@ -173,12 +176,12 @@ class AlertRuleEvaluator:
                 state_key = (str(rule["id"]), f"{scope_prefix}{zone_id or 'scene'}")
                 state = self._states.setdefault(state_key, _RuleMonitorState())
 
-                if metric_kind == "predictive_anomaly" and state.session_id != session_id:
+                if metric_kind in {"predictive_anomaly", "queue_occupancy"} and state.session_id != session_id:
                     state.session_id = session_id
                     state.condition_since = None
                     state.clear_since = None
                     state.active = False
-                cooldown_clock = captured_at if metric_kind == "predictive_anomaly" else ts
+                cooldown_clock = captured_at if metric_kind in {"predictive_anomaly", "queue_occupancy"} else ts
                 persistence_s = float(rule.get("persistence_s", 0.0))
                 hysteresis_delta = float(rule.get("hysteresis_delta", 0.0))
                 cooldown_s = float(rule.get("cooldown_s", 0.0))
@@ -188,6 +191,7 @@ class AlertRuleEvaluator:
                 metric_value: float | None = None
                 observed_state: str | None = None
                 detail_meta: dict[str, Any] = {}
+                dedup_scope = f"{camera_id or session_id or 'global'}:{zone_id or 'scene'}"
 
                 if metric_kind == "predictive_anomaly":
                     allowed_states = set(rule.get("threshold_states") or ["HIGH", "CRITICAL"])
@@ -265,6 +269,23 @@ class AlertRuleEvaluator:
                             state.active = False
                             continue
                         metric_value = _finite_number(occ_map[str(zone_id)])
+                    elif metric_kind == "queue_occupancy":
+                        queue_id = rule.get("queue_id")
+                        sample = queue_metrics.get(queue_id, {})
+                        if sample.get("epoch") != state.queue_epoch or sample.get("gap_before"):
+                            state.queue_epoch = sample.get("epoch")
+                            state.condition_since = None
+                            state.clear_since = None
+                            state.active = False
+                        metric_value = _finite_number(sample.get("occupancy"))
+                        revision = sample.get("queue_revision")
+                        detail_meta = {
+                            "queue_id": queue_id,
+                            "queue_revision": revision,
+                            "tracking_epoch": state.queue_epoch,
+                            "limitation": QUEUE_ALERT_NOTICE,
+                        }
+                        dedup_scope = f"{session_id}:{queue_id}:{revision}:{state.queue_epoch}"
 
                     threshold = _finite_number(rule.get("threshold_value"))
                     if metric_value is None or threshold is None:
@@ -289,7 +310,7 @@ class AlertRuleEvaluator:
                         state.last_triggered_at = cooldown_clock
                         classification = (
                             "experimental_indicator"
-                            if metric_kind in {"experimental_indicator", "predictive_anomaly"}
+                            if metric_kind in {"experimental_indicator", "predictive_anomaly", "queue_occupancy"}
                             else "validated_measurement_rule"
                         )
                         triggered.append(
@@ -316,7 +337,7 @@ class AlertRuleEvaluator:
                                 "timestamp_s": ts,
                                 "captured_at": captured_at,
                                 "dedup_window_s": float(rule.get("dedup_window_s", 60.0)),
-                                "dedup_key": f"{rule['id']}:{camera_id or session_id or 'global'}:{zone_id or 'scene'}",
+                                "dedup_key": f"{rule['id']}:{dedup_scope}",
                                 "evidence_classification": classification,
                                 "calibrated": calibrated,
                                 "details": detail_meta,
