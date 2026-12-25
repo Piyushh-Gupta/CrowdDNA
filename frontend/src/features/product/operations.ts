@@ -9,6 +9,20 @@ const clamp = (value: number) => Math.max(0, Math.min(1, value));
 export const foot = (track: Track, width: number, height: number): Point =>
   [clamp((track.x + track.w / 2) / width), clamp((track.y + track.h) / height)];
 
+export function footagePoint(
+  bounds: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>, clientX: number, clientY: number,
+): Point | null {
+  if (bounds.width <= 0 || bounds.height <= 0) return null;
+  const x = (clientX - bounds.left) / bounds.width;
+  const y = (clientY - bounds.top) / bounds.height;
+  return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [x, y] : null;
+}
+
+export function validCountingLine(points: readonly Point[]): points is readonly [Point, Point] {
+  return points.length === 2 &&
+    Math.hypot(points[0][0] - points[1][0], points[0][1] - points[1][1]) >= 2 * EDGE_BAND;
+}
+
 export function validPolygon(points: readonly Point[]) {
   if (points.length < 3) return false;
   let area = 0;

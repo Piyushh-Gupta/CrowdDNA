@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import shutil
+from sqlite3 import Error as DatabaseError
 import subprocess
 import threading
 import time
@@ -38,6 +39,7 @@ from crowdflow_dna.live.schemas import SessionConfig
 from crowdflow_dna.live.session import LiveSession, probe_runtime_resources
 from crowdflow_dna.live.sources import Source, available_sources
 from crowdflow_dna.predictive import detect_temporal_anomalies, extract_features_from_live_rows
+from crowdflow_dna.queueing.runtime import LiveQueueAnalysis
 
 router = APIRouter(prefix="/api/live", tags=["Live monitoring"])
 _sessions: dict[str, LiveSession] = {}
@@ -273,19 +275,26 @@ def _allocate_session_locked(
             check_storage((reserved + 1) * 256 * 1024**2)
         except StorageLimitError as error:
             raise HTTPException(507, str(error)) from None
-    predictive_alerts_enabled = settings.sampling == "fixed" and settings.experimental_notifications
+    experimental_alerts_enabled = settings.sampling == "fixed" and settings.experimental_notifications
 
     def _alert_sink(row: dict[str, Any], _counters: dict[str, Any]) -> None:
         try:
             observations = item.retain_predictive_observation(row)
             store_ref = security_store()
             rules = store_ref.alerts.list_enabled_rules()
-            if not predictive_alerts_enabled:
-                rules = [rule for rule in rules if rule.get("metric_kind") != "predictive_anomaly"]
+            rules = [
+                rule for rule in rules if rule.get("metric_kind") != "queue_occupancy"
+                or (rule.get("camera_id") == camera_id and rule.get("owner_username") == owner_username)
+            ]
+            if not experimental_alerts_enabled:
+                rules = [
+                    rule for rule in rules if rule.get("metric_kind") not in {"predictive_anomaly", "queue_occupancy"}
+                ]
             if not rules:
                 return
             venue_ids, floor_ids, event_ids = store_ref.alerts.camera_context(camera_id, item.id)
             region_occ: dict[str, int] = {}
+            queue_metrics: dict[str, dict[str, Any]] = {}
             if item.operational_analysis is not None:
                 active_run = item.operational_analysis.active
                 if active_run is not None:
@@ -293,6 +302,9 @@ def _allocate_session_locked(
                         str(shape_id): int(state.metric.occupancy)
                         for shape_id, state in active_run.evaluator.states.items()
                     }
+                queue = item.operational_analysis.queue_analysis
+                if queue is not None and experimental_alerts_enabled:
+                    queue_metrics = queue.alert_evidence(epoch=row.get("epoch"), ordinal=row.get("source_frame_index"))
             calibrated = bool(item._metadata.get("calibration") == "PHYSICAL")
             eval_row = row
             if any(
@@ -327,6 +339,7 @@ def _allocate_session_locked(
                 floor_ids=floor_ids,
                 event_ids=event_ids,
                 region_occupancies=region_occ,
+                queue_metrics=queue_metrics,
                 geometry_revision=row.get("geometry_revision"),
             )
             for trig in triggers:
@@ -345,6 +358,13 @@ def _allocate_session_locked(
     store = security_store()
     store.claim("live", item.id, owner_username)
     item.operational_analysis = LiveOperationalAnalysis(store.operations, item.id)
+    if camera_id is not None:
+        try:
+            definitions = store.queues.active_for_camera(camera_id)
+            if definitions:
+                item.operational_analysis.queue_analysis = LiveQueueAnalysis(store.queues, item.id, definitions)
+        except DatabaseError:
+            logger.warning("queue_definitions_unavailable camera=%s", camera_id)
     store.audit("live_session_created", actor_username, item.id)
     _sessions[item.id] = item
     return item

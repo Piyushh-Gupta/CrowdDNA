@@ -5,6 +5,7 @@ from __future__ import annotations
 from crowdflow_dna.api.generated_reports import GeneratedReports, SCHEMA as GENERATED_REPORT_SCHEMA
 from crowdflow_dna.api.operational_store import OperationalStore, SCHEMA as OPERATIONAL_SCHEMA
 from crowdflow_dna.live.camera_registry import CAMERA_REGISTRY_SCHEMA_VERSION, CameraRegistryStore, SCHEMA as CAMERA_SCHEMA
+from crowdflow_dna.queueing.store import QUEUE_SCHEMA, QUEUE_SCHEMA_VERSION, QueueStore
 
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -103,7 +104,8 @@ class SecurityStore:
                     id INTEGER PRIMARY KEY, recorded_at INTEGER NOT NULL,
                     actor TEXT, event TEXT NOT NULL, target TEXT
                 );
-                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA + VENUE_SCHEMA + ALERT_SCHEMA
+                """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA + VENUE_SCHEMA
+                + ALERT_SCHEMA + QUEUE_SCHEMA
             )
             connection.execute(
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
@@ -120,6 +122,10 @@ class SecurityStore:
             connection.execute(
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
                 ("alert_registry", ALERT_SCHEMA_VERSION, time.time()),
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",
+                ("queue_registry", QUEUE_SCHEMA_VERSION, time.time()),
             )
             connection.commit()
             self._initialized = True
@@ -162,10 +168,17 @@ class SecurityStore:
 
         return AlertStore(self._connect)
 
+    @property
+    def queues(self) -> QueueStore:
+        """Access immutable queue revisions and recent measurements in the shared store."""
+        return QueueStore(self._connect, self._audit)
+
     def remove_artifact(self, kind: str, artifact: str, author: str, event: str) -> None:
         """Remove authorization and dependent operational evidence after artifact purge."""
         with self._connect() as connection:
             connection.execute("DELETE FROM ownership WHERE kind=? AND artifact=?", (kind, artifact))
+            if kind == "live":
+                connection.execute("DELETE FROM queue_measurements WHERE session_id=?", (artifact,))
             self._audit(connection, event, author, artifact)
 
     @staticmethod

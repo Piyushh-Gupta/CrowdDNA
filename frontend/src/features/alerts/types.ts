@@ -4,7 +4,8 @@ export type AlertMetricKind =
   | 'active_tracks'
   | 'zone_occupancy'
   | 'experimental_indicator'
-  | 'predictive_anomaly';
+  | 'predictive_anomaly'
+  | 'queue_occupancy';
 export type AlertOperator = 'gt' | 'gte' | 'lt' | 'lte' | 'state_in';
 export type AlertSeverity = 'info' | 'warning' | 'critical';
 export type IncidentLifecycleStatus =
@@ -31,6 +32,7 @@ export interface AlertRule {
   floor_id: string | null;
   event_id: string | null;
   zone_id: string | null;
+  queue_id?: string | null;
   zone_name: string;
   metric_kind: AlertMetricKind;
   operator: AlertOperator;
@@ -61,6 +63,7 @@ export interface AlertRuleCreatePayload {
   floor_id?: string | null;
   event_id?: string | null;
   zone_id?: string | null;
+  queue_id?: string | null;
   zone_name?: string;
   metric_kind: AlertMetricKind;
   operator: AlertOperator;
