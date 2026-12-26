@@ -18,3 +18,4 @@
 
 - M9.12 closure verifies continuity, observation provenance, experimental alert eligibility and the deployed occupancy forecast. The [acceptance report](CROWDNA_M9_12_ACCEPTANCE.md) includes the corrected benchmark and remaining scientific limits.
 - M9.13 adds camera-local queue geometry, observed waits, and historical queue evidence. The [acceptance report](CROWDNA_M9_13_QUEUE_ACCEPTANCE.md) records controlled trajectory validation, authenticated browser QA, and the limits of the measurements.
+- M9.14 adds a scoped historical evidence inventory, synchronized archive review, investigation annotations, and bounded exports. The [acceptance report](CROWDNA_M9_14_INVESTIGATION_ACCEPTANCE.md) records the retained-artifact browser verification and timing limitations.

@@ -388,3 +388,39 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
     finally:
         alert_evaluator.clear_rule(rule["id"])
         alert_evaluator.clear_rule(legacy_rule["id"])
+
+
+def test_completed_upload_uses_authorized_persisted_job(
+    predictive_api: tuple[TestClient, Path], tmp_path: Path,
+) -> None:
+    """Historical predictive links resolve a completed job through the injected manager."""
+    from crowdflow_dna.api.jobs.manager import JobManager, get_job_manager
+    from crowdflow_dna.api.schemas.inference import JobResponse
+    from crowdflow_dna.api.security import security_store
+
+    client, _ = predictive_api
+    job_id = str(UUID(int=431))
+    stored = tmp_path / "historical-jobs"
+    folder = stored / job_id
+    folder.mkdir(parents=True)
+    job = JobResponse.model_validate({
+        "job_id": job_id, "status": "completed", "result": {
+            "metadata": {"fps": 3, "sample_rate": 3},
+            "timeline": [{"frame_index": i, "pedestrian_count": 4 + i} for i in range(16)],
+        },
+    })
+    (folder / "job.json").write_text(job.model_dump_json(), encoding="utf-8")
+    manager = JobManager(storage_dir=stored)
+    client.app.dependency_overrides[get_job_manager] = lambda: manager
+    security_store().claim("job", job_id, "operator-a")
+    try:
+        _login(client, "operator-a")
+        res = client.get(f"/api/predictive/analyze?job_id={job_id}")
+        assert res.status_code == 200, res.text
+        assert res.json()["evidence_kind"] == "job"
+        assert len(res.json()["forecast"]["points"]) == 3
+        _login(client, "operator-b")
+        assert client.get(f"/api/predictive/analyze?job_id={job_id}").status_code == 404
+    finally:
+        client.app.dependency_overrides.pop(get_job_manager)
+        manager.shutdown()
