@@ -24,7 +24,7 @@ type AnalysisState = { query: PredictiveAnalyzeQuery; refresh: number } & (
   { response: PredictiveAnalysisResponse; checkedAt: number } | { error: string }
 );
 
-export function PredictiveAnalyticsPanel() {
+export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { initialJobId?: string; initialSessionId?: string } = {}) {
   const { account } = useAuth();
   const canWrite = account?.role === 'admin' || account?.role === 'operator';
 
@@ -62,12 +62,15 @@ export function PredictiveAnalyticsPanel() {
       setJobs(doneJobs);
       setSessions(recs);
       setCameras(cams);
-      if (doneJobs.length > 0) setSourceRef(`job:${doneJobs[0].job_id}`);
+      if (initialJobId && doneJobs.some(job => job.job_id === initialJobId)) setSourceRef(`job:${initialJobId}`);
+      else if (initialSessionId && recs.some(session => session.id === initialSessionId)) setSourceRef(`session:${initialSessionId}`);
+      else if (initialJobId || initialSessionId) setSourceRef('');
+      else if (doneJobs.length > 0) setSourceRef(`job:${doneJobs[0].job_id}`);
       else if (recs.length > 0) setSourceRef(`session:${recs[0].id}`);
       else if (cams.length > 0) setSourceRef(`camera:${cams[0].id}`);
     });
     return () => controller.abort();
-  }, []);
+  }, [initialJobId, initialSessionId]);
 
   useEffect(() => {
     const controller = new AbortController();

@@ -10,9 +10,10 @@ from threading import Lock
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from crowdflow_dna.api.access import actor
+from crowdflow_dna.api.jobs.manager import JobManager, get_job_manager
 from crowdflow_dna.api.routes.inference import _completed_job
 from crowdflow_dna.api.routes.live import _iter_observations_jsonl, _recording, _require_local, session_if_present
 from crowdflow_dna.api.security import Identity, security_store
@@ -112,6 +113,7 @@ def analyze_predictive_timeline(
     step_s: float = Query(default=5.0, ge=1.0, le=10.0),
     z_threshold: float = Query(default=2.8, ge=1.5, le=6.0),
     persistence_s: float = Query(default=1.5, ge=0.0, le=60.0),
+    job_manager: JobManager = Depends(get_job_manager),
 ) -> PredictiveAnalysisResponse:
     """Run causal short-horizon statistical trend extrapolation and anomaly analysis for a job, session, or camera."""
     _require_local(request)
@@ -125,7 +127,7 @@ def analyze_predictive_timeline(
         job_str = str(job_id)
         if not store.permits(identity, "job", job_str):
             raise HTTPException(404, "Job not found.")
-        record = _completed_job(job_str)
+        record = _completed_job(job_str, job_manager)
         if record.result is None:
             raise HTTPException(409, "Job has no completed timeline yet.")
         calibrated = bool(record.result.calibration and record.result.calibration.is_calibrated)

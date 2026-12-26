@@ -24,7 +24,7 @@ export const Spatial = lazy(() =>
   import('../features/spatial/pages/index').catch(() => ({ default: Fallback }))
 );
 export const History = lazy(() =>
-  import('../features/history/pages/index').catch(() => ({ default: Fallback }))
+  import('../features/history/HistoryWorkspace').catch(() => ({ default: Fallback }))
 );
 export const Models = lazy(() =>
   import('../features/models/pages/index').catch(() => ({ default: Fallback }))

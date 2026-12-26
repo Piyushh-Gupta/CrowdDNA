@@ -404,7 +404,7 @@ export function AnalyticsPage() {
       {viewMode === 'cross-camera' ? (
         <CrossCameraCoveragePanel />
       ) : viewMode === 'predictive' ? (
-        <PredictiveAnalyticsPanel />
+        <PredictiveAnalyticsPanel initialJobId={urlJobId} initialSessionId={urlSessionId} />
       ) : (
         <>
           <section className="panel analytics-toolbar" aria-label="Analytics filters">

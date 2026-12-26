@@ -79,6 +79,7 @@ class SecurityStore:
 
     def _initialize(self, connection: sqlite3.Connection) -> None:
         from crowdflow_dna.alerts.store import ALERT_SCHEMA, ALERT_SCHEMA_VERSION
+        from crowdflow_dna.api.investigation_annotations import INVESTIGATION_ANNOTATION_SCHEMA
         from crowdflow_dna.venues.store import VENUE_REGISTRY_SCHEMA_VERSION, VENUE_SCHEMA
 
         with self._schema_lock:
@@ -105,7 +106,7 @@ class SecurityStore:
                     actor TEXT, event TEXT NOT NULL, target TEXT
                 );
                 """ + OPERATIONAL_SCHEMA + GENERATED_REPORT_SCHEMA + CAMERA_SCHEMA + VENUE_SCHEMA
-                + ALERT_SCHEMA + QUEUE_SCHEMA
+                + ALERT_SCHEMA + QUEUE_SCHEMA + INVESTIGATION_ANNOTATION_SCHEMA
             )
             connection.execute(
                 "INSERT OR IGNORE INTO registry_schema_versions(component, schema_version, updated_at) VALUES(?, ?, ?)",

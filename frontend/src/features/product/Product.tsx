@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList,
-  faFileLines, faGear, faHeartPulse, faHouse, faLayerGroup, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faTableCells, faUsers, faVideo,
+  faFileLines, faGear, faHeartPulse, faHouse, faLayerGroup, faMagnifyingGlass, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faTableCells, faUsers, faVideo,
 } from '@fortawesome/free-solid-svg-icons';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { apiClient, buildUrl, type JobResponse } from '../../api/client';
@@ -41,6 +41,7 @@ const pages = [
   ['/queues', 'Queues', faPeopleGroup],
   ['/analytics', 'Analytics', faChartColumn],
   ['/reports', 'Reports', faFileLines],
+  ['/history', 'History', faMagnifyingGlass],
   ['/logs', 'Event logs', faClipboardList],
   ['/settings', 'Settings', faGear],
   ['/about', 'About', faCircleInfo],
@@ -78,11 +79,11 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const [signoutError, setSignoutError] = useState('');
   const location = useLocation();
   const isLegacyMonitor = ['/inference', '/live', '/dashboard', '/spatial'].includes(location.pathname);
-  const path = location.pathname === '/events' ? '/logs' : location.pathname === '/history' ? '/reports' : location.pathname;
+  const path = location.pathname === '/events' ? '/logs' : location.pathname;
   const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
     '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/venues': 'Venue & floorplan management', '/queues': 'Queue intelligence', '/analytics': 'Crowd analytics',
-    '/reports': 'Reports', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
+    '/reports': 'Reports', '/history': 'Historical investigation', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 
   useEffect(() => {
@@ -94,7 +95,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
       void import('../inference/pages/index').catch(() => {});
       void import('../live/pages/index').catch(() => {});
       void import('../analytics/pages/index').catch(() => {});
-      void import('../history/pages/index').catch(() => {});
+      void import('../history/HistoryWorkspace').catch(() => {});
       void import('../settings/pages/index').catch(() => {});
     }, 1000);
     return () => window.clearTimeout(warm);
