@@ -98,6 +98,7 @@ export const AppRouter = () => (
                 <Route path="/live" element={<Lazy.Live />} />
                 <Route path="/history" element={<Lazy.History />} />
                 <Route path="/settings" element={<Lazy.Settings />} />
+                <Route path="/admin" element={<Lazy.Admin />} />
                 <Route path="/workflows" element={<Navigate to="/video-analysis" replace />} />
                 <Route path="/explainability" element={<Navigate to="/analytics" replace />} />
                 <Route path="*" element={<NotFound />} />

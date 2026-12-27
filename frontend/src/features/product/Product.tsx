@@ -81,10 +81,23 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const isLegacyMonitor = ['/inference', '/live', '/dashboard', '/spatial'].includes(location.pathname);
   const path = location.pathname === '/events' ? '/logs' : location.pathname;
-  const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
+  const navPages = useMemo(
+    () =>
+      account?.role === 'admin'
+        ? ([
+            ...pages.slice(0, 12),
+            ['/admin', 'Administration', faHeartPulse] as const,
+            ...pages.slice(12),
+          ] as const)
+        : pages,
+    [account?.role],
+  );
+  const title =
+    navPages.find((row) => row[0] === path)?.[1] ??
+    (path === '/admin' ? 'Administration' : isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
     '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/venues': 'Venue & floorplan management', '/queues': 'Queue intelligence', '/analytics': 'Crowd analytics',
-    '/simulation': 'Crowd simulation', '/reports': 'Reports', '/history': 'Historical investigation', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
+    '/simulation': 'Crowd simulation', '/reports': 'Reports', '/history': 'Historical investigation', '/logs': 'Event logs', '/settings': 'System settings', '/admin': 'Administration & health', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 
   useEffect(() => {
@@ -117,7 +130,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
                   aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}><Icon symbol={collapsed ? faChevronRight : faChevronLeft} /></button>
         </div>
         <nav className="main-nav" aria-label="Workspace">
-          {pages.map(([target, label, icon]) => (
+          {navPages.map(([target, label, icon]) => (
             <NavLink key={target} end={target === '/'} to={target} title={label} onClick={() => setMobileOpen(false)}
               className={path === target || (isLegacyMonitor && target === '/monitoring') ? 'active' : undefined}>
               <i aria-hidden="true"><Icon symbol={icon} /></i><span>{label}</span>

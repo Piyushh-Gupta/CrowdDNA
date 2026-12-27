@@ -11,6 +11,7 @@ from http import HTTPStatus
 import logging
 import os
 from pathlib import Path
+import time
 from typing import Any, List, Union
 
 from fastapi import FastAPI, HTTPException, Request, status
@@ -23,6 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from crowdflow_dna.api.access import AccessBoundary, origins
 from crowdflow_dna.api.jobs.manager import stop_offline_jobs
+from crowdflow_dna.api.routes.admin import router as admin_router
 from crowdflow_dna.api.routes.alerts import router as alerts_router
 from crowdflow_dna.api.routes.cameras import router as cameras_router
 from crowdflow_dna.api.routes.cross_camera import router as cross_camera_router
@@ -251,6 +253,7 @@ def create_app(
     # Lightweight application state initialization (no eager model loading)
     app.state.model_loaded = False
     app.state.device = None
+    app.state.started_at = time.time()
 
     # Register routers
     app.include_router(system_router)
@@ -259,6 +262,7 @@ def create_app(
     app.include_router(cross_camera_router)
     app.include_router(live_router)
     app.include_router(security_router)
+    app.include_router(admin_router)
     app.include_router(operations_router)
     app.include_router(generated_reports_router)
     app.include_router(venues_router)

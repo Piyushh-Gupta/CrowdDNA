@@ -20,7 +20,7 @@ import secrets
 import sqlite3
 from threading import Lock
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from crowdflow_dna.alerts.store import AlertStore
@@ -33,7 +33,23 @@ SESSION_SECONDS = 8 * 3600
 _HASH_ITERATIONS = 600_000
 _USER_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{2,63}")
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_URL_CREDENTIALS_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@")
+_KV_SECRET_RE = re.compile(
+    r"(?i)\b(token|password|passwd|pwd|secret|api_key|apikey|access_token|auth_token|authorization)=([^\s&;,\"']+)"
+)
+_BEARER_SECRET_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _logger = logging.getLogger(__name__)
+
+
+def redact_sensitive_text(text: str | None) -> str | None:
+    """Scrub credential-bearing URLs and token/password parameters from diagnostic text."""
+    if text is None:
+        return None
+    cleaned = _URL_CREDENTIALS_RE.sub(r"\1[redacted]@", str(text))
+    cleaned = _KV_SECRET_RE.sub(r"\1=[redacted]", cleaned)
+    cleaned = _BEARER_SECRET_RE.sub("Bearer [redacted]", cleaned)
+    return _CONTROL_CHARS_RE.sub(" ", cleaned).strip()
 
 
 @dataclass(frozen=True)
@@ -310,6 +326,244 @@ class SecurityStore:
                 "SELECT username FROM ownership WHERE kind=? AND artifact=?", (kind, artifact),
             ).fetchone()
             return bool(result and (identity.role == "admin" or result[0] == identity.username))
+
+    def list_accounts(self) -> list[dict[str, Any]]:
+        """Return every account ordered by username without credential hashes or salts."""
+        now = int(time.time())
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    u.username,
+                    u.role,
+                    (SELECT COUNT(*) FROM sessions s WHERE s.username = u.username AND s.expires_at > ?) AS active_sessions,
+                    (SELECT MAX(s.expires_at) FROM sessions s WHERE s.username = u.username) AS last_session_expires_at,
+                    (SELECT COUNT(*) FROM ownership o WHERE o.username = u.username) AS owned_artifacts
+                FROM users u
+                ORDER BY u.username ASC
+                """,
+                (now,),
+            ).fetchall()
+        return [
+            {
+                "username": row[0],
+                "role": row[1],
+                "active_sessions": int(row[2] or 0),
+                "last_session_expires_at": int(row[3]) if row[3] is not None else None,
+                "owned_artifacts": int(row[4] or 0),
+            }
+            for row in rows
+        ]
+
+    def update_user_role(self, username: str, role: Role, *, actor: str) -> dict[str, Any]:
+        """Update an account role atomically and revoke active sessions when changed."""
+        if role not in ROLES:
+            raise ValueError("Invalid account role.")
+        if username == actor:
+            raise ValueError("Administrators cannot change their own role.")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT role FROM users WHERE username=?", (username,)).fetchone()
+            if row is None:
+                raise LookupError("Account not found.")
+            old_role = row[0]
+            if old_role == "admin" and role != "admin":
+                admin_count = connection.execute("SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
+                if int(admin_count) <= 1:
+                    raise ValueError("Cannot demote the last remaining administrator.")
+            revoked = 0
+            if old_role != role:
+                now = int(time.time())
+                active_row = connection.execute(
+                    "SELECT COUNT(*) FROM sessions WHERE username=? AND expires_at > ?",
+                    (username, now),
+                ).fetchone()
+                revoked = int(active_row[0] or 0) if active_row else 0
+                connection.execute("UPDATE users SET role=? WHERE username=?", (role, username))
+                connection.execute("DELETE FROM sessions WHERE username=?", (username,))
+            self._audit(connection, "account_role_updated", actor, f"{username}:{old_role}->{role}")
+        return {"username": username, "role": role, "sessions_revoked": revoked}
+
+    def prune_expired_sessions(self, actor: str) -> int:
+        """Delete expired sessions and record an administrative audit entry."""
+        now = int(time.time())
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+            deleted = max(0, int(cursor.rowcount or 0))
+            self._audit(connection, "admin_pruned_expired_sessions", actor, f"deleted:{deleted}")
+        return deleted
+
+    def list_audit_logs(
+        self,
+        *,
+        search: str = "",
+        event: str | None = None,
+        actor_name: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Return paginated, filtered, and redacted administrative audit entries."""
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100.")
+        if offset < 0:
+            raise ValueError("offset must be non-negative.")
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        cleaned_search = search.strip()
+        if cleaned_search:
+            escaped = cleaned_search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
+            clauses.append(
+                "(COALESCE(actor, '') LIKE ? ESCAPE '\\' OR event LIKE ? ESCAPE '\\' "
+                "OR COALESCE(target, '') LIKE ? ESCAPE '\\')"
+            )
+            params.extend((like, like, like))
+        if event is not None and event.strip():
+            clauses.append("event = ?")
+            params.append(event.strip())
+        if actor_name is not None and actor_name.strip():
+            clauses.append("actor = ?")
+            params.append(actor_name.strip())
+
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as connection:
+            total = int(connection.execute(f"SELECT COUNT(*) FROM audit{where_sql}", params).fetchone()[0])
+            rows = connection.execute(
+                f"SELECT id, recorded_at, actor, event, target FROM audit{where_sql} "
+                "ORDER BY recorded_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+
+        items = [
+            {
+                "id": int(row[0]),
+                "recorded_at": int(row[1]),
+                "actor": redact_sensitive_text(row[2]) if row[2] is not None else None,
+                "event": row[3],
+                "target": redact_sensitive_text(row[4]) if row[4] is not None else None,
+            }
+            for row in rows
+        ]
+        return {
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": (offset + len(items)) < total,
+        }
+
+    def database_health(self) -> dict[str, Any]:
+        """Measure SQLite responsiveness, integrity, schema versions, and row counts."""
+        file_size_bytes: int | None = None
+        try:
+            if self.path.exists():
+                file_size_bytes = int(self.path.stat().st_size)
+        except OSError:
+            file_size_bytes = None
+
+        started = time.perf_counter()
+        try:
+            with self._connect() as connection:
+                connection.execute("SELECT 1").fetchone()
+                qc_rows = connection.execute("PRAGMA quick_check(1)").fetchall()
+                quick_check = ", ".join(str(r[0]) for r in qc_rows) if qc_rows else "unknown"
+                jm_row = connection.execute("PRAGMA journal_mode").fetchone()
+                journal_mode = str(jm_row[0]) if jm_row else None
+                latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+
+                schema_rows = connection.execute(
+                    "SELECT component, schema_version FROM registry_schema_versions ORDER BY component ASC"
+                ).fetchall()
+                schema_versions = {str(comp): int(ver) for comp, ver in schema_rows}
+
+                now = int(time.time())
+                users_count = int(connection.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+                active_sessions_count = int(
+                    connection.execute("SELECT COUNT(*) FROM sessions WHERE expires_at > ?", (now,)).fetchone()[0]
+                )
+                cameras_count = int(connection.execute("SELECT COUNT(*) FROM cameras").fetchone()[0])
+                alert_inc_count = int(
+                    connection.execute("SELECT COUNT(*) FROM alert_incidents WHERE deleted = 0").fetchone()[0]
+                )
+                ops_inc_count = int(
+                    connection.execute("SELECT COUNT(*) FROM ops_incidents WHERE deleted = 0").fetchone()[0]
+                )
+                audit_count = int(connection.execute("SELECT COUNT(*) FROM audit").fetchone()[0])
+
+            try:
+                if self.path.exists():
+                    file_size_bytes = int(self.path.stat().st_size)
+            except OSError:
+                pass
+
+            db_status = "healthy" if quick_check.lower() == "ok" else "degraded"
+            return {
+                "status": db_status,
+                "engine": "sqlite",
+                "file": self.path.name,
+                "latency_ms": latency_ms,
+                "quick_check": quick_check,
+                "integrity": quick_check,
+                "journal_mode": journal_mode,
+                "file_size_bytes": file_size_bytes,
+                "size_bytes": file_size_bytes,
+                "schema_versions": schema_versions,
+                "counts": {
+                    "users": users_count,
+                    "active_sessions": active_sessions_count,
+                    "cameras": cameras_count,
+                    "incidents": alert_inc_count + ops_inc_count,
+                    "audit_entries": audit_count,
+                },
+                "error": None if db_status == "healthy" else f"Integrity check returned: {quick_check}",
+            }
+        except (sqlite3.Error, OSError) as exc:
+            latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            raw_msg = f"{type(exc).__name__}: {exc}"
+            for secret_path in (str(self.path), str(self.path.parent)):
+                if secret_path:
+                    raw_msg = raw_msg.replace(secret_path, self.path.name)
+            return {
+                "status": "unavailable",
+                "engine": "sqlite",
+                "file": self.path.name,
+                "latency_ms": latency_ms,
+                "quick_check": None,
+                "integrity": None,
+                "journal_mode": None,
+                "file_size_bytes": file_size_bytes,
+                "size_bytes": file_size_bytes,
+                "schema_versions": {},
+                "counts": {
+                    "users": 0,
+                    "active_sessions": 0,
+                    "cameras": 0,
+                    "incidents": 0,
+                    "audit_entries": 0,
+                },
+                "error": redact_sensitive_text(raw_msg),
+            }
+
+    def wal_checkpoint(self, actor: str) -> dict[str, Any]:
+        """Run a passive SQLite WAL checkpoint and record an audit entry."""
+        with self._connect() as connection:
+            row = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            busy = int(row[0]) if row and len(row) > 0 else 0
+            log_frames = int(row[1]) if row and len(row) > 1 else 0
+            checkpointed_frames = int(row[2]) if row and len(row) > 2 else 0
+            self._audit(
+                connection,
+                "admin_db_checkpoint",
+                actor,
+                f"busy={busy},log={log_frames},checkpointed={checkpointed_frames}",
+            )
+        return {
+            "busy": busy,
+            "log_frames": log_frames,
+            "checkpointed_frames": checkpointed_frames,
+        }
 
 
 @lru_cache(maxsize=8)
