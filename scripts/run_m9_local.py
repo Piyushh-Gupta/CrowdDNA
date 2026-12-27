@@ -6,6 +6,7 @@ import argparse
 import asyncio
 from importlib.metadata import version
 import os
+from pathlib import Path
 import sys
 
 from packaging.version import Version
@@ -20,6 +21,13 @@ def main() -> None:
     minimum = {"fastapi": "0.165.2", "starlette": "1.10.0"}
     if any(Version(version(package)) < Version(required) for package, required in minimum.items()):
         parser.error("Install the maintained API dependencies from requirements-m9-api.txt.")
+    simulation_site = os.environ.get("CROWDDNA_SIMULATION_SITE")
+    if simulation_site:
+        site_path = Path(simulation_site).expanduser().resolve()
+        if not (site_path / "pysocialforce" / "__init__.py").is_file():
+            parser.error("CROWDDNA_SIMULATION_SITE must identify a site-packages directory containing PySocialForce.")
+        # Preserve the maintained API and inference dependency precedence.
+        sys.path.append(str(site_path))
     os.environ.setdefault("CROWDDNA_SERVE_STATIC", "1")
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())

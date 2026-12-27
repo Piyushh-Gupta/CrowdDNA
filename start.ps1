@@ -9,7 +9,8 @@ param(
     [switch]$Foreground,
     [switch]$NoBrowser,
     [switch]$AllowUnbootstrapped,
-    [switch]$ForceRebuildFrontend
+    [switch]$ForceRebuildFrontend,
+    [string]$SimulationSite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,6 +59,13 @@ if (-not (Test-Path $OverlayDir)) {
 }
 $OverlayDir = (Resolve-Path $OverlayDir).Path
 $env:PYTHONPATH = "$OverlayDir;$RepoRoot"
+if ($SimulationSite) {
+    $simulationPath = (Resolve-Path -LiteralPath $SimulationSite -ErrorAction Stop).Path
+    if (-not (Test-Path -LiteralPath (Join-Path $simulationPath 'pysocialforce\__init__.py') -PathType Leaf)) {
+        Fail-Action '-SimulationSite must identify a site-packages directory containing PySocialForce.'
+    }
+    $env:CROWDDNA_SIMULATION_SITE = $simulationPath
+}
 $env:CROWDDNA_SERVE_STATIC = '1'
 
 # Verify Python, runtime overlay packages and compute device without mutating global environments.
