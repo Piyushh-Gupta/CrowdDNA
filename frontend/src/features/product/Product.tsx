@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList,
+  faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList, faFlask,
   faFileLines, faGear, faHeartPulse, faHouse, faLayerGroup, faMagnifyingGlass, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faTableCells, faUsers, faVideo,
 } from '@fortawesome/free-solid-svg-icons';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
@@ -40,6 +40,7 @@ const pages = [
   ['/venues', 'Venues', faLayerGroup],
   ['/queues', 'Queues', faPeopleGroup],
   ['/analytics', 'Analytics', faChartColumn],
+  ['/simulation', 'Simulation', faFlask],
   ['/reports', 'Reports', faFileLines],
   ['/history', 'History', faMagnifyingGlass],
   ['/logs', 'Event logs', faClipboardList],
@@ -83,7 +84,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
   const title = pages.find((row) => row[0] === path)?.[1] ?? (isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
     '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/venues': 'Venue & floorplan management', '/queues': 'Queue intelligence', '/analytics': 'Crowd analytics',
-    '/reports': 'Reports', '/history': 'Historical investigation', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
+    '/simulation': 'Crowd simulation', '/reports': 'Reports', '/history': 'Historical investigation', '/logs': 'Event logs', '/settings': 'System settings', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 
   useEffect(() => {

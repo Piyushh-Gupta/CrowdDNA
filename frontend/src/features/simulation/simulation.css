@@ -1,0 +1,71 @@
+.simulation-workspace { display: grid; gap: 16px; min-width: 0; }
+.simulation-workspace h2, .simulation-workspace h3 { margin: 0; }
+.simulation-workspace p { margin: 8px 0; }
+.sim-disclosure { border-inline-start: 3px solid var(--primary); }
+.sim-heading, .sim-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.sim-heading { justify-content: space-between; margin-bottom: 10px; }
+.sim-inline { align-items: end; }
+.sim-meta, .sim-disclosure p, .sim-legend { color: var(--muted); }
+.sim-meta, .sim-legend, .simulation-workspace table { font-size: .82rem; }
+.sim-feedback, .sim-confirm { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--surface); }
+.sim-confirm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.sim-confirm p { margin: 0 auto 0 0; }
+.sim-tag, .sim-status { border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; font-size: .74rem; font-weight: 700; white-space: nowrap; }
+.sim-tag, .sim-status-running { background: var(--primary-soft); color: var(--primary); }
+.sim-status-completed { background: var(--green-soft); color: var(--green); }
+.sim-status-failed { background: var(--red-soft); color: var(--red); }
+.sim-status-queued { background: var(--amber-soft); color: var(--text); }
+.sim-status-cancelled { color: var(--muted); }
+.simulation-workspace label { display: grid; gap: 4px; min-width: 0; font-size: .8rem; font-weight: 700; }
+.simulation-workspace :is(input, select) { min-width: 0; max-width: 100%; }
+.simulation-workspace .panel > label { max-width: 400px; }
+.simulation-workspace .sim-inline label { max-width: min(100%, 430px); }
+.sim-editor, .sim-sweep { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.sim-input-grid, .sim-stats { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+.sim-editor fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.sim-editor > fieldset { display: grid; gap: 12px; }
+.sim-editor legend { font-weight: 800; }
+.sim-editor .sim-geometry { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.sim-geometry legend { padding-inline: 5px; }
+.sim-geometry-list { max-height: 148px; overflow: auto; list-style: none; margin: 0; padding: 0; }
+.sim-geometry-list li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 14px; padding: 6px 0; border-top: 1px solid var(--line); font-size: .78rem; }
+.sim-editor .sim-layout { max-height: 250px; }
+.sim-reference { padding: 8px 0; }
+.simulation-workspace summary { font-weight: 700; cursor: pointer; }
+.sim-layout { display: block; width: 100%; height: auto; max-height: 420px; margin: 8px 0; border-radius: 8px; background: var(--surface-soft); }
+.sim-layout-edit { cursor: crosshair; }
+.sim-layout-surface { fill: var(--surface-strong); }
+.sim-obstacle { stroke: var(--text); stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.sim-obstacle-draft, .sim-service { fill: var(--amber); color: var(--amber); }
+.sim-entrance { fill: var(--green); color: var(--green); }
+.sim-exit { fill: var(--blue); color: var(--blue); }
+.sim-agent { fill: var(--primary); }
+.sim-agent.selected { stroke: var(--text); stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.sim-trail { stroke: var(--primary); stroke-width: 2px; vector-effect: non-scaling-stroke; fill: none; }
+.sim-legend span + span, .sim-legend span:not(:first-child), .sim-queue-key { margin-inline-start: 8px; }
+.sim-result-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+.sim-play-controls output, .sim-stats dd { font-variant-numeric: tabular-nums; }
+.sim-play-controls + label, .sim-result-grid label + label { margin-top: 8px; }
+.sim-stats { margin: 12px 0; }
+.sim-stats div { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.sim-stats dt { color: var(--muted); font-size: .74rem; }
+.sim-stats dd { margin: 2px 0 0; font-weight: 800; }
+.sim-chart svg { width: 100%; height: auto; }
+.sim-chart svg text { fill: var(--muted); font-size: 12px; }
+.sim-chart polyline { fill: none; stroke-width: 2.5px; vector-effect: non-scaling-stroke; }
+.sim-axis { fill: none; stroke: var(--line); }
+.sim-playhead { stroke: var(--muted); stroke-dasharray: 4 4; }
+.sim-occupancy-line { stroke: var(--primary); }
+.sim-occupancy-key { color: var(--primary); }
+.sim-queue-line { stroke: var(--teal); stroke-dasharray: 5 3; }
+.sim-queue-key { color: var(--teal); }
+.sim-scroll { overflow: auto; }
+.sim-history { max-height: 300px; }
+.simulation-workspace table { border-collapse: collapse; width: 100%; text-align: left; }
+.simulation-workspace :is(th, td) { padding: 7px 8px; border-bottom: 1px solid var(--line); }
+.simulation-workspace thead { position: sticky; top: 0; background: var(--surface); }
+.sim-open-run { background: var(--primary-soft); }
+.simulation-workspace table small { display: block; color: var(--muted); }
+@media (max-width: 930px) {
+  .sim-result-grid { grid-template-columns: minmax(0, 1fr); }
+}

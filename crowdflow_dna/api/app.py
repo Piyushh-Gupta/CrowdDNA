@@ -6,7 +6,7 @@ and establishes universal error handling returning standardized ErrorResponse mo
 """
 
 from collections.abc import AsyncIterator, Mapping
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from http import HTTPStatus
 import logging
 import os
@@ -35,6 +35,7 @@ from crowdflow_dna.api.routes.generated_reports import router as generated_repor
 from crowdflow_dna.api.routes.operations import router as operations_router
 from crowdflow_dna.api.routes.predictive import router as predictive_router
 from crowdflow_dna.api.routes.queues import router as queues_router
+from crowdflow_dna.api.routes.simulation import router as simulation_router
 from crowdflow_dna.api.routes.system import router as system_router
 from crowdflow_dna.api.routes.venues import router as venues_router
 from crowdflow_dna.api.schemas.common import ErrorDetail, ErrorResponse
@@ -46,6 +47,7 @@ from crowdflow_dna.errors import (
     UploadSizeExceededError,
     VideoCorruptionError,
 )
+from crowdflow_dna.simulation.service import make_simulation_service
 
 logger = logging.getLogger(__name__)
 
@@ -265,19 +267,19 @@ def create_app(
     app.include_router(queues_router)
     app.include_router(investigation_router)
     app.include_router(investigation_annotations_router)
+    app.include_router(simulation_router)
     application_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
     async def live_lifespan(application: FastAPI) -> AsyncIterator[Mapping[str, Any] | None]:
-        async with application_lifespan(application) as state:
+        async with application_lifespan(application) as state, AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(run_in_threadpool, stop_offline_jobs)
+            cleanup.push_async_callback(run_in_threadpool, stop_live_sessions)
             await run_in_threadpool(lambda: security_store().cameras.reconcile_interrupted_sessions())
-            try:
-                yield state
-            finally:
-                try:
-                    await run_in_threadpool(stop_live_sessions)
-                finally:
-                    await run_in_threadpool(stop_offline_jobs)
+            simulation = await run_in_threadpool(make_simulation_service)
+            application.state.simulation_service = simulation
+            cleanup.push_async_callback(run_in_threadpool, simulation.stop)
+            yield state
 
     app.router.lifespan_context = live_lifespan
 

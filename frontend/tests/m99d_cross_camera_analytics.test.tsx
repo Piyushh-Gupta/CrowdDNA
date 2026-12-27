@@ -457,6 +457,7 @@ describe('M9.9D Cross-Camera Analytics, Correlation, Coverage & Exports UI', () 
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
     expect(String(fetchSpy.mock.calls[0][0])).toContain('/api/operations/live/sess-cam-1/incidents/11111111-1111-1111-1111-111111111111');
 
+    await waitFor(() => expect(screen.getByRole('button', { name: /Delete incident/i })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: /Delete incident/i }));
     await waitFor(() =>
       expect(deleteSpy).toHaveBeenCalledWith('/api/operations/live/sess-cam-1/incidents/11111111-1111-1111-1111-111111111111'),
