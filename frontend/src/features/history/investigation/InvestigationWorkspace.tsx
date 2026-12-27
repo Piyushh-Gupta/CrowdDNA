@@ -11,18 +11,64 @@ import { EventEvidence, InvestigationPlayback, ObservationTimeline } from './Inv
 import { useInvestigationQuery } from './useInvestigationQuery';
 import './investigation.css';
 
+function observedBasisSet(detail: InvestigationDetail): Set<string> {
+  const bases = new Set(
+    detail.timeline.filter(row => row.valid && row.occupancy_basis).map(row => row.occupancy_basis!),
+  );
+  for (const item of detail.comparison?.observed_bases ?? []) bases.add(item);
+  for (const item of detail.measurement_provenance?.observed_bases ?? []) bases.add(item);
+  return bases;
+}
+
+function comparisonRejectionReason(current: InvestigationDetail, peer: InvestigationDetail): string {
+  const a = current.comparison;
+  const b = peer.comparison;
+  const reasons = Array.from(
+    new Set([a?.withheld_reason, b?.withheld_reason].filter((item): item is string => Boolean(item))),
+  );
+  if (reasons.length) return reasons.join(' ');
+  const currentBases = observedBasisSet(current);
+  const peerBases = observedBasisSet(peer);
+  if (currentBases.size > 1 || peerBases.size > 1 || current.measurement_provenance?.mixed_basis || peer.measurement_provenance?.mixed_basis) {
+    return 'Comparison withheld: one or both windows mix multiple occupancy measurement bases.';
+  }
+  if (!a || !b || a.available === false || b.available === false) {
+    return 'Comparison withheld: one or both artifacts lack verified occupancy measurement provenance.';
+  }
+  const sameScope = current.artifact.kind === peer.artifact.kind && (current.artifact.kind === 'job'
+    || (current.artifact.camera_id != null && current.artifact.camera_id === peer.artifact.camera_id));
+  if (!sameScope) return 'Comparison withheld: artifacts belong to different artifact types or cameras.';
+  if (a.counting_mode !== b.counting_mode) {
+    return `Comparison withheld: incompatible counting modes (${a.counting_mode ?? 'unknown'} vs ${b.counting_mode ?? 'unknown'}).`;
+  }
+  if (a.occupancy_basis !== b.occupancy_basis) {
+    return `Comparison withheld: incompatible occupancy measurement bases (${a.occupancy_basis ?? 'unknown'} vs ${b.occupancy_basis ?? 'unknown'}).`;
+  }
+  return 'Comparison withheld: these artifacts lack a shared measurement scope, counting mode, or observation provenance.';
+}
+
 function Comparison({ current, peer, clear }: { current: InvestigationDetail; peer: InvestigationDetail; clear: () => void }) {
   const a = current.comparison;
   const b = peer.comparison;
+  const currentBases = observedBasisSet(current);
+  const peerBases = observedBasisSet(peer);
   const sameScope = current.artifact.kind === peer.artifact.kind && (current.artifact.kind === 'job'
     || (current.artifact.camera_id != null && current.artifact.camera_id === peer.artifact.camera_id));
-  const supported = a && b && a.compatibility_key && a.compatibility_key === b.compatibility_key && sameScope
-    && a.value_kind === b.value_kind && a.unit === b.unit && a.scope_kind === b.scope_kind
-    && a.counting_mode === b.counting_mode && a.coverage === b.coverage;
+  const supported = Boolean(
+    a && b && a.available !== false && b.available !== false
+    && currentBases.size <= 1 && peerBases.size <= 1
+    && !current.measurement_provenance?.mixed_basis && !peer.measurement_provenance?.mixed_basis
+    && a.compatibility_key && a.compatibility_key === b.compatibility_key && sameScope
+    && a.value_kind && a.value_kind === b.value_kind && a.unit && a.unit === b.unit
+    && a.scope_kind && a.scope_kind === b.scope_kind
+    && a.counting_mode && a.counting_mode === b.counting_mode
+    && a.occupancy_basis && a.occupancy_basis === b.occupancy_basis
+    && a.coverage && a.coverage === b.coverage,
+  );
   return <section className="panel" aria-label="Historical comparison">
     <div className="panel-heading"><div><h2>Historical comparison</h2><p>Observed values from each artifact’s first retained window.</p></div>
       <button className="btn btn-secondary btn-sm" type="button" onClick={clear}>Clear comparison</button></div>
-    {supported ? <><p>{a.value_kind.replaceAll('_', ' ')} · {a.unit} · {a.scope_kind} · {a.counting_mode.replaceAll('_', ' ')}</p>
+    {supported ? <><p>{a!.value_kind!.replaceAll('_', ' ')} · {a!.unit} · {a!.scope_kind} · {a!.counting_mode!.replaceAll('_', ' ')} · basis: {a!.occupancy_basis!.replaceAll('_', ' ')}</p>
       <div className="inv-scroll"><table><thead><tr><th scope="col">Artifact</th><th scope="col">Observed samples</th><th scope="col">Mean</th><th scope="col">Peak</th></tr></thead>
         <tbody>{[current, peer].map(item => {
           const values = item.timeline.filter(row => row.valid && row.occupancy != null).map(row => row.occupancy!);
@@ -30,7 +76,7 @@ function Comparison({ current, peer, clear }: { current: InvestigationDetail; pe
             <td>{values.length ? (values.reduce((sum, count) => sum + count, 0) / values.length).toFixed(1) : '—'}</td>
             <td>{values.length ? Math.max(...values) : '—'}</td></tr>;
         })}</tbody></table></div>
-      </> : <p role="status">These artifacts lack a shared measurement scope, counting mode, or observation provenance.</p>}
+      </> : <p role="status">{comparisonRejectionReason(current, peer)}</p>}
   </section>;
 }
 

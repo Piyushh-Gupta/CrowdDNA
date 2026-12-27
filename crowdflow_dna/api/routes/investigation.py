@@ -49,7 +49,7 @@ def artifacts(request: Request, filters: Annotated[Filters, Depends(_filters)]) 
 
 @router.get("/events")
 def events(request: Request, filters: Annotated[Filters, Depends(_filters)]) -> dict[str, Any]:
-    """List authorized incident and operational event search results."""
+    """List authorized incident, operational, and retained queue event search results with coverage metadata."""
     _require_local(request)
     return list_events(actor(request), filters)
 

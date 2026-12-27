@@ -13,6 +13,7 @@ PREDICTIVE_DISCLAIMER = (
 
 AvailabilityStatus = Literal["AVAILABLE", "EXPERIMENTAL", "INSUFFICIENT_DATA", "UNAVAILABLE"]
 PredictiveEvidenceKind = Literal["job", "recording", "live", "stale", "unavailable"]
+ForecastModelName = Literal["last_value_persistence", "damped_holt_conformal"]
 
 
 class TemporalFeaturePoint(BaseModel):
@@ -23,6 +24,7 @@ class TemporalFeaturePoint(BaseModel):
     index: int = Field(ge=0)
     timestamp_s: float = Field(ge=0.0)
     occupancy: float = Field(ge=0.0)
+    occupancy_basis: str | None = None
     active_tracks: float | None = Field(default=None, ge=0.0)
     raw_detections: float | None = Field(default=None, ge=0.0)
     rate_of_change_per_s: float | None = None
@@ -70,6 +72,8 @@ class OccupancyForecastResult(BaseModel):
     origin_occupancy: float | None = None
     recent_slope_per_s: float | None = None
     contiguous_points: int = Field(ge=0)
+    occupancy_basis: str | None = None
+    basis_transition_count: int = Field(default=0, ge=0)
     residual_mae: float | None = None
     residual_rmse: float | None = None
     interval_method: str
@@ -113,6 +117,9 @@ class PredictiveAnalysisResponse(BaseModel):
     contiguous_observations: int = Field(ge=0)
     gap_count: int = Field(ge=0)
     stale_or_invalid_dropped: int = Field(ge=0)
+    occupancy_basis: str | None = None
+    observed_occupancy_bases: list[str] = Field(default_factory=list)
+    basis_transition_count: int = Field(default=0, ge=0)
     historical_summary: dict[str, float | int | None]
     history: list[TemporalFeaturePoint]
     forecast: OccupancyForecastResult

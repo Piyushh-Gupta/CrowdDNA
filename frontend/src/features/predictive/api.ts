@@ -1,5 +1,5 @@
 import { apiClient } from '../../api/client';
-import type { PredictiveAnalysisResponse, PredictiveEvaluationReport } from './types';
+import type { ForecastModelName, PredictiveAnalysisResponse, PredictiveEvaluationReport } from './types';
 
 export interface PredictiveAnalyzeQuery {
   job_id?: string;
@@ -8,6 +8,7 @@ export interface PredictiveAnalyzeQuery {
   zone_id?: string;
   horizon_s?: number;
   step_s?: number;
+  model_name?: ForecastModelName;
   z_threshold?: number;
   persistence_s?: number;
 }
@@ -23,6 +24,7 @@ export function analyzePredictive(
   if (params.zone_id) qs.set('zone_id', params.zone_id);
   if (params.horizon_s !== undefined) qs.set('horizon_s', String(params.horizon_s));
   if (params.step_s !== undefined) qs.set('step_s', String(params.step_s));
+  if (params.model_name) qs.set('model_name', params.model_name);
   if (params.z_threshold !== undefined) qs.set('z_threshold', String(params.z_threshold));
   if (params.persistence_s !== undefined) qs.set('persistence_s', String(params.persistence_s));
   return apiClient.get<PredictiveAnalysisResponse>(`/api/predictive/analyze?${qs.toString()}`, signal);

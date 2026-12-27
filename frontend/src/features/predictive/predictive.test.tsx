@@ -86,6 +86,9 @@ const sampleAnalysis: PredictiveAnalysisResponse = {
   contiguous_observations: 20,
   gap_count: 0,
   stale_or_invalid_dropped: 0,
+  occupancy_basis: 'density_assisted',
+  observed_occupancy_bases: ['density_assisted'],
+  basis_transition_count: 0,
   historical_summary: {
     count_observations: 20,
     mean_occupancy: 14.5,
@@ -102,6 +105,7 @@ const sampleAnalysis: PredictiveAnalysisResponse = {
       index: 0,
       timestamp_s: 0,
       occupancy: 10,
+      occupancy_basis: 'density_assisted',
       active_tracks: 10,
       raw_detections: 10,
       rate_of_change_per_s: null,
@@ -124,6 +128,7 @@ const sampleAnalysis: PredictiveAnalysisResponse = {
       index: 1,
       timestamp_s: 19,
       occupancy: 28,
+      occupancy_basis: 'density_assisted',
       active_tracks: 28,
       raw_detections: 28,
       rate_of_change_per_s: 1.2,
@@ -145,7 +150,7 @@ const sampleAnalysis: PredictiveAnalysisResponse = {
   ],
   forecast: {
     status: 'EXPERIMENTAL',
-    model_name: 'damped_holt_conformal',
+    model_name: 'last_value_persistence',
     scope_kind: 'scene',
     scope_id: null,
     horizon_s: 15,
@@ -154,31 +159,33 @@ const sampleAnalysis: PredictiveAnalysisResponse = {
     origin_occupancy: 28,
     recent_slope_per_s: 1.1,
     contiguous_points: 20,
+    occupancy_basis: 'density_assisted',
+    basis_transition_count: 0,
     residual_mae: 1.8,
     residual_rmse: 2.3,
-    interval_method: 'walk_forward_conformal_quantile_sqrt_h',
+    interval_method: 'walk_forward_persistence_empirical_quantile_sqrt_steps',
     unavailable_reason: null,
     limitations: ['Extrapolation reflects recent movement trend only.'],
     points: [
       {
         horizon_s: 5,
         target_timestamp_s: 24,
-        predicted_occupancy: 32,
-        lower_80: 29,
-        upper_80: 35,
-        lower_95: 27,
-        upper_95: 37,
+        predicted_occupancy: 28,
+        lower_80: 25,
+        upper_80: 31,
+        lower_95: 23,
+        upper_95: 33,
         persistence_baseline: 28,
         damped_trend_baseline: 31.5,
       },
       {
-        horizon_s: 10,
-        target_timestamp_s: 29,
-        predicted_occupancy: 35,
-        lower_80: 31,
-        upper_80: 39,
-        lower_95: 28,
-        upper_95: 42,
+        horizon_s: 15,
+        target_timestamp_s: 34,
+        predicted_occupancy: 28,
+        lower_80: 24,
+        upper_80: 32,
+        lower_95: 21,
+        upper_95: 35,
         persistence_baseline: 28,
         damped_trend_baseline: 34,
       },
@@ -240,6 +247,9 @@ describe('M9.12 Predictive Intelligence & Anomaly UI', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('HISTORICAL OBSERVATIONS')).toBeInTheDocument();
     expect(screen.getByText('EXPERIMENTAL FORECAST (+15s)')).toBeInTheDocument();
+    expect(screen.getByText('Last-value persistence forecast')).toBeInTheDocument();
+    expect(screen.getByText('Model: last_value_persistence (default)')).toBeInTheDocument();
+    expect(screen.getByText('Basis: density_assisted')).toBeInTheDocument();
     expect(screen.getByText(/Observed occupancy reached 28.0/i)).toBeInTheDocument();
     expect(screen.getByText('Historical upload observations')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Results by dataset, horizon, input and split'));
@@ -329,5 +339,74 @@ describe('M9.12 Predictive Intelligence & Anomaly UI', () => {
     expect(screen.getByText('Stale observations')).toBeInTheDocument();
     expect(screen.queryByText('Historical upload observations')).not.toBeInTheDocument();
     expect(analyze.mock.calls.find(([query]) => query.job_id === 'job-delayed')?.[1]?.aborted).toBe(true);
+  });
+
+  it('validates horizon/step combinations inline, exposes experimental Holt, and surfaces basis switches', async () => {
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/auth/session')) return makeAccount('operator') as never;
+      if (url.startsWith('/api/live/sessions')) return [] as never;
+      if (url.startsWith('/api/cameras')) return { cameras: [] } as never;
+      return [] as never;
+    });
+    vi.spyOn(apiClient, 'listJobs').mockResolvedValue([
+      {
+        job_id: 'job-basis',
+        status: 'completed',
+        created_at: '2026-12-09T10:00:00Z',
+        source_filename: 'basis_switch.mp4',
+      } as never,
+    ]);
+    vi.spyOn(predApi, 'getPredictiveEvaluation').mockResolvedValue(sampleEval);
+    const analyze = vi.spyOn(predApi, 'analyzePredictive').mockImplementation(async (params) => ({
+      ...sampleAnalysis,
+      occupancy_basis: 'active_tracks',
+      observed_occupancy_bases: ['density_assisted', 'active_tracks'],
+      basis_transition_count: 1,
+      forecast: {
+        ...sampleAnalysis.forecast,
+        model_name: params.model_name ?? 'last_value_persistence',
+        occupancy_basis: 'active_tracks',
+        basis_transition_count: 1,
+      },
+    }));
+
+    renderWithAuth(<PredictiveAnalyticsPanel />);
+    expect(await screen.findByText('Basis switches: 1')).toBeInTheDocument();
+    expect(screen.getByText(/Observed bases: density_assisted → active_tracks/i)).toBeInTheDocument();
+    expect(analyze).toHaveBeenCalledWith(
+      expect.objectContaining({ model_name: 'last_value_persistence', horizon_s: 15, step_s: 5 }),
+      expect.anything(),
+    );
+
+    const callCountBeforeInvalid = analyze.mock.calls.length;
+    const stepSelect = screen.getByRole('combobox', { name: /Forecast step/i });
+    fireEvent.change(stepSelect, { target: { value: '10' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/exact integer multiple/i);
+    expect(analyze.mock.calls.length).toBe(callCountBeforeInvalid);
+
+    fireEvent.change(stepSelect, { target: { value: '1' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/between 1 and 12/i);
+    expect(analyze.mock.calls.length).toBe(callCountBeforeInvalid);
+
+    fireEvent.change(stepSelect, { target: { value: '5' } });
+    await waitFor(() => expect(analyze).toHaveBeenCalledTimes(2));
+    const persistenceInput = screen.getByLabelText(/Persistence \(s\)/i);
+    const callCountBeforeEmpty = analyze.mock.calls.length;
+    fireEvent.change(persistenceInput, { target: { value: '' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/required/i);
+    expect(analyze.mock.calls.length).toBe(callCountBeforeEmpty);
+
+    fireEvent.change(persistenceInput, { target: { value: '1.5' } });
+    const modelSelect = screen.getByRole('combobox', { name: /Forecast model/i });
+    fireEvent.change(modelSelect, { target: { value: 'damped_holt_conformal' } });
+
+    await waitFor(() =>
+      expect(analyze).toHaveBeenCalledWith(
+        expect.objectContaining({ model_name: 'damped_holt_conformal', horizon_s: 15, step_s: 5 }),
+        expect.anything(),
+      ),
+    );
+    expect(await screen.findByText('Model: damped_holt_conformal (experimental)')).toBeInTheDocument();
+    expect(screen.getByText(/Damped Holt extrapolation \(experimental\)/i)).toBeInTheDocument();
   });
 });

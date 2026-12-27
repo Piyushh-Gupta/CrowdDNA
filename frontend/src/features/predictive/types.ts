@@ -1,9 +1,11 @@
 export type AvailabilityStatus = 'AVAILABLE' | 'EXPERIMENTAL' | 'INSUFFICIENT_DATA' | 'UNAVAILABLE';
+export type ForecastModelName = 'last_value_persistence' | 'damped_holt_conformal';
 
 export interface TemporalFeaturePoint {
   index: number;
   timestamp_s: number;
   occupancy: number;
+  occupancy_basis?: string | null;
   active_tracks: number | null;
   raw_detections: number | null;
   rate_of_change_per_s: number | null;
@@ -21,6 +23,7 @@ export interface TemporalFeaturePoint {
   mean_speed_mps: number | null;
   gap_before: boolean;
   valid: boolean;
+  continuity_ended?: boolean;
 }
 
 export interface PredictiveHorizonPoint {
@@ -46,6 +49,8 @@ export interface OccupancyForecastResult {
   origin_occupancy: number | null;
   recent_slope_per_s: number | null;
   contiguous_points: number;
+  occupancy_basis?: string | null;
+  basis_transition_count?: number;
   residual_mae: number | null;
   residual_rmse: number | null;
   interval_method: string;
@@ -85,6 +90,9 @@ export interface PredictiveAnalysisResponse {
   contiguous_observations: number;
   gap_count: number;
   stale_or_invalid_dropped: number;
+  occupancy_basis?: string | null;
+  observed_occupancy_bases?: string[];
+  basis_transition_count?: number;
   historical_summary: Record<string, number | null>;
   history: TemporalFeaturePoint[];
   forecast: OccupancyForecastResult;

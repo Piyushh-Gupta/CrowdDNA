@@ -53,14 +53,33 @@ export function ObservationTimeline({ detail, selected, select, openNext, openPr
   detail: InvestigationDetail; selected: ObservationPoint | null; select: (point: ObservationPoint) => void;
   openNext?: () => void; openPrevious?: () => void;
 }) {
+  const observedBases = Array.from(new Set(
+    detail.timeline.filter(point => point.valid && point.occupancy_basis).map(point => point.occupancy_basis!),
+  ));
+  const mixedBasis = detail.measurement_provenance?.mixed_basis || observedBases.length > 1;
+  const provenanceParts = [
+    detail.source_clock && `clock: ${detail.source_clock.replaceAll('_', ' ')}`,
+    detail.counting_mode && `mode: ${detail.counting_mode.replaceAll('_', ' ')}`,
+  ].filter(Boolean);
+
   return <section className="panel" aria-label="Observation timeline">
-    <div className="panel-heading"><div><h2>Observation timeline</h2><p>Source time and observed occupancy.</p></div></div>
+    <div className="panel-heading"><div><h2>Observation timeline</h2>
+      <p>Source time and observed occupancy.{provenanceParts.length ? ` (${provenanceParts.join(' · ')})` : ''}</p>
+      {mixedBasis && <p role="status"><small>Mixed measurement bases in window; continuity breaks mark basis transitions.</small></p>}
+    </div></div>
     {detail.timeline.length ? <div className="inv-scroll inv-observations"><table>
-      <thead><tr><th scope="col">Source time</th><th scope="col">Occupancy</th><th scope="col">Alignment</th></tr></thead>
-      <tbody>{detail.timeline.map((point, index) => <tr key={`${point.epoch}:${point.source_frame_index}:${index}`}>
+      <thead><tr><th scope="col">Source time</th><th scope="col">Occupancy</th><th scope="col">Basis</th><th scope="col">Alignment</th></tr></thead>
+      <tbody>{detail.timeline.map((point, index) => <tr key={`${point.epoch}:${point.source_frame_index}:${index}`}
+        data-continuity-break={point.gap_before ? 'true' : undefined}>
         <td><button className="btn btn-secondary btn-sm" type="button" aria-pressed={selected === point} onClick={() => select(point)}>
-          {point.source_time_s.toFixed(2)} s</button>{point.gap_before && <small>Continuity break</small>}</td>
-        <td>{point.valid ? point.occupancy ?? '—' : 'Unavailable'}</td><td>{point.media_time_s != null && detail.media.mapping_state === 'verified' ? 'Verified' : 'Source time only'}</td>
+          {point.source_time_s.toFixed(2)} s</button>{point.gap_before && <small>
+            {point.basis_transition
+              ? `Continuity break · ${point.basis_transition.replace('->', ' → ').replaceAll('_', ' ')}`
+              : 'Continuity break'}
+          </small>}</td>
+        <td>{point.valid ? point.occupancy ?? '—' : 'Unavailable'}</td>
+        <td>{point.valid && point.occupancy_basis ? point.occupancy_basis.replaceAll('_', ' ') : '—'}</td>
+        <td>{point.media_time_s != null && detail.media.mapping_state === 'verified' ? 'Verified' : 'Source time only'}</td>
       </tr>)}</tbody>
     </table></div> : <p className="empty-state">No authoritative observations in this window.</p>}
     {(openNext || openPrevious) && <div className="inv-actions inv-pagination" aria-label="Observation pagination">
@@ -78,6 +97,7 @@ export function EventEvidence({ event, detail, seek }: { event: InvestigationEve
   return <section className="panel" aria-label="Selected event evidence">
     <h2>{event.title}</h2><p>{event.kind}{event.severity && ` · ${event.severity}`}{event.source_time_s != null && ` · ${event.source_time_s.toFixed(2)} s source`}</p>
     {event.evidence_classification && <p>{event.evidence_classification.replaceAll('_', ' ')}</p>}
+    {event.queue_id && event.queue_revision != null && <p>Queue revision {event.queue_revision}</p>}
     {event.kind === 'anomaly' && <p>Experimental predictive evidence.</p>}
     <div className="inv-actions">
       {event.media_time_s != null && detail?.media.mapping_state === 'verified' && seek &&

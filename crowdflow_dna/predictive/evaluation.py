@@ -236,7 +236,12 @@ def _evaluate(
         # boundary detection at the start of the deployed forecaster's bounded window.
         history = series.timeline[max(0, index - FORECAST_WINDOW_POINTS):index + 1]
         features, _, _ = extract_features_from_job(history, fps=series.fps, sampling_step=series.stride)
-        forecast = forecast_short_horizon(features, horizon_s=max(horizons_s), step_s=FORECAST_STEP_S)
+        forecast = forecast_short_horizon(
+            features,
+            horizon_s=max(horizons_s),
+            step_s=FORECAST_STEP_S,
+            model_name=_HOLT,
+        )
         if not forecast.points or forecast.origin_timestamp_s is None:
             continue
         if abs(forecast.origin_timestamp_s - timestamp) > 0.0001:
@@ -328,7 +333,7 @@ def run_predictive_benchmark(
         ],
         limitations=[
             "Ground-truth counts isolate forecast error. Paired detector timelines include inference error and require verified alignment to the annotated clip. Unavailable paired evidence produces no detector-estimate scores.",
-            "The deployed bounds are nominal levels from an empirical residual heuristic. Coverage is measured on held-out outcomes. Persistence, trend and Ridge comparison rows have no deployed bounds.",
+            "The damped_holt_conformal rows report empirical holdout coverage of the exploratory damped Holt bands; last_value_persistence also emits walk-forward persistence residual bands at runtime, while trend and Ridge comparison rows have no deployed uncertainty bounds.",
             "Rows with zero samples have insufficient eligible history or targets for that sequence, split and horizon.",
             "These offline clips evaluate occupancy extrapolation. Behavioral warning and safety validity remain unverified.",
         ],

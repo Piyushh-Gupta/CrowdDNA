@@ -56,6 +56,53 @@ def _flush_episode(
     )
 
 
+def _is_segment_break(pt: TemporalFeaturePoint, prev_pt: TemporalFeaturePoint | None) -> bool:
+    """Return True when continuity resets due to a gap or an occupancy basis switch."""
+    if pt.gap_before:
+        return True
+    if prev_pt is None:
+        return False
+    return pt.occupancy_basis != prev_pt.occupancy_basis
+
+
+def _explain_occupancy_surge(p: TemporalFeaturePoint, duration: float) -> tuple[float, float, float, float, str]:
+    med = p.rolling_median or 0.0
+    mad = p.rolling_mad or 0.0
+    rz = p.robust_z or 0.0
+    return (
+        p.occupancy,
+        med,
+        mad,
+        rz,
+        f"Observed occupancy reached {p.occupancy:.1f} vs causal baseline median "
+        f"{med:.1f} (MAD {mad:.1f}, z={rz:.2f}) for {duration:.1f}s.",
+    )
+
+
+def _flush_occupancy_surge(
+    findings: list[AnomalyFinding],
+    occ_buf: list[TemporalFeaturePoint],
+    *,
+    persistence_s: float,
+    calibrated: bool,
+    artifact_id: str,
+) -> None:
+    _flush_episode(
+        findings,
+        occ_buf,
+        kind="occupancy_surge",
+        metric_name="occupancy",
+        metric_unit="pedestrians",
+        persistence_s=persistence_s,
+        calibrated=calibrated,
+        artifact_id=artifact_id,
+        explain_fn=_explain_occupancy_surge,
+        limitations=[
+            "Reflects image-space pedestrian count fluctuations relative to recent stream history.",
+        ],
+    )
+
+
 def detect_temporal_anomalies(
     points: Sequence[TemporalFeaturePoint],
     *,
@@ -71,78 +118,40 @@ def detect_temporal_anomalies(
 
     # 1. Occupancy Surge relative to causal trailing baseline
     occ_buf: list[TemporalFeaturePoint] = []
+    prev_pt: TemporalFeaturePoint | None = None
     for pt in points:
-        if pt.gap_before:
-            _flush_episode(
-                findings,
-                occ_buf,
-                kind="occupancy_surge",
-                metric_name="occupancy",
-                metric_unit="pedestrians",
-                persistence_s=persistence_s,
-                calibrated=calibrated,
-                artifact_id=artifact_id,
-                explain_fn=lambda p, d: (
-                    p.occupancy,
-                    p.rolling_median or 0.0,
-                    p.rolling_mad or 0.0,
-                    p.robust_z or 0.0,
-                    f"Observed occupancy reached {p.occupancy:.1f} vs causal baseline median "
-                    f"{(p.rolling_median or 0.0):.1f} (MAD {(p.rolling_mad or 0.0):.1f}, z={(p.robust_z or 0.0):.2f}) for {d:.1f}s.",
-                ),
-                limitations=[
-                    "Reflects image-space pedestrian count fluctuations relative to recent stream history.",
-                ],
+        if not pt.valid:
+            _flush_occupancy_surge(
+                findings, occ_buf, persistence_s=persistence_s, calibrated=calibrated, artifact_id=artifact_id,
             )
             occ_buf = []
-        if pt.robust_z is not None and pt.robust_z >= z_threshold and pt.occupancy >= 3.0:
+            prev_pt = None
+            continue
+        segment_break = _is_segment_break(pt, prev_pt)
+        if segment_break:
+            _flush_occupancy_surge(
+                findings, occ_buf, persistence_s=persistence_s, calibrated=calibrated, artifact_id=artifact_id,
+            )
+            occ_buf = []
+        basis_switched_without_gap = prev_pt is not None and not pt.gap_before and pt.occupancy_basis != prev_pt.occupancy_basis
+        if (
+            not basis_switched_without_gap
+            and pt.robust_z is not None
+            and pt.robust_z >= z_threshold
+            and pt.occupancy >= 3.0
+        ):
             occ_buf.append(pt)
         else:
-            _flush_episode(
-                findings,
-                occ_buf,
-                kind="occupancy_surge",
-                metric_name="occupancy",
-                metric_unit="pedestrians",
-                persistence_s=persistence_s,
-                calibrated=calibrated,
-                artifact_id=artifact_id,
-                explain_fn=lambda p, d: (
-                    p.occupancy,
-                    p.rolling_median or 0.0,
-                    p.rolling_mad or 0.0,
-                    p.robust_z or 0.0,
-                    f"Observed occupancy reached {p.occupancy:.1f} vs causal baseline median "
-                    f"{(p.rolling_median or 0.0):.1f} (MAD {(p.rolling_mad or 0.0):.1f}, z={(p.robust_z or 0.0):.2f}) for {d:.1f}s.",
-                ),
-                limitations=[
-                    "Reflects image-space pedestrian count fluctuations relative to recent stream history.",
-                ],
+            _flush_occupancy_surge(
+                findings, occ_buf, persistence_s=persistence_s, calibrated=calibrated, artifact_id=artifact_id,
             )
             occ_buf = []
-    _flush_episode(
-        findings,
-        occ_buf,
-        kind="occupancy_surge",
-        metric_name="occupancy",
-        metric_unit="pedestrians",
-        persistence_s=persistence_s,
-        calibrated=calibrated,
-        artifact_id=artifact_id,
-        explain_fn=lambda p, d: (
-            p.occupancy,
-            p.rolling_median or 0.0,
-            p.rolling_mad or 0.0,
-            p.robust_z or 0.0,
-            f"Observed occupancy reached {p.occupancy:.1f} vs causal baseline median "
-            f"{(p.rolling_median or 0.0):.1f} (MAD {(p.rolling_mad or 0.0):.1f}, z={(p.robust_z or 0.0):.2f}) for {d:.1f}s.",
-        ),
-        limitations=[
-            "Reflects image-space pedestrian count fluctuations relative to recent stream history.",
-        ],
+        prev_pt = pt
+    _flush_occupancy_surge(
+        findings, occ_buf, persistence_s=persistence_s, calibrated=calibrated, artifact_id=artifact_id,
     )
 
-    # Each baseline precedes its candidate and restarts on a gap.
+    # Each baseline precedes its candidate and restarts on a gap or occupancy basis switch.
     for metric, minimum, scale_floor, emit in (
         ("rate_of_change_per_s", 0.5, 0.5, _emit_slope_finding),
         ("stagnant_ratio", 0.45, 0.08, _emit_movement_finding),
@@ -167,9 +176,17 @@ def _causal_episodes(
     history: deque[float] = deque(maxlen=20)
     episode: list[TemporalFeaturePoint] = []
     baselines: dict[int, tuple[float, float, float]] = {}
+    prev_pt: TemporalFeaturePoint | None = None
     for point in points:
+        if not point.valid:
+            history.clear()
+            if episode:
+                yield episode, baselines
+                episode, baselines = [], {}
+            prev_pt = None
+            continue
         value = getattr(point, metric)
-        if point.gap_before or value is None:
+        if _is_segment_break(point, prev_pt) or value is None:
             history.clear()
             if episode:
                 yield episode, baselines
@@ -188,6 +205,7 @@ def _causal_episodes(
         if not hit and episode:
             yield episode, baselines
             episode, baselines = [], {}
+        prev_pt = point
     if episode:
         yield episode, baselines
 

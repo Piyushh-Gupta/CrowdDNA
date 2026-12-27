@@ -112,10 +112,18 @@ export function InvestigationInventory({ open, openEvent, compare }: {
             {compare && <button className="btn btn-secondary btn-sm" type="button" onClick={() => compare(row)}>Compare</button>}</div></td>
         </tr>)}</tbody>
       </table></div> : <p className="empty-state">No artifacts match these filters.</p>)}
+    {mode === 'events' && <div role="note" aria-label="Event search coverage">
+      <p><small>{historyEvents?.data?.search_coverage?.disclosure
+        ?? 'Global event search covers indexed alert incidents, operational geometry events, and retained queue measurement events. Experimental retrospective anomalies are computed only when opening an individual artifact.'}</small></p>
+      {historyEvents?.data?.search_coverage && <p><small>
+        Included: {historyEvents.data.search_coverage.included_sources.map(item => item.label).join(', ')}
+        {' · '}Excluded: {historyEvents.data.search_coverage.excluded_sources.map(item => item.label).join(', ')}
+      </small></p>}
+    </div>}
     {mode === 'events' && historyEvents?.data && (historyEvents.data.events.length ?
       <div className="inv-scroll"><table><thead><tr><th scope="col">Event</th><th scope="col">Severity</th><th scope="col">Time</th><th scope="col">Action</th></tr></thead>
         <tbody>{historyEvents.data.events.map(row => <tr key={`${row.kind}:${row.id}`}>
-          <td><strong>{row.title}</strong><small>{row.kind}{row.evidence_classification && ` · ${row.evidence_classification.replaceAll('_', ' ')}`}</small></td>
+          <td><strong>{row.title}</strong><small>{row.kind}{row.evidence_classification && ` · ${row.evidence_classification.replaceAll('_', ' ')}`}{row.queue_id && row.queue_revision != null && ` · queue rev ${row.queue_revision}`}</small></td>
           <td>{row.severity ?? '—'}</td><td>{row.occurred_at != null ? localDate(row.occurred_at) : row.source_time_s == null ? '—' : `${row.source_time_s.toFixed(2)} s source`}</td>
           <td><button className="btn btn-secondary btn-sm" type="button" onClick={() => openEvent(row)}>Open event</button></td>
         </tr>)}</tbody>
