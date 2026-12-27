@@ -84,6 +84,7 @@ export const AppRouter = () => (
                 <Route path="/venues" element={<Lazy.Venues />} />
                 <Route path="/queues" element={<Lazy.Queues />} />
                 <Route path="/simulation" element={<Lazy.Simulation />} />
+                <Route path="/assistant" element={<Lazy.Assistant />} />
                 <Route path="/logs" element={<ProductEvents />} />
                 <Route path="/events" element={<ProductEvents />} />
                 <Route path="/reports" element={<ProductReports />} />
