@@ -50,5 +50,8 @@ export const Wall = lazy(() =>
 export const Settings = lazy(() =>
   import('../features/settings/pages/index').catch(() => ({ default: Fallback }))
 );
+export const Admin = lazy(() =>
+  import('../features/admin/AdminWorkspace').catch(() => ({ default: Fallback }))
+);
 export const Workflows = Inference;
 export const Explainability = Analytics;

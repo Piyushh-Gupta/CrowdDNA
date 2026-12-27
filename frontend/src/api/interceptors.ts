@@ -56,8 +56,16 @@ export const responseInterceptor = async <T = any>(response: Response): Promise<
     throw new ApiError(message, response.statusText || 'HTTP_ERROR', response.status, text);
   }
 
-  if (response.status === 204) {
+  if (response.status === 204 || response.status === 205) {
     return undefined as unknown as T;
+  }
+
+  if (typeof response.text === 'function') {
+    const raw = await response.text();
+    if (!raw.trim()) {
+      return undefined as unknown as T;
+    }
+    return JSON.parse(raw) as T;
   }
 
   return response.json() as Promise<T>;

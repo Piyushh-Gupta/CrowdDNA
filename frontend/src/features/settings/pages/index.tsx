@@ -135,7 +135,10 @@ export function SettingsPage() {
 
       {admin && <section className="card" aria-label="Operations and storage">
         <h2>Operations and storage</h2>
-        <button className="btn btn-secondary btn-sm" type="button" onClick={() => void refreshOperations()}>Refresh status</button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '10px' }}>
+          <Link to="/admin" className="btn btn-primary btn-sm">Open Administration Workspace</Link>
+          <button className="btn btn-secondary btn-sm" type="button" onClick={() => void refreshOperations()}>Refresh status</button>
+        </div>
         {operationsError && <p role="alert">{operationsError}</p>}
         {operations && <dl>
           <dt>Pending offline jobs</dt><dd>{operations.queue.pending} / {operations.queue.capacity}</dd>

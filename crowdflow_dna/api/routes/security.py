@@ -8,11 +8,19 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from crowdflow_dna.api.access import actor, token_for
-from crowdflow_dna.api.security import COOKIE, SESSION_SECONDS, Role, csrf_token, security_store
+from crowdflow_dna.api.routes.live import _require_local
+from crowdflow_dna.api.security import COOKIE, SESSION_SECONDS, Identity, Role, csrf_token, security_store
 from crowdflow_dna.api.storage import artifact_id, artifact_roots, retention_inventory, storage_status
 from crowdflow_dna.api.jobs.manager import get_job_manager
 
 router = APIRouter(prefix="/api", tags=["Security"])
+
+
+def _require_admin(request: Request) -> Identity:
+    identity = actor(request)
+    if identity.role != "admin":
+        raise HTTPException(403, "Administrator access required.")
+    return identity
 
 
 class Credentials(BaseModel):
@@ -81,9 +89,11 @@ def logout(request: Request) -> Response:
 @router.post("/admin/accounts", status_code=201, response_class=Response)
 def create_account(account: Account, request: Request) -> Response:
     """Create an account with a named role."""
+    _require_local(request)
+    admin_identity = _require_admin(request)
     try:
         security_store().create_user(account.username, account.role, account.password.get_secret_value(),
-                                     actor=actor(request).username)
+                                     actor=admin_identity.username)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
     return Response(status_code=201)
@@ -92,15 +102,19 @@ def create_account(account: Account, request: Request) -> Response:
 @router.delete("/admin/accounts/{username}/sessions", status_code=204, response_class=Response)
 def revoke_account(username: str, request: Request) -> Response:
     """Revoke every session of the specified account."""
+    _require_local(request)
+    admin_identity = _require_admin(request)
     if len(username) > 64:
         raise HTTPException(400, "Account name is invalid.")
-    security_store().revoke("", actor(request).username, account=username)
+    security_store().revoke("", admin_identity.username, account=username)
     return Response(status_code=204)
 
 
 @router.post("/admin/migrate/{kind}")
 def migrate(kind: str, assignments: Migration, request: Request) -> dict[str, list[str]]:
     """Assign ownership to explicit existing records without modifying their files."""
+    _require_local(request)
+    admin_identity = _require_admin(request)
     if kind not in {"job", "live"}:
         raise HTTPException(404, "Artifact kind is invalid.")
     base = artifact_roots()[kind]
@@ -114,7 +128,7 @@ def migrate(kind: str, assignments: Migration, request: Request) -> dict[str, li
         if metadata.resolve() != metadata or not metadata.is_file():
             raise HTTPException(404, "An artifact is unavailable.")
     try:
-        security_store().claim_many(kind, ids, assignments.username, actor(request).username)
+        security_store().claim_many(kind, ids, assignments.username, admin_identity.username)
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
     return {"assigned": ids}
@@ -123,6 +137,8 @@ def migrate(kind: str, assignments: Migration, request: Request) -> dict[str, li
 @router.get("/admin/operations")
 def operations(request: Request) -> dict:
     """Return aggregate queue and storage pressure to administrators."""
+    _require_local(request)
+    _require_admin(request)
     return {"storage": storage_status(), "queue": get_job_manager().queue_status(),
             "http": request.state.http_metrics(),
             "retention_candidates": retention_inventory()}
