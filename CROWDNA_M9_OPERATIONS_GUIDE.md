@@ -75,3 +75,16 @@ Stop the local app and ensure jobs and recordings are idle before including medi
 ```
 
 Restore uses new destinations, verifies SHA-256 and database integrity, and revokes restored sessions. Point the security database, jobs and Live recording roots at the new paths after verification. Keep backups protected and use trusted manifests. A checksum detects changes relative to the saved manifest. Keep separate copies of enrollment and runtime configuration under the same administrative controls.
+
+## AI Assistant provider configuration (optional)
+
+By default (`CROWDDNA_ASSISTANT_PROVIDER=disabled`), `/assistant` uses strictly local deterministic grounded synthesis with zero external LLM calls (`external_data_shared=false`, `delivery_status=not_attempted`).
+
+To enable an optional local or explicitly authorized provider:
+
+- **Local Ollama (loopback only, no external cloud sharing):**
+  - Install and run Ollama locally (`http://127.0.0.1:11434`) and pull a model (for example `ollama pull llama3.2`).
+  - Set `CROWDDNA_ASSISTANT_PROVIDER=ollama`, `CROWDDNA_ASSISTANT_MODEL=<model>`, and optionally `CROWDDNA_ASSISTANT_BASE_URL=http://127.0.0.1:11434`.
+- **Cloud HTTPS providers (`openai_compatible`, `anthropic`, `gemini`):**
+  - Set `CROWDDNA_ASSISTANT_PROVIDER`, `CROWDDNA_ASSISTANT_MODEL`, `CROWDDNA_ASSISTANT_API_KEY`, and HTTPS `CROWDDNA_ASSISTANT_BASE_URL` (required for `openai_compatible`).
+  - External requests remain blocked unless **both** server `CROWDDNA_ASSISTANT_ALLOW_EXTERNAL=1` and per-query `allow_external_provider=true` are enabled. Private/link-local/metadata IPs, DNS failures/rebinding, HTTP proxies (`trust_env=False`), and 3xx redirects are blocked fail-closed. Raw credentials, raw images, and unauthorized records are never transmitted.

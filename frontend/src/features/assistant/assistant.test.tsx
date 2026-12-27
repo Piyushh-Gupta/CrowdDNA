@@ -136,6 +136,7 @@ function makeQueryResponse(overrides: Partial<AssistantQueryResponse> = {}): Ass
       mode: 'grounded_deterministic',
       model: null,
       external_data_shared: false,
+      delivery_status: 'not_attempted',
       disclosure: 'Synthesized locally from authorized CrowdDNA evidence.',
     },
     limitations: ['Line-crossing metrics are experimental image-space heuristics.'],
@@ -444,5 +445,109 @@ describe('M9.17 Evidence-Grounded AI Assistant Workspace', () => {
     expect(await screen.findByRole('heading', { name: 'AI Assistant', level: 1 })).toBeInTheDocument();
     const navLink = screen.getByRole('link', { name: 'AI Assistant' });
     expect(navLink).toHaveAttribute('href', '/assistant');
+  });
+
+  it('surfaces delivery_status accurately and never labels attempted or unknown external transmissions as Local only', async () => {
+    const context = makeContext({
+      provider: {
+        provider: 'openai_compatible',
+        configured: true,
+        model: 'gpt-4o-mini',
+        mode: 'external_llm',
+        external_sharing_allowed: true,
+        disclosure: 'External LLM formatting is available only when explicitly enabled per query.',
+      },
+    });
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/auth/session')) return makeAccount() as never;
+      if (url === '/api/assistant/context') return context as never;
+      return {} as never;
+    });
+
+    vi.spyOn(apiClient, 'post')
+      .mockResolvedValueOnce(
+        makeQueryResponse({
+          turn_id: 'turn-confirmed',
+          answer_summary: 'Confirmed external synthesis turn.',
+          provider_used: {
+            provider: 'openai_compatible',
+            mode: 'external_llm',
+            model: 'gpt-4o-mini',
+            external_data_shared: true,
+            delivery_status: 'transmission_confirmed',
+            disclosure: 'Formatted via opt-in external provider.',
+          },
+        }) as never,
+      )
+      .mockResolvedValueOnce(
+        makeQueryResponse({
+          turn_id: 'turn-attempted',
+          answer_summary: 'Attempted external transmission fallback turn.',
+          provider_used: {
+            provider: 'openai_compatible',
+            mode: 'provider_error',
+            model: 'gpt-4o-mini',
+            external_data_shared: false,
+            delivery_status: 'transmission_attempted',
+            disclosure: 'Provider timed out; deterministic fallback used.',
+          },
+        }) as never,
+      )
+      .mockResolvedValueOnce(
+        makeQueryResponse({
+          turn_id: 'turn-unknown',
+          answer_summary: 'Unknown external delivery fallback turn.',
+          provider_used: {
+            provider: 'openai_compatible',
+            mode: 'provider_error',
+            model: 'gpt-4o-mini',
+            external_data_shared: false,
+            delivery_status: 'unknown_delivery',
+            disclosure: 'Provider response could not be verified.',
+          },
+        }) as never,
+      )
+      .mockResolvedValueOnce(
+        makeQueryResponse({
+          turn_id: 'turn-not-attempted',
+          answer_summary: 'Pre-flight blocked local-only fallback turn.',
+          provider_used: {
+            provider: 'openai_compatible',
+            mode: 'provider_error',
+            model: 'gpt-4o-mini',
+            external_data_shared: false,
+            delivery_status: 'not_attempted',
+            disclosure: 'Blocked before outbound request; stayed local.',
+          },
+        }) as never,
+      );
+
+    renderAssistant();
+    await screen.findByText(context.provider.disclosure);
+
+    for (const q of ['Query 1', 'Query 2', 'Query 3', 'Query 4']) {
+      fireEvent.change(screen.getByLabelText('Ask a question'), { target: { value: q } });
+      fireEvent.click(screen.getByRole('button', { name: 'Ask assistant' }));
+      await waitFor(() => expect(screen.getByLabelText('Ask a question')).toHaveValue(''));
+    }
+
+    const confirmedTurn = screen.getByLabelText('Turn turn-confirmed');
+    expect(within(confirmedTurn).getByText('Transmission confirmed')).toBeInTheDocument();
+    expect(within(confirmedTurn).queryByText(/Local only/i)).not.toBeInTheDocument();
+
+    const attemptedTurn = screen.getByLabelText('Turn turn-attempted');
+    expect(within(attemptedTurn).getByText('Transmission attempted')).toBeInTheDocument();
+    expect(within(attemptedTurn).getByText(/attempted before fallback/i)).toBeInTheDocument();
+    expect(within(attemptedTurn).queryByText(/Local only/i)).not.toBeInTheDocument();
+
+    const unknownTurn = screen.getByLabelText('Turn turn-unknown');
+    expect(within(unknownTurn).getByText('Unknown delivery')).toBeInTheDocument();
+    expect(within(unknownTurn).getByText(/delivery status is unknown/i)).toBeInTheDocument();
+    expect(within(unknownTurn).queryByText(/Local only/i)).not.toBeInTheDocument();
+
+    const notAttemptedTurn = screen.getByLabelText('Turn turn-not-attempted');
+    expect(within(notAttemptedTurn).getByText('Not attempted')).toBeInTheDocument();
+    expect(within(notAttemptedTurn).getByText(/Local only/i)).toBeInTheDocument();
   });
 });

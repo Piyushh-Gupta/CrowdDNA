@@ -113,11 +113,18 @@ export type EvidenceStatus =
   | 'insufficient_evidence'
   | 'access_denied';
 
+export type AssistantDeliveryStatus =
+  | 'not_attempted'
+  | 'transmission_attempted'
+  | 'transmission_confirmed'
+  | 'unknown_delivery';
+
 export interface AssistantProviderUsed {
   provider: string;
   mode: 'grounded_deterministic' | 'external_llm' | 'provider_error';
   model: string | null;
   external_data_shared: boolean;
+  delivery_status?: AssistantDeliveryStatus;
   disclosure: string;
 }
 
