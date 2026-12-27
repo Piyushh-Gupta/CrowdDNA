@@ -60,7 +60,7 @@ def test_forecaster_fails_closed_across_gaps_and_projects_conformal_bands_when_s
     assert gated.points == []
     assert gated.contiguous_points == 3
 
-    # Full 24 contiguous 1Hz points -> EXPERIMENTAL forecast with conformal bands and baselines
+    # Full 24 contiguous 1Hz points -> EXPERIMENTAL default persistence forecast with conformal bands and baselines
     full_rows = [
         {"timestamp_s": float(t), "occupancy": 12.0 + 0.6 * t + (t % 3), "valid": True, "fresh": True}
         for t in range(24)
@@ -68,10 +68,38 @@ def test_forecaster_fails_closed_across_gaps_and_projects_conformal_bands_when_s
     pts, _, _ = extract_predictive_series(full_rows)
     res = forecast_short_horizon(pts, horizon_s=15.0, step_s=5.0, min_history_points=8)
     assert res.status == "EXPERIMENTAL"
+    assert res.model_name == "last_value_persistence"
+    assert res.interval_method == "walk_forward_persistence_empirical_quantile_sqrt_steps"
     assert len(res.points) == 3
+    assert res.points[-1].target_timestamp_s == round(float(res.origin_timestamp_s) + 15.0, 4)
     for pt in res.points:
+        assert pt.predicted_occupancy == pt.persistence_baseline
         assert 0.0 <= pt.lower_95 <= pt.lower_80 <= pt.predicted_occupancy <= pt.upper_80 <= pt.upper_95
         assert pt.target_timestamp_s > float(pts[-1].timestamp_s)
+
+    holt_res = forecast_short_horizon(
+        pts, horizon_s=15.0, step_s=5.0, model_name="damped_holt_conformal", min_history_points=8
+    )
+    assert holt_res.status == "EXPERIMENTAL"
+    assert holt_res.model_name == "damped_holt_conformal"
+    assert holt_res.interval_method == "walk_forward_empirical_quantile_sqrt_steps"
+    assert "higher pooled chronological holdout error" in " ".join(holt_res.limitations)
+
+
+def test_forecaster_rejects_invalid_horizon_step_and_preserves_exact_final_timestamp() -> None:
+    """Invalid horizon/step pairs must raise ValueError; valid pairs land exactly at origin + horizon."""
+    rows = [{"timestamp_s": 10.1234 + t, "occupancy": 15.0 + (t % 4), "valid": True, "fresh": True} for t in range(15)]
+    pts, _, _ = extract_predictive_series(rows)
+
+    for bad_horizon, bad_step in [(15.0, 4.0), (15.0, 1.0), (25.0, 2.0), (0.0, 5.0), (10.0, -2.0), (float("nan"), 5.0)]:
+        with pytest.raises(ValueError):
+            forecast_short_horizon(pts, horizon_s=bad_horizon, step_s=bad_step)
+
+    res = forecast_short_horizon(pts, horizon_s=7.5, step_s=2.5, min_history_points=8)
+    assert res.status == "EXPERIMENTAL"
+    assert len(res.points) == 3
+    assert res.points[-1].horizon_s == 7.5
+    assert res.points[-1].target_timestamp_s == round(float(res.origin_timestamp_s) + 7.5, 4)
 
 
 def test_anomaly_detector_requires_persistence_and_supports_zone_extraction() -> None:
@@ -236,16 +264,34 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
         )
     (rec_dir / "observations.jsonl").write_text("\n".join(obs_lines) + "\n", encoding="utf-8")
 
-    # Operator-A retrieves predictive analysis with explicit disclaimer and forecast
+    # Operator-A retrieves predictive analysis with explicit disclaimer and default persistence forecast
     _login(client, "operator-a")
     res = client.get(f"/api/predictive/analyze?session_id={sess_id}&horizon_s=15&step_s=5")
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["evidence_kind"] == "recording"
     assert body["experimental_notice"] == PREDICTIVE_DISCLAIMER
+    assert body["occupancy_basis"] == "session_mode_count"
+    assert body["observed_occupancy_bases"] == ["session_mode_count"]
+    assert body["basis_transition_count"] == 0
     assert body["forecast"]["status"] == "EXPERIMENTAL"
+    assert body["forecast"]["model_name"] == "last_value_persistence"
+    assert body["forecast"]["interval_method"] == "walk_forward_persistence_empirical_quantile_sqrt_steps"
     assert len(body["forecast"]["points"]) == 3
+    assert body["forecast"]["points"][-1]["target_timestamp_s"] == round(
+        body["forecast"]["origin_timestamp_s"] + 15.0, 4
+    )
     assert any(a["kind"] == "occupancy_surge" for a in body["anomalies"])
+
+    holt_api_res = client.get(
+        f"/api/predictive/analyze?session_id={sess_id}&horizon_s=15&step_s=5&model_name=damped_holt_conformal"
+    )
+    assert holt_api_res.status_code == 200, holt_api_res.text
+    assert holt_api_res.json()["forecast"]["model_name"] == "damped_holt_conformal"
+    assert client.get(f"/api/predictive/analyze?session_id={sess_id}&horizon_s=15&step_s=4").status_code == 422
+    assert client.get(f"/api/predictive/analyze?session_id={sess_id}&horizon_s=25&step_s=2").status_code == 422
+    assert client.get(f"/api/predictive/analyze?session_id={sess_id}&horizon_s=30&step_s=1").status_code == 422
+    assert client.get(f"/api/predictive/analyze?session_id={sess_id}&model_name=invalid_model").status_code == 422
 
     obs_path = rec_dir / "observations.jsonl"
     with obs_path.open("a", encoding="utf-8") as stream:
@@ -273,10 +319,13 @@ def test_predictive_api_security_isolation_evaluation_and_alert_integration(
         json={"display_name": "Unlinked Gate", "source_id": replay_id, "owner_username": "operator-a"},
     ).json()
     _login(client, "operator-a")
+    assert client.get(f"/api/predictive/analyze?camera_id={cam_unlinked['id']}&horizon_s=15&step_s=4").status_code == 422
+    assert client.get(f"/api/predictive/analyze?camera_id={cam_unlinked['id']}&horizon_s=30&step_s=1").status_code == 422
     unlinked_res = client.get(f"/api/predictive/analyze?camera_id={cam_unlinked['id']}")
     assert unlinked_res.status_code == 200
     assert unlinked_res.json()["evidence_kind"] == "unavailable"
     assert unlinked_res.json()["forecast"]["status"] == "INSUFFICIENT_DATA"
+    assert unlinked_res.json()["forecast"]["model_name"] == "last_value_persistence"
 
     sec_mod.security_store().cameras.record_session_state(cam_unlinked["id"], session_id=sess_id)
     linked_cam_res = client.get(f"/api/predictive/analyze?camera_id={cam_unlinked['id']}")

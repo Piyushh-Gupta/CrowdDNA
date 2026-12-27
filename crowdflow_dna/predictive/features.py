@@ -20,6 +20,26 @@ def _finite(val: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
+_BASIS_ALIASES: dict[str, str] = {
+    "density_assisted_hybrid": "density_assisted",
+    "density_assisted_count": "density_assisted",
+    "standalone": "standalone_density",
+    "density_map_count": "standalone_density",
+    "pedestrian_count": "raw_detections",
+    "estimated_count": "session_mode_count",
+}
+
+
+def normalize_occupancy_basis(raw: Any) -> str | None:
+    """Normalize an occupancy basis label into a canonical identifier."""
+    if not isinstance(raw, str):
+        return None
+    normalized = "_".join(raw.strip().lower().replace("-", "_").split())
+    if not normalized:
+        return None
+    return _BASIS_ALIASES.get(normalized, normalized)
+
+
 def _compute_mad(values: Sequence[float], med: float) -> float:
     if not values:
         return 0.0
@@ -116,6 +136,7 @@ def extract_predictive_series(
                 index=len(points),
                 timestamp_s=round(ts, 4),
                 occupancy=round(occ, 4),
+                occupancy_basis=normalize_occupancy_basis(row.get("occupancy_basis")),
                 active_tracks=_finite(row.get("active_tracks")),
                 raw_detections=_finite(row.get("raw_detections")),
                 rate_of_change_per_s=round(rate, 4) if rate is not None else None,
@@ -146,8 +167,12 @@ def extract_predictive_series(
 
 
 def _source_boundary(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
-    """Detect revision changes and missing sequenced observations."""
+    """Detect revision changes, occupancy basis switches, and missing sequenced observations."""
     if any(previous.get(key) != current.get(key) for key in ("epoch", "geometry_revision", "sampling_step")):
+        return True
+    if normalize_occupancy_basis(previous.get("occupancy_basis")) != normalize_occupancy_basis(
+        current.get("occupancy_basis")
+    ):
         return True
     a, b = _finite(previous.get("observation")), _finite(current.get("observation"))
     if a is not None and b is not None and b - a != 1:
@@ -197,6 +222,10 @@ def extract_features_from_job(
                 raw_rows.append({"timestamp_s": ts, "occupancy": None, "valid": False})
                 continue
             occ = _finite(matched.get("pedestrian_count"))
+            occupancy_basis = (
+                normalize_occupancy_basis(matched.get("occupancy_basis"))
+                or "zone_detections"
+            )
             stagnant = _finite(matched.get("stagnant_ratio"))
             counterflow = _finite(matched.get("counterflow_ratio"))
             order = _finite(matched.get("flow_order_param"))
@@ -204,18 +233,29 @@ def extract_features_from_job(
                 matched.get("bbox_coverage_proxy")
             )
         else:
-            occ = next(
-                (
-                    val
-                    for val in (
-                        _finite(data.get("density_assisted_count")),
-                        _finite(data.get("active_tracks")),
-                        _finite(data.get("pedestrian_count")),
-                    )
-                    if val is not None
-                ),
-                None,
-            )
+            density_val = _finite(data.get("density_assisted_count"))
+            tracks_val = _finite(data.get("active_tracks"))
+            raw_val = _finite(data.get("pedestrian_count"))
+            explicit_basis = normalize_occupancy_basis(data.get("occupancy_basis"))
+            estimation_method = str(data.get("estimation_method") or "").strip().upper()
+            if density_val is not None:
+                occ = density_val
+                if estimation_method == "STANDALONE_DENSITY":
+                    inferred_basis = "standalone_density"
+                elif estimation_method == "DISCRETE_TRACK" and tracks_val is not None and density_val == tracks_val:
+                    inferred_basis = "active_tracks"
+                else:
+                    inferred_basis = "density_assisted"
+            elif tracks_val is not None:
+                occ = tracks_val
+                inferred_basis = "active_tracks"
+            elif raw_val is not None:
+                occ = raw_val
+                inferred_basis = "raw_detections"
+            else:
+                occ = None
+                inferred_basis = None
+            occupancy_basis = explicit_basis or inferred_basis
             stagnant = _finite(data.get("stagnant_ratio"))
             counterflow = _finite(data.get("counterflow_ratio"))
             order = _finite(data.get("flow_order_param"))
@@ -225,6 +265,7 @@ def extract_features_from_job(
             {
                 "timestamp_s": ts,
                 "occupancy": occ,
+                "occupancy_basis": occupancy_basis,
                 "source_frame_index": source_index,
                 "epoch": data.get("epoch"),
                 "geometry_revision": data.get("geometry_revision"),
@@ -268,23 +309,39 @@ def extract_features_from_live_rows(
                 raw_rows.append({"timestamp_s": ts, "occupancy": None, "valid": False})
                 continue
             occ = _finite(matched.get("pedestrian_count"))
+            occupancy_basis = (
+                normalize_occupancy_basis(matched.get("occupancy_basis"))
+                or "zone_detections"
+            )
             stagnant = _finite(matched.get("stagnant_ratio"))
             counterflow = _finite(matched.get("counterflow_ratio"))
             order = _finite(matched.get("flow_order_param"))
             coverage = _finite(matched.get("bbox_coverage_proxy"))
         else:
-            occ = next(
-                (
-                    val
-                    for val in (
-                        _finite(row.get("estimated_count")),
-                        _finite(row.get("active_tracks")),
-                        _finite(row.get("pedestrian_count")),
-                    )
-                    if val is not None
-                ),
-                None,
-            )
+            est_val = _finite(row.get("estimated_count"))
+            tracks_val = _finite(row.get("active_tracks"))
+            raw_val = _finite(row.get("pedestrian_count"))
+            explicit_basis = normalize_occupancy_basis(row.get("occupancy_basis"))
+            density_mode = str(row.get("density_mode") or "").strip().lower()
+            estimation_method = str(row.get("estimation_method") or "").strip().upper()
+            if est_val is not None:
+                occ = est_val
+                if density_mode in {"standalone", "standalone_density"} or estimation_method == "STANDALONE_DENSITY":
+                    inferred_basis = "standalone_density"
+                elif estimation_method == "DISCRETE_TRACK" and tracks_val is not None and est_val == tracks_val:
+                    inferred_basis = "active_tracks"
+                else:
+                    inferred_basis = "session_mode_count"
+            elif tracks_val is not None:
+                occ = tracks_val
+                inferred_basis = "active_tracks"
+            elif raw_val is not None:
+                occ = raw_val
+                inferred_basis = "raw_detections"
+            else:
+                occ = None
+                inferred_basis = None
+            occupancy_basis = explicit_basis or inferred_basis
             stagnant = _finite(win.get("stagnant_ratio"))
             counterflow = _finite(win.get("counterflow_ratio"))
             order = _finite(win.get("flow_order_param"))
@@ -294,6 +351,7 @@ def extract_features_from_live_rows(
             {
                 "timestamp_s": ts,
                 "occupancy": occ,
+                "occupancy_basis": occupancy_basis,
                 "observation": row.get("observation"),
                 "source_frame_index": row.get("source_frame_index"),
                 "epoch": row.get("epoch"),

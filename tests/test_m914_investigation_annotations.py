@@ -1,6 +1,9 @@
 """Regression coverage for immutable evidence and authored investigation notes."""
 
 from collections.abc import Iterator
+import csv
+import io
+import json
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -10,6 +13,7 @@ import pytest
 
 from crowdflow_dna.api import investigation_archive
 from crowdflow_dna.api.app import create_app
+from crowdflow_dna.api.investigation_exports import _pdf_lines
 from crowdflow_dna.api.security import Identity, SecurityStore, security_store
 
 _PASSWORD = "Investigation Fixture 123!"
@@ -125,3 +129,67 @@ def test_bundle_formats_preserve_bounded_source_provenance(
     assert paper.status_code == 200 and paper.content.startswith(b"%PDF-")
     assert paper.content == client.get(f"{base}/bundle.pdf").content
     assert client.get(f"{base}/bundle.json", params={"limit": 241}).status_code == 422
+
+
+def test_bundle_exports_expose_measurement_provenance_and_basis_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CSV, JSON, and PDF bundles expose occupancy_basis, source_clock, counting_mode, and basis transitions."""
+    monkeypatch.setenv("CROWDDNA_SECURITY_DB", str(tmp_path / "sec.sqlite3"))
+    monkeypatch.setenv("CROWDDNA_LIVE_RECORDING_ROOT", str(tmp_path / "recordings"))
+    monkeypatch.setenv("CROWDDNA_JOBS_DIR", str(tmp_path / "jobs"))
+    store = security_store()
+    store.create_user("exp-admin", "admin", _PASSWORD, bootstrap=True)
+    store.create_user("exp-owner", "operator", _PASSWORD, actor="exp-admin")
+    artifact = str(uuid4())
+    store.claim("live", artifact, "exp-owner")
+    rec_dir = tmp_path / "recordings" / artifact
+    rec_dir.mkdir(parents=True)
+    manifest = {
+        "id": artifact, "camera_id": str(uuid4()), "state": "completed", "created_at": 1700000000,
+        "source": {"id": "replay:control"},
+        "config": {"sampling": "fixed", "interval": 1, "counting_mode": "hybrid"},
+        "metadata": {"width": 32, "height": 32, "timestamp_origin": "frame_receipt"},
+    }
+    (rec_dir / "session.json").write_text(json.dumps(manifest), encoding="utf-8")
+    rows = [
+        {"observation": 1, "source_frame_index": 1, "epoch": 1, "timestamp_s": 5.0,
+         "occupancy_basis": "active_tracks", "active_tracks": 6, "valid": True, "geometry_revision": 1},
+        {"observation": 2, "source_frame_index": 2, "epoch": 1, "timestamp_s": 5.25,
+         "occupancy_basis": "density_assisted", "estimated_count": 19, "valid": True, "geometry_revision": 1},
+    ]
+    (rec_dir / "observations.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+
+    with TestClient(create_app(), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000)) as client:
+        _login(client, "exp-owner")
+        base = f"/api/investigation/live/{artifact}"
+        bundle = client.get(f"{base}/bundle.json").json()
+        assert bundle["evidence"]["source_clock"] == "session_receipt"
+        assert bundle["evidence"]["counting_mode"] == "hybrid"
+        assert bundle["evidence"]["measurement_provenance"]["mixed_basis"] is True
+        assert bundle["evidence"]["comparison"]["available"] is False
+        assert bundle["evidence"]["timeline"][1]["gap_before"] is True
+        assert bundle["evidence"]["timeline"][1]["basis_transition"] == "active_tracks->density_assisted"
+
+        csv_resp = client.get(f"{base}/bundle.csv")
+        assert csv_resp.status_code == 200
+        csv_rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+        obs_rows = [row for row in csv_rows if row["record_type"] == "observation"]
+        assert [row["occupancy_basis"] for row in obs_rows] == ["active_tracks", "density_assisted"]
+        assert "clock=session_receipt" in obs_rows[0]["provenance"]
+        assert "basis=active_tracks" in obs_rows[0]["provenance"]
+        assert "mode=hybrid" in obs_rows[0]["provenance"]
+        assert "continuity_break" in obs_rows[1]["provenance"]
+        assert "transition=active_tracks->density_assisted" in obs_rows[1]["provenance"]
+
+        pdf_resp = client.get(f"{base}/bundle.pdf")
+        assert pdf_resp.status_code == 200 and pdf_resp.content.startswith(b"%PDF-")
+        pdf_text = "\n".join(_pdf_lines(bundle))
+        assert "Source clock provenance · session_receipt" in pdf_text
+        assert "Counting mode · hybrid" in pdf_text
+        assert "Observed occupancy bases · active_tracks, density_assisted" in pdf_text
+        assert "WARNING: Multiple occupancy counting bases appear in this window" in pdf_text
+        assert "basis active_tracks" in pdf_text
+        assert "basis density_assisted" in pdf_text
+        assert "continuity break" in pdf_text
+        assert "basis transition active_tracks->density_assisted" in pdf_text

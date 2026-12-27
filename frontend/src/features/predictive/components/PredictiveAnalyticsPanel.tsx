@@ -5,11 +5,45 @@ import { loadCameras } from '../../cameras/api';
 import { loadLiveSessions, type LiveSnapshot } from '../../live/api';
 import { analyzePredictive, getPredictiveEvaluation, rerunPredictiveEvaluation, type PredictiveAnalyzeQuery } from '../api';
 import '../predictive.css';
-import type { PredictiveAnalysisResponse, PredictiveEvaluationReport } from '../types';
+import type { ForecastModelName, PredictiveAnalysisResponse, PredictiveEvaluationReport } from '../types';
 
 function formatOpt(val: number | null | undefined, digits = 1, suffix = ''): string {
   if (val == null || !Number.isFinite(val)) return '—';
   return `${val.toFixed(digits)}${suffix}`;
+}
+
+function validateQueryParameters(
+  horizonRaw: string,
+  stepRaw: string,
+  zRaw: string,
+  persistenceRaw: string,
+): string | null {
+  if (!horizonRaw.trim() || !stepRaw.trim() || !zRaw.trim() || !persistenceRaw.trim()) {
+    return 'All numeric forecast and anomaly parameters are required.';
+  }
+  const horizon = Number(horizonRaw);
+  const step = Number(stepRaw);
+  const z = Number(zRaw);
+  const persistence = Number(persistenceRaw);
+
+  if (!Number.isFinite(horizon) || horizon <= 0 || !Number.isFinite(step) || step <= 0) {
+    return 'Forecast horizon and step size must be positive numbers.';
+  }
+  const ratio = horizon / step;
+  const steps = Math.round(ratio);
+  if (Math.abs(ratio - steps) > 1e-6) {
+    return `Forecast horizon (${horizon}s) must be an exact integer multiple of step size (${step}s).`;
+  }
+  if (steps < 1 || steps > 12) {
+    return `Forecast step count (${steps}) must be between 1 and 12 (choose a larger step size or shorter horizon).`;
+  }
+  if (!Number.isFinite(z) || z < 1.5 || z > 6.0) {
+    return 'Anomaly robust Z threshold must be between 1.5 and 6.0.';
+  }
+  if (!Number.isFinite(persistence) || persistence < 0 || persistence > 60) {
+    return 'Persistence duration must be between 0 and 60 seconds.';
+  }
+  return null;
 }
 
 const evidenceLabels: Record<PredictiveAnalysisResponse['evidence_kind'], string> = {
@@ -34,6 +68,8 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
 
   const [sourceRef, setSourceRef] = useState('');
   const [horizonS, setHorizonS] = useState('15');
+  const [stepS, setStepS] = useState('5');
+  const [modelName, setModelName] = useState<ForecastModelName>('last_value_persistence');
   const [zThreshold, setZThreshold] = useState('2.8');
   const [persistenceS, setPersistenceS] = useState('1.5');
   const [zoneId, setZoneId] = useState('');
@@ -84,7 +120,13 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
     return () => controller.abort();
   }, []);
 
+  const validationError = useMemo(
+    () => validateQueryParameters(horizonS, stepS, zThreshold, persistenceS),
+    [horizonS, stepS, zThreshold, persistenceS],
+  );
+
   const query = useMemo<PredictiveAnalyzeQuery | null>(() => {
+    if (validationError) return null;
     const [kind, id] = sourceRef.split(':');
     if (!id) return null;
     return {
@@ -93,11 +135,12 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
       camera_id: kind === 'camera' ? id : undefined,
       zone_id: zoneId.trim() || undefined,
       horizon_s: Number(horizonS),
-      step_s: 5,
+      step_s: Number(stepS),
+      model_name: modelName,
       z_threshold: Number(zThreshold),
       persistence_s: Number(persistenceS),
     };
-  }, [sourceRef, horizonS, zThreshold, persistenceS, zoneId]);
+  }, [sourceRef, horizonS, stepS, modelName, zThreshold, persistenceS, zoneId, validationError]);
 
   useEffect(() => {
     if (!query) return;
@@ -230,7 +273,24 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
               <option value="10">+10s horizon</option>
               <option value="15">+15s horizon</option>
               <option value="20">+20s horizon</option>
+              <option value="25">+25s horizon</option>
               <option value="30">+30s horizon</option>
+            </select>
+          </label>
+          <label className="pred-field">
+            Forecast step
+            <select value={stepS} onChange={(e) => setStepS(e.target.value)}>
+              <option value="1">1s steps</option>
+              <option value="2">2s steps</option>
+              <option value="5">5s steps</option>
+              <option value="10">10s steps</option>
+            </select>
+          </label>
+          <label className="pred-field">
+            Forecast model
+            <select value={modelName} onChange={(e) => setModelName(e.target.value as ForecastModelName)}>
+              <option value="last_value_persistence">Last-value persistence (default)</option>
+              <option value="damped_holt_conformal">Damped Holt (experimental)</option>
             </select>
           </label>
           <label className="pred-field">
@@ -249,7 +309,7 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
             <input
               type="number"
               min="0"
-              max="30"
+              max="60"
               step="0.5"
               value={persistenceS}
               onChange={(e) => setPersistenceS(e.target.value)}
@@ -275,9 +335,15 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
         </div>
       </section>
 
-      {error && (
+      {(validationError || error) && (
         <p className="field-error" role="alert">
-          {error}
+          {validationError ?? error}
+        </p>
+      )}
+
+      {modelName === 'damped_holt_conformal' && (
+        <p className="caption" style={{ margin: 0 }}>
+          Experimental model selected: damped Holt showed higher pooled chronological holdout error than last-value persistence in MOT20/PETS2009 benchmarks.
         </p>
       )}
 
@@ -292,14 +358,47 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
         analysis && (
           <>
             <section className="panel" aria-label="Observation provenance">
-              <h3>{evidenceLabels[analysis.evidence_kind]}</h3>
-              {current && 'checkedAt' in current && (
-                <p className="caption">Checked at {new Date(current.checkedAt).toLocaleTimeString()}</p>
-              )}
+              <div className="panel-heading">
+                <div>
+                  <h3>{evidenceLabels[analysis.evidence_kind]}</h3>
+                  {current && 'checkedAt' in current && (
+                    <p className="caption">Checked at {new Date(current.checkedAt).toLocaleTimeString()}</p>
+                  )}
+                </div>
+                <div className="alerts-badges">
+                  <span className="alerts-badge">
+                    {analysis.forecast.model_name === 'last_value_persistence'
+                      ? 'Model: last_value_persistence (default)'
+                      : 'Model: damped_holt_conformal (experimental)'}
+                  </span>
+                  {(analysis.occupancy_basis ?? analysis.forecast.occupancy_basis) && (
+                    <span className="alerts-badge">
+                      Basis: {analysis.occupancy_basis ?? analysis.forecast.occupancy_basis}
+                    </span>
+                  )}
+                  {(analysis.basis_transition_count ?? analysis.forecast.basis_transition_count ?? 0) > 0 && (
+                    <span className="alerts-badge sev-warning">
+                      Basis switches: {analysis.basis_transition_count ?? analysis.forecast.basis_transition_count}
+                    </span>
+                  )}
+                </div>
+              </div>
               {(analysis.evidence_kind === 'stale' || analysis.evidence_kind === 'unavailable') && (
                 <p>{analysis.forecast.unavailable_reason ?? 'Current predictive telemetry is unavailable.'}</p>
               )}
               {analysis.zone_id && <p>Zone {analysis.zone_id}</p>}
+              {(analysis.observed_occupancy_bases?.length ?? 0) > 1 && (
+                <p className="caption">
+                  Observed bases: {analysis.observed_occupancy_bases?.join(' → ')}. Forecast and anomaly baselines reset at each basis switch.
+                </p>
+              )}
+              {analysis.disclosures
+                .filter((disclosure) => disclosure !== analysis.experimental_notice)
+                .map((disclosure, index) => (
+                  <p key={`${index}-${disclosure}`} className="caption" style={{ margin: '4px 0 0' }}>
+                    {disclosure}
+                  </p>
+                ))}
             </section>
             <div className="pred-kpis">
               <div className="pred-kpi">
@@ -397,7 +496,7 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
                       strokeWidth="2.5"
                       d={chartSvg.histPath}
                     />
-                    {chartSvg.persistenceLine && (
+                    {chartSvg.persistenceLine && analysis.forecast.model_name !== 'last_value_persistence' && (
                       <polyline
                         fill="none"
                         stroke="var(--muted)"
@@ -440,8 +539,16 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
                       <>
                         <span>
                           <span className="pred-legend-dot" style={{ borderTop: '2px dashed var(--amber)' }} />
-                          Damped Holt extrapolation
+                          {analysis.forecast.model_name === 'last_value_persistence'
+                            ? 'Last-value persistence forecast'
+                            : 'Damped Holt extrapolation (experimental)'}
                         </span>
+                        {analysis.forecast.model_name !== 'last_value_persistence' && (
+                          <span>
+                            <span className="pred-legend-dot" style={{ borderTop: '2px dashed var(--muted)' }} />
+                            Persistence baseline
+                          </span>
+                        )}
                         <span>
                           <span className="pred-legend-dot" style={{ background: 'rgba(228,154,32,0.35)', height: '10px' }} />
                           Nominal 80% / 95% prediction intervals
@@ -557,7 +664,15 @@ export function PredictiveAnalyticsPanel({ initialJobId, initialSessionId }: { i
               <tbody>
                 {Object.entries(evaluation.aggregate_by_model).map(([modelName, stats]) => (
                   <tr key={modelName}>
-                    <td className="mono-value">{modelName}</td>
+                    <td className="mono-value">
+                      {modelName}{' '}
+                      {modelName === 'last_value_persistence' && (
+                        <span className="alerts-badge">default</span>
+                      )}
+                      {modelName === 'damped_holt_conformal' && (
+                        <span className="alerts-badge">experimental</span>
+                      )}
+                    </td>
                     <td>{stats.total_samples ?? '—'}</td>
                     <td>{formatOpt(stats.mean_mae, 3)}</td>
                     <td>{formatOpt(stats.mean_rmse, 3)}</td>

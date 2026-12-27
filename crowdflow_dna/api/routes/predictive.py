@@ -27,7 +27,8 @@ from crowdflow_dna.predictive import (
     forecast_short_horizon,
     run_predictive_benchmark,
 )
-from crowdflow_dna.predictive.schemas import PredictiveEvidenceKind
+from crowdflow_dna.predictive.forecaster import count_basis_transitions, resolve_horizon_steps
+from crowdflow_dna.predictive.schemas import ForecastModelName, PredictiveEvidenceKind
 
 router = APIRouter(prefix="/api/predictive", tags=["Predictive intelligence"])
 
@@ -111,6 +112,7 @@ def analyze_predictive_timeline(
     zone_id: str | None = Query(default=None, max_length=64),
     horizon_s: float = Query(default=15.0, ge=5.0, le=30.0),
     step_s: float = Query(default=5.0, ge=1.0, le=10.0),
+    model_name: ForecastModelName = Query(default="last_value_persistence"),
     z_threshold: float = Query(default=2.8, ge=1.5, le=6.0),
     persistence_s: float = Query(default=1.5, ge=0.0, le=60.0),
     job_manager: JobManager = Depends(get_job_manager),
@@ -121,6 +123,10 @@ def analyze_predictive_timeline(
     provided = sum(1 for item in (job_id, session_id, camera_id) if item is not None)
     if provided != 1:
         raise HTTPException(422, "Specify exactly one of job_id, session_id, or camera_id.")
+    try:
+        resolve_horizon_steps(horizon_s, step_s)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
     store = security_store()
     if job_id is not None:
@@ -163,9 +169,19 @@ def analyze_predictive_timeline(
                     contiguous_observations=0,
                     gap_count=0,
                     stale_or_invalid_dropped=0,
+                    occupancy_basis=None,
+                    observed_occupancy_bases=[],
+                    basis_transition_count=0,
                     historical_summary=_summarize_history([], False),
                     history=[],
-                    forecast=forecast_short_horizon([], horizon_s=horizon_s, step_s=step_s, scope_kind="zone" if zone_id else "scene", scope_id=zone_id),
+                    forecast=forecast_short_horizon(
+                        [],
+                        horizon_s=horizon_s,
+                        step_s=step_s,
+                        model_name=model_name,
+                        scope_kind="zone" if zone_id else "scene",
+                        scope_id=zone_id,
+                    ),
                     anomalies=[],
                     disclosures=[PREDICTIVE_DISCLAIMER, "Camera has no monitoring session yet."],
                 )
@@ -181,11 +197,19 @@ def analyze_predictive_timeline(
         source_kind = "live"
         artifact_id = str(target_sid)
 
+    observed_bases: list[str] = []
+    for pt in features:
+        if pt.valid and pt.occupancy_basis and pt.occupancy_basis not in observed_bases:
+            observed_bases.append(pt.occupancy_basis)
+    basis_transitions = count_basis_transitions(features)
+    trailing_basis = features[-1].occupancy_basis if features else None
+
     current_evidence = evidence_kind not in {"stale", "unavailable"}
     forecast = forecast_short_horizon(
         features if current_evidence else [],
         horizon_s=horizon_s,
         step_s=step_s,
+        model_name=model_name,
         scope_kind="zone" if zone_id else "scene",
         scope_id=zone_id,
     )
@@ -206,6 +230,17 @@ def analyze_predictive_timeline(
             else "Spatial calibration is unavailable; predictions and anomalies operate solely on image-space occupancy and movement proxies."
         ),
     ]
+    if basis_transitions > 0:
+        disclosures.append(
+            f"Occupancy basis changed {basis_transitions} time(s) across history ({', '.join(observed_bases)}); "
+            "continuity and causal baselines were reset at each transition."
+        )
+    elif trailing_basis:
+        disclosures.append(f"Occupancy basis: {trailing_basis}.")
+    if model_name == "damped_holt_conformal":
+        disclosures.append(
+            "Experimental damped Holt model selected; MOT20/PETS2009 chronological benchmarks showed higher error than last-value persistence."
+        )
     if evidence_kind == "stale":
         disclosures.append("Live observations are stale. Retained history is shown without a current forecast.")
     elif evidence_kind == "unavailable":
@@ -223,6 +258,9 @@ def analyze_predictive_timeline(
         contiguous_observations=forecast.contiguous_points,
         gap_count=gaps,
         stale_or_invalid_dropped=dropped,
+        occupancy_basis=trailing_basis,
+        observed_occupancy_bases=observed_bases,
+        basis_transition_count=basis_transitions,
         historical_summary=_summarize_history(features, calibrated),
         history=features,
         forecast=forecast,

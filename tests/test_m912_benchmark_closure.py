@@ -31,7 +31,10 @@ def test_runtime_forecast_and_bounds_are_scored_at_native_cadence(
     assert row.observation_sample_stride == 3
     assert row.observation_fps == 4.0
     assert row.interval_method == recorded[0][1].interval_method
-    assert all(kwargs == {"horizon_s": 5.0, "step_s": 5.0} for _, _, kwargs in recorded)
+    assert all(
+        kwargs == {"horizon_s": 5.0, "step_s": 5.0, "model_name": evaluation._HOLT}
+        for _, _, kwargs in recorded
+    )
     assert all(len(points) <= evaluation.FORECAST_WINDOW_POINTS + 1 for points, _, _ in recorded)
     assert all(points[-1].timestamp_s == forecast.origin_timestamp_s for points, forecast, _ in recorded)
     assert all(points[-1].timestamp_s - points[-2].timestamp_s == 0.75 for points, _, _ in recorded)

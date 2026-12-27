@@ -35,37 +35,80 @@ export interface InvestigationEvent {
   queue_id: string | null;
   queue_revision: number | null;
 }
+export interface SearchCoverageSource {
+  source: string;
+  label: string;
+  description: string;
+}
+export interface EventSearchCoverage {
+  exhaustive: boolean;
+  included_sources: SearchCoverageSource[];
+  excluded_sources: SearchCoverageSource[];
+  disclosure: string;
+}
+export interface BasisTransition {
+  source_time_s: number;
+  source_frame_index: number | null;
+  from_basis: string;
+  to_basis: string;
+}
 export interface ObservationPoint {
   source_frame_index: number | null;
   source_time_s: number;
   media_time_s: number | null;
   epoch: number | null;
   occupancy: number | null;
+  occupancy_basis?: string | null;
+  counting_mode?: string | null;
+  source_clock?: string | null;
+  basis_transition?: string | null;
   valid: boolean;
   gap_before: boolean;
   geometry_revision: number | null;
+  gate_revision?: number | null;
 }
 export interface ComparisonBasis {
-  value_kind: string;
-  unit: string;
-  scope_kind: string;
-  counting_mode: string;
-  coverage: string;
-  occupancy_basis: string;
-  compatibility_key: string;
+  available?: boolean;
+  withheld_reason?: string | null;
+  value_kind?: string;
+  unit?: string;
+  scope_kind?: string;
+  counting_mode?: string | null;
+  source_clock?: string | null;
+  coverage?: string;
+  occupancy_basis?: string | null;
+  observed_bases?: string[];
+  basis_transitions?: BasisTransition[];
+  compatibility_key?: string | null;
 }
 export interface InvestigationDetail {
   artifact: InvestigationArtifact;
   media: { state: MediaState; url: string | null; mapping_state: 'verified' | 'unavailable' };
+  source_clock?: string;
+  counting_mode?: string | null;
+  measurement_provenance?: {
+    source_clock: string;
+    counting_mode: string | null;
+    observed_bases: string[];
+    basis_transitions: BasisTransition[];
+    mixed_basis: boolean;
+  };
   timeline: ObservationPoint[];
   geometry_revisions: { revision: number; shapes: Shape[]; unavailable?: boolean }[];
   gate_revisions: { revision: number; gate_revision: number; unavailable?: boolean;
     gates: { entry_ids: string[]; midpoint_ids: string[]; exit_ids: string[] } | null }[];
   events: InvestigationEvent[];
   linked_evidence: {
-    queue_reports: { queue_id: string; revision: number; session_id: string; definition: { name: string } }[];
+    queue_reports: { queue_id: string; revision: number; session_id: string; clock?: string; measurement_status?: string;
+      definition: { name: string } }[];
     predictive_url: string | null;
     operational_url: string | null;
+    measurement_summary?: {
+      source_clock: string;
+      counting_mode: string | null;
+      observed_bases: string[];
+      basis_transitions: BasisTransition[];
+    };
   };
   comparison: ComparisonBasis | null;
   limitations: string[];
@@ -110,7 +153,10 @@ export function listInvestigationArtifacts(filters: InventoryFilters, offset: nu
 }
 
 export function listInvestigationEvents(filters: InventoryFilters, offset: number, signal?: AbortSignal) {
-  return apiClient.get<PageMeta & { events: InvestigationEvent[] }>(`${root}/events${search({ ...filters, limit: 25, offset })}`, signal);
+  return apiClient.get<PageMeta & { events: InvestigationEvent[]; search_coverage?: EventSearchCoverage }>(
+    `${root}/events${search({ ...filters, limit: 25, offset })}`,
+    signal,
+  );
 }
 
 export function investigationDetail(ref: ArtifactRef, start_s?: number, signal?: AbortSignal) {
