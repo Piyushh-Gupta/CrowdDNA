@@ -188,10 +188,37 @@ def test_account_listing_and_role_governance(admin_api: tuple[TestClient, Path])
     assert op_headers != op_admin_headers
 
 
-def test_overview_healthy_baseline_schema(admin_api: tuple[TestClient, Path]) -> None:
+def test_overview_healthy_baseline_schema(
+    admin_api: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Healthy runtime returns complete overview schema with accurate database and application stats."""
+    from crowdflow_dna.api import admin_health
+
     client, _ = admin_api
     _login(client, "admin-test")
+
+    monkeypatch.setattr(
+        admin_health,
+        "_probe_models",
+        lambda _req: (
+            [
+                {"id": "yolov8s", "name": "YOLOv8s", "path": "yolov8s.pt", "available": True, "size_mb": 21.5, "role": "Detector"},
+                {"id": "yolov8n", "name": "YOLOv8n", "path": "yolov8n.pt", "available": True, "size_mb": 6.2, "role": "Fallback"},
+                {"id": "csrnet_onnx", "name": "CSRNet ONNX", "path": "models/density/csrnet_shanghaitech.onnx", "available": True, "size_mb": 62.0, "role": "Density"},
+                {"id": "csrnet_pth", "name": "CSRNet PTH", "path": "models/density/csrnet_shanghaitech.pth", "available": True, "size_mb": 62.0, "role": "Density"},
+                {"id": "m2_rf", "name": "M2 RF", "path": "models/crowddna_rf_v1.joblib", "available": True, "size_mb": 0.1, "role": "Risk"},
+            ],
+            False,
+        ),
+    )
+    monkeypatch.setattr(
+        admin_health,
+        "_probe_dependencies",
+        lambda: [
+            {"name": pkg, "status": "available", "version": "1.0.0", "detail": "ok"}
+            for pkg in ("python", "fastapi", "starlette", "torch", "ultralytics", "onnxruntime", "pysocialforce", "psutil")
+        ],
+    )
 
     res = client.get("/api/admin/overview")
     assert res.status_code == 200

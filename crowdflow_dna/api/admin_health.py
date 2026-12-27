@@ -6,7 +6,7 @@ from datetime import datetime
 import importlib.metadata
 import importlib.util
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import sqlite3
 import sys
@@ -54,6 +54,9 @@ def _dir_accessible(path: Path) -> bool:
 
 def _safe_model_path(raw_path: Path) -> str:
     """Return a relative or basename-only path without leaking sensitive host prefixes."""
+    raw_text = str(raw_path)
+    if "\\" in raw_text or ":" in raw_text:
+        return PureWindowsPath(raw_text).name
     if raw_path.is_absolute() or raw_path.drive or ".." in raw_path.parts:
         return raw_path.name
     return raw_path.as_posix()
