@@ -26,6 +26,7 @@ from crowdflow_dna.api.access import AccessBoundary, origins
 from crowdflow_dna.api.jobs.manager import stop_offline_jobs
 from crowdflow_dna.api.routes.admin import router as admin_router
 from crowdflow_dna.api.routes.alerts import router as alerts_router
+from crowdflow_dna.api.routes.assistant import router as assistant_router
 from crowdflow_dna.api.routes.cameras import router as cameras_router
 from crowdflow_dna.api.routes.cross_camera import router as cross_camera_router
 from crowdflow_dna.api.routes.inference import router as inference_router
@@ -263,6 +264,7 @@ def create_app(
     app.include_router(live_router)
     app.include_router(security_router)
     app.include_router(admin_router)
+    app.include_router(assistant_router)
     app.include_router(operations_router)
     app.include_router(generated_reports_router)
     app.include_router(venues_router)

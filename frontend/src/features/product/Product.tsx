@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList, faFlask,
+  faBars, faBell, faCamera, faChartColumn, faChevronLeft, faChevronRight, faCircleInfo, faCircleQuestion, faClipboardList, faComments, faFlask,
   faFileLines, faGear, faHeartPulse, faHouse, faLayerGroup, faMagnifyingGlass, faMoon, faMountainSun, faPeopleGroup, faShieldHalved, faSun, faTableCells, faUsers, faVideo,
 } from '@fortawesome/free-solid-svg-icons';
 import { Link, NavLink, useLocation, useSearchParams } from 'react-router-dom';
@@ -44,6 +44,7 @@ const pages = [
   ['/reports', 'Reports', faFileLines],
   ['/history', 'History', faMagnifyingGlass],
   ['/logs', 'Event logs', faClipboardList],
+  ['/assistant', 'AI Assistant', faComments],
   ['/settings', 'Settings', faGear],
   ['/about', 'About', faCircleInfo],
   ['/help', 'Help', faCircleQuestion],
@@ -85,9 +86,9 @@ export function ProductShell({ children }: { children: ReactNode }) {
     () =>
       account?.role === 'admin'
         ? ([
-            ...pages.slice(0, 12),
+            ...pages.slice(0, 13),
             ['/admin', 'Administration', faHeartPulse] as const,
-            ...pages.slice(12),
+            ...pages.slice(13),
           ] as const)
         : pages,
     [account?.role],
@@ -97,7 +98,7 @@ export function ProductShell({ children }: { children: ReactNode }) {
     (path === '/admin' ? 'Administration' : isLegacyMonitor ? 'Monitoring' : 'Workspace');
   const headings: Record<string, string> = {
     '/': 'Command center', '/monitoring': 'Live monitoring', '/wall': 'Multi-camera wall', '/cameras': 'Camera management', '/venues': 'Venue & floorplan management', '/queues': 'Queue intelligence', '/analytics': 'Crowd analytics',
-    '/simulation': 'Crowd simulation', '/reports': 'Reports', '/history': 'Historical investigation', '/logs': 'Event logs', '/settings': 'System settings', '/admin': 'Administration & health', '/about': 'About CrowdDNA', '/help': 'Help center',
+    '/simulation': 'Crowd simulation', '/reports': 'Reports', '/history': 'Historical investigation', '/logs': 'Event logs', '/assistant': 'AI Assistant', '/settings': 'System settings', '/admin': 'Administration & health', '/about': 'About CrowdDNA', '/help': 'Help center',
   };
 
   useEffect(() => {

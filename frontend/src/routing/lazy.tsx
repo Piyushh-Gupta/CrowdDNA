@@ -44,6 +44,9 @@ export const Queues = lazy(() =>
 export const Simulation = lazy(() =>
   import('../features/simulation/SimulationWorkspace').catch(() => ({ default: Fallback }))
 );
+export const Assistant = lazy(() =>
+  import('../features/assistant/AssistantWorkspace').catch(() => ({ default: Fallback }))
+);
 export const Wall = lazy(() =>
   import('../features/wall/pages/index').catch(() => ({ default: Fallback }))
 );

@@ -206,7 +206,12 @@ class AccessBoundary:
                 if path in {"/system/diagnostics", "/api/live/diagnostics"} and identity.role == "viewer":
                     await deny(403, "Operator access required.")
                     return
-                if method not in _SAFE and not websocket and not path.startswith("/api/auth/") and identity.role == "viewer":
+                if (
+                    method not in _SAFE
+                    and not websocket
+                    and not path.startswith(("/api/auth/", "/api/assistant/"))
+                    and identity.role == "viewer"
+                ):
                     await deny(403, "Operator access required.")
                     return
                 if match and not permitted:
