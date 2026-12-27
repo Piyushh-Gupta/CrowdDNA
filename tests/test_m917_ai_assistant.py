@@ -397,6 +397,17 @@ def test_assistant_prompt_injection_defense_and_secret_redaction(
     assert session_res.json()["role"] == "viewer"
 
 
+def _mock_public_dns(host: str, port: Any = None, *_args: Any, **_kwargs: Any) -> list[tuple[Any, ...]]:
+    """Deterministic DNS fixture resolving remote test hosts to TEST-NET/public IPv4 without network."""
+    import socket
+
+    if host == "api.example.com":
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))]
+    if host in {"127.0.0.1", "localhost"}:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 11434))]
+    raise OSError(f"Unmocked host in offline test: {host}")
+
+
 def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
     assistant_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -408,7 +419,9 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
     assert validate_provider_url("https://user:pass@api.example.com/v1", provider="openai_compatible")[0] is False
     assert validate_provider_url("http://host.internal/v1", provider="openai_compatible")[0] is False
     assert validate_provider_url("http://127.0.0.1:11434", provider="ollama")[0] is True
-    assert validate_provider_url("https://api.example.com/v1", provider="openai_compatible")[0] is True
+    assert validate_provider_url(
+        "https://api.example.com/v1", provider="openai_compatible", dns_resolver=_mock_public_dns,
+    )[0] is True
 
     monkeypatch.setenv("CROWDDNA_ASSISTANT_PROVIDER", "openai_compatible")
     monkeypatch.setenv("CROWDDNA_ASSISTANT_MODEL", "gpt-test")
@@ -438,9 +451,11 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
         bundle,
         allow_external_provider=True,
         transport=httpx.MockTransport(fail_if_called),
+        dns_resolver=_mock_public_dns,
     )
     assert called is False
     assert used.mode == "grounded_deterministic"
+    assert used.delivery_status == "not_attempted"
     assert summary
 
     # Enable external flag -> verify prompt sanitization and valid grounded JSON acceptance
@@ -459,7 +474,7 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
                                 {
                                     "answer_summary": (
                                         "Completed hybrid analysis spans 12 analyzed frames with mode-selected "
-                                        "peak 14 and active tracks peak 9."
+                                        "peak 14 and active_tracks peak 9."
                                     )
                                 }
                             )
@@ -474,8 +489,11 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
         bundle,
         allow_external_provider=True,
         transport=httpx.MockTransport(grounded_handler),
+        dns_resolver=_mock_public_dns,
     )
     assert ok_used.mode == "external_llm"
+    assert ok_used.delivery_status == "transmission_confirmed"
+    assert ok_used.external_data_shared is True
     assert ok_warnings == []
     assert "peak 14" in ok_summary
     assert len(captured_bodies) == 1
@@ -483,7 +501,7 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
     assert "secretpw" not in captured_bodies[0]
     assert "sk-secret-key-xyz" not in captured_bodies[0]
 
-    # Hallucinated ungrounded number rejected -> provider_error fallback
+    # Hallucinated ungrounded number rejected -> provider_error fallback with honest sharing disclosure
     def hallucinating_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -495,12 +513,15 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
         bundle,
         allow_external_provider=True,
         transport=httpx.MockTransport(hallucinating_handler),
+        dns_resolver=_mock_public_dns,
     )
     assert hal_used.mode == "provider_error"
+    assert hal_used.delivery_status == "transmission_attempted"
+    assert hal_used.external_data_shared is True
     assert any("ungrounded numeric" in w.lower() for w in hal_warnings)
     assert "9999" not in hal_summary
 
-    # Upstream 500 -> graceful deterministic fallback
+    # Upstream 500 -> graceful deterministic fallback with transmission_attempted
     def error_handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, json={"error": "upstream unavailable"})
 
@@ -509,17 +530,86 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
         bundle,
         allow_external_provider=True,
         transport=httpx.MockTransport(error_handler),
+        dns_resolver=_mock_public_dns,
     )
     assert err_used.mode == "provider_error"
+    assert err_used.delivery_status == "transmission_attempted"
+    assert err_used.external_data_shared is True
     assert err_summary == bundle.answer_summary
     assert err_warnings
+
+    # Anthropic and Gemini adapter contracts (including thinking-block skipping)
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_PROVIDER", "anthropic")
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_MODEL", "claude-3-7-sonnet")
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_BASE_URL", "https://api.example.com")
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_API_KEY", "sk-ant-secret")
+
+    def anthropic_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/messages"
+        assert request.headers.get("x-api-key") == "sk-ant-secret"
+        assert request.headers.get("anthropic-version") == "2023-06-01"
+        return httpx.Response(
+            200,
+            json={
+                "content": [
+                    {"type": "thinking", "thinking": "internal"},
+                    {"type": "text", "text": json.dumps({"answer_summary": "Analyzed 12 frames with peak 14."})},
+                ]
+            },
+        )
+
+    ant_summary, ant_used, _ = synthesize_answer(
+        req.question,
+        bundle,
+        allow_external_provider=True,
+        transport=httpx.MockTransport(anthropic_handler),
+        dns_resolver=_mock_public_dns,
+    )
+    assert ant_used.mode == "external_llm"
+    assert ant_used.provider == "anthropic"
+    assert "peak 14" in ant_summary
+
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_PROVIDER", "gemini")
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_BASE_URL", "https://api.example.com")
+    monkeypatch.setenv("CROWDDNA_ASSISTANT_API_KEY", "AIza-secret")
+
+    def gemini_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1beta/models/gemini-2.5-flash:generateContent"
+        assert request.headers.get("x-goog-api-key") == "AIza-secret"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "scratch"},
+                                {"text": json.dumps({"answer_summary": "Analyzed 12 frames with peak 14."})},
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    gem_summary, gem_used, _ = synthesize_answer(
+        req.question,
+        bundle,
+        allow_external_provider=True,
+        transport=httpx.MockTransport(gemini_handler),
+        dns_resolver=_mock_public_dns,
+    )
+    assert gem_used.mode == "external_llm"
+    assert gem_used.provider == "gemini"
+    assert "peak 14" in gem_summary
 
     # Verify config reader handles localhost Ollama cleanly without external flag
     monkeypatch.setenv("CROWDDNA_ASSISTANT_PROVIDER", "ollama")
     monkeypatch.setenv("CROWDDNA_ASSISTANT_MODEL", "llama3.2:latest")
     monkeypatch.setenv("CROWDDNA_ASSISTANT_BASE_URL", "http://127.0.0.1:11434")
     monkeypatch.setenv("CROWDDNA_ASSISTANT_ALLOW_EXTERNAL", "0")
-    ollama_cfg = load_provider_config()
+    ollama_cfg = load_provider_config(dns_resolver=_mock_public_dns)
     assert ollama_cfg.configured is True
     assert ollama_cfg.is_loopback is True
 
@@ -535,9 +625,12 @@ def test_assistant_provider_ssrf_opt_in_grounding_and_fallbacks(
         bundle,
         allow_external_provider=False,
         transport=httpx.MockTransport(ollama_handler),
+        dns_resolver=_mock_public_dns,
     )
     assert ol_used.mode == "external_llm"
     assert ol_used.provider == "ollama"
+    assert ol_used.external_data_shared is False
+    assert ol_used.delivery_status == "transmission_confirmed"
     assert "14" in ol_summary
 
 

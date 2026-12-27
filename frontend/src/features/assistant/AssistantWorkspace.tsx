@@ -12,6 +12,7 @@ import type {
   AssistantContextResponse,
   AssistantConversationContextRef,
   AssistantConversationTurn,
+  AssistantDeliveryStatus,
   AssistantProviderInfo,
   AssistantProviderUsed,
   AssistantQueryRequest,
@@ -79,6 +80,107 @@ function providerModeBadge(
     return { label: 'External LLM opt-in', variant: 'info' };
   }
   return { label: 'Grounded local synthesis', variant: 'safe' };
+}
+
+function resolveDeliveryStatus(providerUsed: AssistantProviderUsed): AssistantDeliveryStatus {
+  if (providerUsed.delivery_status) {
+    return providerUsed.delivery_status;
+  }
+  if (providerUsed.mode === 'provider_error') {
+    return 'unknown_delivery';
+  }
+  if (providerUsed.external_data_shared) {
+    return 'transmission_confirmed';
+  }
+  return 'not_attempted';
+}
+
+function providerDeliveryDisplay(providerUsed: AssistantProviderUsed): {
+  status: AssistantDeliveryStatus;
+  label: string;
+  variant: StatusVariant;
+  sharingText: string;
+  footerNotice: string | null;
+} {
+  const status = resolveDeliveryStatus(providerUsed);
+  const isLoopbackOllama = providerUsed.provider === 'ollama' && !providerUsed.external_data_shared;
+  if (status === 'not_attempted' && !providerUsed.external_data_shared) {
+    return {
+      status,
+      label: 'Not attempted',
+      variant: 'safe',
+      sharingText: 'Local only',
+      footerNotice: null,
+    };
+  }
+  if (status === 'transmission_confirmed') {
+    if (isLoopbackOllama) {
+      return {
+        status,
+        label: 'Loopback confirmed',
+        variant: 'info',
+        sharingText: 'Loopback Ollama only',
+        footerNotice: null,
+      };
+    }
+    return {
+      status,
+      label: 'Transmission confirmed',
+      variant: 'info',
+      sharingText: 'Scoped summary shared externally',
+      footerNotice:
+        providerUsed.mode === 'provider_error'
+          ? 'External transmission was confirmed before local fallback was selected; scoped summary data left the host.'
+          : null,
+    };
+  }
+  if (status === 'transmission_attempted') {
+    if (isLoopbackOllama) {
+      return {
+        status,
+        label: 'Loopback attempted',
+        variant: 'warning',
+        sharingText: 'Loopback Ollama fallback',
+        footerNotice:
+          'Localhost Ollama request returned an unusable response before fallback; evidence remained on loopback.',
+      };
+    }
+    return {
+      status,
+      label: 'Transmission attempted',
+      variant: 'warning',
+      sharingText: 'External transmission attempted',
+      footerNotice:
+        'External transmission to the provider was attempted before fallback; scoped summary data may have left the host.',
+    };
+  }
+  if (status === 'unknown_delivery') {
+    if (isLoopbackOllama) {
+      return {
+        status,
+        label: 'Loopback unknown',
+        variant: 'warning',
+        sharingText: 'Loopback Ollama fallback',
+        footerNotice:
+          'Localhost Ollama delivery state is unknown after timeout/error; evidence remained on loopback.',
+      };
+    }
+    return {
+      status,
+      label: 'Unknown delivery',
+      variant: 'warning',
+      sharingText: 'External delivery unknown',
+      footerNotice:
+        'External delivery status is unknown; scoped summary data may have been transmitted to the provider.',
+    };
+  }
+  return {
+    status,
+    label: 'Not attempted',
+    variant: 'warning',
+    sharingText: 'Scoped summary shared',
+    footerNotice: null,
+  };
 }
 
 function evidenceBadge(status: EvidenceStatus): { label: string; variant: StatusVariant } {
@@ -650,6 +752,7 @@ export function AssistantWorkspace() {
                     res.provider_used.external_data_shared,
                     res.provider_used.mode === 'external_llm',
                   );
+                  const deliveryDisplay = providerDeliveryDisplay(res.provider_used);
                   const contextPills = summarizeTurnContext(turn.context);
 
                   return (
@@ -676,11 +779,12 @@ export function AssistantWorkspace() {
                           <div className="assistant-response-badges">
                             <StatusBadge status={evBadge.label} variant={evBadge.variant} />
                             <StatusBadge status={usedBadge.label} variant={usedBadge.variant} />
+                            <StatusBadge status={deliveryDisplay.label} variant={deliveryDisplay.variant} />
                           </div>
                           <span className="assistant-provider-meta">
                             {res.provider_used.provider}
                             {res.provider_used.model ? ` · ${res.provider_used.model}` : ''}
-                            {res.provider_used.external_data_shared ? ' · Scoped summary shared' : ' · Local only'}
+                            {` · ${deliveryDisplay.sharingText}`}
                           </span>
                         </div>
 
@@ -752,8 +856,12 @@ export function AssistantWorkspace() {
                           </div>
                         )}
 
-                        {res.provider_used.disclosure && (
-                          <p className="assistant-provider-footer">{res.provider_used.disclosure}</p>
+                        {(res.provider_used.disclosure || deliveryDisplay.footerNotice) && (
+                          <p className="assistant-provider-footer">
+                            Delivery: {deliveryDisplay.label}
+                            {res.provider_used.disclosure ? ` · ${res.provider_used.disclosure}` : ''}
+                            {deliveryDisplay.footerNotice ? ` · ${deliveryDisplay.footerNotice}` : ''}
+                          </p>
                         )}
                       </div>
                     </article>

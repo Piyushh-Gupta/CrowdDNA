@@ -10,6 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 ProviderKind = Literal["disabled", "openai_compatible", "ollama", "anthropic", "gemini"]
 ContextProviderMode = Literal["grounded_deterministic", "external_llm", "unavailable_provider"]
 QueryProviderMode = Literal["grounded_deterministic", "external_llm", "provider_error"]
+DeliveryStatus = Literal[
+    "not_attempted",
+    "transmission_attempted",
+    "transmission_confirmed",
+    "unknown_delivery",
+]
 EpistemicTag = Literal[
     "measured",
     "estimated",
@@ -177,6 +183,7 @@ class AssistantProviderUsed(BaseModel):
     mode: QueryProviderMode
     model: str | None = None
     external_data_shared: bool
+    delivery_status: DeliveryStatus = "not_attempted"
     disclosure: str
 
 
