@@ -127,13 +127,15 @@ The workflow below follows a video from submission through analysis and investig
 
 The overview is the entry point for an operator. The populated dashboard brings active or retained evidence and system context together, with navigation to analysis, monitoring and investigation.
 
-<!-- README_CAPTURE: docs/assets/readme/01-overview-active.png -->
+![CrowdDNA Overview command center showing active camera slot, peak completed upload count of 37, and workspace readiness](docs/assets/readme/01-overview-active.png)
+*Command center in light mode with one active camera slot (`1/1` safe default), completed upload telemetry, operational activity, and quick-start links.*
 
 ### 02 · Upload a crowd video and run inference
 
 Open **Video Analysis**, select a permitted MP4 or AVI clip, choose a supported counting mode, and submit the asynchronous job. A short clip is ideal for a first smoke test. The actual job progress and selected input remain visible while analysis is running.
 
-<!-- README_CAPTURE: docs/assets/readme/02-upload-processing.png -->
+![Video Analysis upload view with mot20_02_sample_150f.mp4 submitted in Density-Assisted Hybrid mode and running asynchronously](docs/assets/readme/02-upload-processing.png)
+*Asynchronous `hybrid` analysis (`YOLOv8s + BoT-SORT + CSRNet`) running on public benchmark clip `mot20_02_sample_150f.mp4` with live status polling and cancellation control.*
 
 The maintained local service caps a single upload at **200 MiB** and **5 minutes**. Start with discrete tracking; only enable density assistance when compatible CSRNet weights are available. Live and offline work share inference admission, so stop active live sessions if a new offline job is rejected for capacity.
 
@@ -141,14 +143,18 @@ The maintained local service caps a single upload at **200 MiB** and **5 minutes
 
 After processing, inspect video playback with detected pedestrian boxes, track IDs and frame-linked measurements. Open the completed job to review its result and export supported artifacts, including the annotated video and telemetry.
 
-<!-- README_CAPTURE: docs/assets/readme/03-annotated-result.png -->
+![Completed Video Analysis playback of mot20_02_sample_150f.mp4 showing colored Track ID bounding boxes, HUD counters at 3.24 s, and artifact downloads](docs/assets/readme/03-annotated-result.png)
+*Completed `mot20_02_sample_150f.mp4` output paused at frame `#82` (`3.24 s`) with `Track ID Colours`, HUD readouts (`OBS: 37 peds`, `CSRNET: 32.9 HEADS`), and `MP4` / `CSV` / `JSON` / `MOT` export buttons.*
 
 ### 04 · Turn observations into analytics and spatial evidence
 
 Explore the same completed job through its populated occupancy and movement charts. Seek a specific observation, inspect supported spatial and trajectory views, and compare quantities using the displayed measurement provenance.
 
-<!-- README_CAPTURE: docs/assets/readme/04-analytics-output.png -->
-<!-- README_CAPTURE: docs/assets/readme/05-spatial-output.png -->
+![Analytics Graphs and Trends view for mot20_02_sample_150f.mp4 showing Estimated Crowd Headcount, Occupancy Coverage, Movement Speed, and Counterflow charts](docs/assets/readme/04-analytics-output.png)
+*Graphs & Trends for `mot20_02_sample_150f.mp4` comparing selected headcount, active tracks, CSRNet density integral, bounding-box union coverage, pixel speed, and directional disorder with uncalibrated Mode A context.*
+
+![Spatial Concentration and Directional Flow Grid heatmap and Macroscopic Scene Flow Assessment showing CALIBRATION_REQUIRED gating](docs/assets/readme/05-spatial-output.png)
+*Spatial Analysis (`4x6` uncalibrated image-space grid) highlighting peak zone density (`Middle-Center R2,C3`) alongside fail-closed `CALIBRATION_REQUIRED` scene classification gating.*
 
 With no verified calibration, physical density and speed are unavailable; image-space proxies must not be interpreted as metres or people per square metre. Short-horizon forecasts and behavioural indicators are experimental.
 
@@ -156,15 +162,21 @@ With no verified calibration, physical density and speed are unavailable; image-
 
 History links the selected observation or incident to verified media offsets and matching historical geometry. Inspect a real frame, add notes or bookmarks, and export bounded evidence packages.
 
-<!-- README_CAPTURE: docs/assets/readme/06-history-investigation.png -->
+![History investigation view for finalized Concourse North Replay recording showing synchronized H.264 crowd playback, frozen track overlays, timeline alignment, linked queue revision, and operator note](docs/assets/readme/06-history-investigation.png)
+*History workspace inspecting a retained H.264 replay recording (`Concourse North (Replay)`) with verified media offset alignment at `2.80 s`, frozen overlays, linked queue revision `4`, saved operator note, and bounded exports.*
 
 ### 06 · Monitor authorized sources, queues and alerts
 
 Enroll approved sources under the server's camera/network policy and start an authorized live stream or replay. Monitor fresh tracking observations and registered camera-local geometry; configured queue gates can record supported arrivals, service events and resolved waits. Threshold alerts enter a traceable investigation workflow.
 
-<!-- README_CAPTURE: docs/assets/readme/07-live-monitoring.png -->
-<!-- README_CAPTURE: docs/assets/readme/08-queue-measurements.png -->
-<!-- README_CAPTURE: docs/assets/readme/09-incident-evidence.png -->
+![Monitoring workspace streaming local replay mot20_05_native_sample.mp4 with 126 tracked pedestrians at 8.0 processing FPS](docs/assets/readme/07-live-monitoring.png)
+*Actual local replay stream (`mot20_05_native_sample.mp4` enrolled under `replay` policy) showing `126` active tracked pedestrians, `8.0` processing FPS, and live bounding-box preview.*
+
+![Queues workspace on Concourse North Replay displaying Region, Entry, Service, and Exit overlays, 0 to 60 s occupancy chart, arrivals, exits, and gate crossing events](docs/assets/readme/08-queue-measurements.png)
+*Actual local replay queue measurement (`Concourse Entry Queue`, revision 4) showing configured region/gate overlays, `30` observed queue occupancy, `15` directed arrivals, `16` exits, `15` censored waits across short looping epochs, and retained gate events.*
+
+![Alerts and Incidents workspace displaying a triggered High Concourse Occupancy incident, status transitions, operator note, and audit trail](docs/assets/readme/09-incident-evidence.png)
+*Controlled threshold alert triggered from actual replay observations (`estimated_count=123.0 >= 20.0`), showing `Validated measurement rule` classification, `Investigating` triage state, cross-workspace links, and investigation audit trail.*
 
 The default live admission limit is one session (two experimentally). Stale or interrupted observations do not establish current conditions. Queue estimates are dependent on visibility and configured geometry, and controlled validation is not proof of field accuracy.
 
@@ -172,7 +184,8 @@ The default live admission limit is one session (two experimentally). Stale or i
 
 Configure explicit assumed geometry, entrances/exits, obstacles and service points, then run a seeded PySocialForce scenario. Inspect actual playback and compare parameter sweeps while preserving synthetic provenance.
 
-<!-- README_CAPTURE: docs/assets/readme/10-simulation-playback.png -->
+![Simulation workspace playing seeded PySocialForce 1.1.2 synthetic scenario Concourse Exit Flow What-If at 11.00 s with agent trail and occupancy timeline](docs/assets/readme/10-simulation-playback.png)
+*Synthetic simulation (`PySocialForce 1.1.2`, seed `42`, explicit `12 x 8 m` assumed geometry) at `11.00 s` playback with agent trajectory trail, queue/exit metrics, and explicit non-operational assumptions.*
 
 Current simulation limits are **80 agents**, **60 seconds**, and **2–4 sweep variants**. Results are separate from operational incident evidence and do not certify evacuation safety.
 
@@ -180,7 +193,8 @@ Current simulation limits are **80 agents**, **60 seconds**, and **2–4 sweep v
 
 Choose an authorized job, recording, camera or scenario in **AI Assistant**, then ask a question such as "Summarize the measured and estimated occupancy of this video." Inspect the evidence references and limitations alongside the answer.
 
-<!-- README_CAPTURE: docs/assets/readme/11-assistant-grounded.png -->
+![AI Assistant workspace answering a question on mot20_02_sample_150f.mp4 with Grounded, Not attempted local synthesis badges, Measured vs Estimated sections, and evidence links](docs/assets/readme/11-assistant-grounded.png)
+*Read-only **AI Assistant** in default deterministic local mode (`Grounded local synthesis`, `Not attempted`, and `disabled · Local only`) separating `Measured` tracking metrics from `Estimated` CSRNet counts and linking directly to the `mot20_02_sample_150f.mp4` job.*
 
 The default assistant produces deterministic grounded synthesis without external LLM calls. A configured, authorized and verified provider is required for live generative inference. The assistant is read-only and refuses unsupported or unauthorized evidence rather than inventing it.
 
@@ -188,7 +202,8 @@ The default assistant produces deterministic grounded synthesis without external
 
 Administrators can monitor database integrity, resources, cameras, worker state, retained errors and accounts. Unsupported telemetry is displayed as unavailable rather than fabricated.
 
-<!-- README_CAPTURE: docs/assets/readme/12-admin-health.png -->
+![Administration Overview and Health dashboard displaying healthy SQLite integrity, 0.1 percent quota usage, NVIDIA RTX 5050 Laptop GPU telemetry, and Unavailable GPU utilization](docs/assets/readme/12-admin-health.png)
+*Administrator-only System Health view showing `healthy` SQLite `quick_check: ok`, managed storage quota, `CUDA available` hardware stats with explicit `shared_process_and_system` scope, and `Unavailable` where host probes do not report utilization.*
 
 ## Workspaces
 
