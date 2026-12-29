@@ -1,2 +1,3 @@
-# Security Policy
-Please refer to the canonical security policy located at [../docs/SECURITY_POLICY.md](../docs/SECURITY_POLICY.md).
+# Security policy
+
+See the repository’s [canonical security reporting policy](../SECURITY.md). Do not disclose vulnerabilities in public issues.

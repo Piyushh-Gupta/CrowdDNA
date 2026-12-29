@@ -13,7 +13,7 @@
 [![PyTorch](https://img.shields.io/badge/PyTorch-ML-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-[Architecture](#architecture) · [Repository structure](#repository-structure) · [In action](#crowddna-in-action) · [Quick start](#quick-start) · [Evaluation](#engineering-and-scientific-evaluation) · [Contribute](#contributing)
+[Architecture](#architecture) · [Repository structure](#repository-structure) · [In action](#crowddna-in-action) · [Quick start](#quick-start) · [Evaluation](#engineering-and-scientific-evaluation) · [Docs](docs/INDEX.md) · [Contribute](#contributing)
 
 </div>
 
@@ -110,7 +110,20 @@ CrowdDNA/
 ├── training/                 # Training and model export
 ├── scripts/                  # Runtime and evaluation utilities
 ├── tests/                    # Backend regressions
-├── docs/                     # Research/engineering documentation
+├── docs/
+│   ├── INDEX.md              # Documentation entry point
+│   ├── getting-started/      # Onboarding and development
+│   ├── architecture/         # System design and decisions
+│   ├── api/                  # API contracts and reference
+│   ├── contributing/         # Engineering workflow and standards
+│   ├── operations/           # M9 operations and historical guides
+│   ├── research/             # Experiment and measurement methodology
+│   ├── project/              # Current status and roadmap
+│   ├── m2/ ... m9/            # Milestone reports and evidence
+│   ├── archive/              # Superseded plans and reference documents
+│   └── assets/readme/        # Actual product screenshots
+├── experiments/             # Experiment records and artifacts
+├── sdk/                     # SDK documentation and clients
 ├── models/                   # Model artifact location (user-supplied as needed)
 ├── data/                     # Local runtime data (gitignored)
 ├── requirements-ci.txt       # Base test/development dependencies
@@ -118,6 +131,8 @@ CrowdDNA/
 ├── start.ps1 / stop.ps1      # Windows workstation lifecycle
 └── README.md                 # You are here
 ```
+
+Read the [documentation index](docs/INDEX.md) for the complete map, including legacy engineering records, milestone archives and path-sensitive report templates.
 
 ## CrowdDNA in action
 
@@ -250,7 +265,7 @@ Administrators can monitor database integrity, resources, cameras, worker state,
 | Integration | CI Smoke Test, Dependency Scan, License Check and Security Audit passed |
 | Browser QA | Authenticated Windows workflows for administrator, operator and viewer |
 
-See the [latest acceptance report](CROWDNA_M9_17_CORRECTIONS_ACCEPTANCE.md) and [CI history](https://github.com/Piyushh-Gupta/CrowdDNA/actions) for scope and evidence. These are recorded results at the stated baseline, not a guarantee that every future revision or environment passes.
+See the [latest acceptance report](docs/m9/CROWDNA_M9_17_CORRECTIONS_ACCEPTANCE.md) and [CI history](https://github.com/Piyushh-Gupta/CrowdDNA/actions) for scope and evidence. These are recorded results at the stated baseline, not a guarantee that every future revision or environment passes.
 
 ### Predictive benchmark (chronological ground-truth subset)
 
@@ -260,7 +275,7 @@ See the [latest acceptance report](CROWDNA_M9_17_CORRECTIONS_ACCEPTANCE.md) and 
 | Damped Holt | 6,456 | 22.726 | 32.444 | 22.37% |
 | Damped linear trend | 6,456 | 29.556 | 42.860 | 28.04% |
 
-The paired benchmark covered 16,878 distinct windows across its input/sequence/split/horizon combinations. Holt's nominal 80%/95% prediction bands achieved only 12.9%/17.9% empirical coverage on the chronological ground-truth subset. Persistence is therefore the default; its interval calibration is still pending. Forecasts remain experimental. [Methodology and limitations](CROWDNA_M9_12_ACCEPTANCE.md).
+The paired benchmark covered 16,878 distinct windows across its input/sequence/split/horizon combinations. Holt's nominal 80%/95% prediction bands achieved only 12.9%/17.9% empirical coverage on the chronological ground-truth subset. Persistence is therefore the default; its interval calibration is still pending. Forecasts remain experimental. [Methodology and limitations](docs/m9/CROWDNA_M9_12_ACCEPTANCE.md).
 
 ### Other controlled evidence
 
@@ -405,7 +420,7 @@ $env:CROWDDNA_MODEL_PATH = "C:\path\to\deployment.pt"
 .\start.ps1
 ```
 
-See the [model export guide](docs/DEPLOYMENT_GUIDE.md) for artifact generation. This is a model-export guide, not a claim that the current service has completed public deployment.
+See the [model export guide](docs/operations/DEPLOYMENT_GUIDE.md) for artifact generation. This is a model-export guide, not a claim that the current service has completed public deployment.
 
 ## Configuration
 
@@ -428,7 +443,7 @@ Set environment variables in the shell **before** starting the workstation. Rest
 | `CROWDDNA_ASSISTANT_API_KEY` | Authorized cloud-provider credential (never commit or expose it) |
 | `CROWDDNA_ASSISTANT_ALLOW_EXTERNAL` | Server-side external AI opt-in; external per-query opt-in is also required |
 
-See the [M9 operations guide](CROWDNA_M9_OPERATIONS_GUIDE.md) for camera enrollment, storage, backup/restore, account bootstrap and optional provider setup. Local Ollama is restricted to loopback; cloud integrations require explicit consent and remain unverified with a live provider.
+See the [M9 operations guide](docs/operations/CROWDNA_M9_OPERATIONS_GUIDE.md) for camera enrollment, storage, backup/restore, account bootstrap and optional provider setup. Local Ollama is restricted to loopback; cloud integrations require explicit consent and remain unverified with a live provider.
 
 ## API and developer workflow
 
@@ -495,28 +510,32 @@ Check `http://127.0.0.1:8000/health` and `/admin` (administrator) to distinguish
 | M10 | Deployment and operational acceptance | Pending |
 | M11 | Independent scientific validation and release | Pending |
 
-Latest engineering progress: [M9_PROGRESS.md](M9_PROGRESS.md). Earlier milestone reports are historical records rather than the current deployment/scientific status.
+See the [current project status](docs/project/PROJECT_STATUS.md), [roadmap](docs/project/ROADMAP.md), and [M9 progress](docs/m9/M9_PROGRESS.md). Earlier milestone reports are historical records rather than the current deployment/scientific status.
 
 ## Documentation
 
+**[Browse all documentation](docs/INDEX.md)** · [M9 evidence index](docs/m9/README.md) · [Historical archive](docs/archive/)
+
+The repository organizes current documentation by purpose and acceptance evidence by milestone. Older plans and superseded status documents are preserved in the archive; use the latest status and acceptance report for current claims.
+
 | Start here | Document |
 |---|---|
-| Installed service, security, backups and provider configuration | [M9 operations guide](CROWDNA_M9_OPERATIONS_GUIDE.md) |
-| Engineering progress | [M9 progress](M9_PROGRESS.md) |
-| Foundational model architecture | [Architecture](ARCHITECTURE.md) · [Decision log](DECISIONS.md) |
-| Trained model export | [Model export guide](docs/DEPLOYMENT_GUIDE.md) |
-| Alert and incident management | [M9.11 acceptance](CROWDNA_M9_11_ACCEPTANCE.md) |
-| Predictive analytics and evaluation | [M9.12 acceptance](CROWDNA_M9_12_ACCEPTANCE.md) |
-| Queue measurement | [M9.13 acceptance](CROWDNA_M9_13_QUEUE_ACCEPTANCE.md) |
-| Investigation | [M9.14 acceptance](CROWDNA_M9_14_INVESTIGATION_ACCEPTANCE.md) |
-| Simulation | [M9.15 acceptance](CROWDNA_M9_15_SIMULATION_ACCEPTANCE.md) |
-| Predictive and investigation corrections | [Consolidated M9 corrections](CROWDNA_M9_CORRECTIONS_ACCEPTANCE.md) |
-| Administration | [M9.16 acceptance](CROWDNA_M9_16_ADMIN_ACCEPTANCE.md) |
-| Assistant and provider limitations | [M9.17 acceptance](CROWDNA_M9_17_AI_ASSISTANT_ACCEPTANCE.md) · [Security and grounding corrections](CROWDNA_M9_17_CORRECTIONS_ACCEPTANCE.md) |
+| Installed service, security, backups and provider configuration | [M9 operations guide](docs/operations/CROWDNA_M9_OPERATIONS_GUIDE.md) |
+| Engineering progress | [Project status](docs/project/PROJECT_STATUS.md) · [Roadmap](docs/project/ROADMAP.md) · [M9 progress](docs/m9/M9_PROGRESS.md) |
+| Foundational model architecture | [Architecture](docs/architecture/ARCHITECTURE.md) · [Decision log](docs/architecture/DECISIONS.md) |
+| Trained model export | [Model export guide](docs/operations/DEPLOYMENT_GUIDE.md) |
+| Alert and incident management | [M9.11 acceptance](docs/m9/CROWDNA_M9_11_ACCEPTANCE.md) |
+| Predictive analytics and evaluation | [M9.12 acceptance](docs/m9/CROWDNA_M9_12_ACCEPTANCE.md) |
+| Queue measurement | [M9.13 acceptance](docs/m9/CROWDNA_M9_13_QUEUE_ACCEPTANCE.md) |
+| Investigation | [M9.14 acceptance](docs/m9/CROWDNA_M9_14_INVESTIGATION_ACCEPTANCE.md) |
+| Simulation | [M9.15 acceptance](docs/m9/CROWDNA_M9_15_SIMULATION_ACCEPTANCE.md) |
+| Predictive and investigation corrections | [Consolidated M9 corrections](docs/m9/CROWDNA_M9_CORRECTIONS_ACCEPTANCE.md) |
+| Administration | [M9.16 acceptance](docs/m9/CROWDNA_M9_16_ADMIN_ACCEPTANCE.md) |
+| Assistant and provider limitations | [M9.17 acceptance](docs/m9/CROWDNA_M9_17_AI_ASSISTANT_ACCEPTANCE.md) · [Security and grounding corrections](docs/m9/CROWDNA_M9_17_CORRECTIONS_ACCEPTANCE.md) |
 
 ## Contributing
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md), [WORKFLOW.md](WORKFLOW.md), [CODING_STANDARDS.md](CODING_STANDARDS.md) and [AGENTS.md](AGENTS.md).
+- Read [CONTRIBUTING.md](CONTRIBUTING.md), [WORKFLOW.md](docs/contributing/WORKFLOW.md), [CODING_STANDARDS.md](docs/contributing/CODING_STANDARDS.md) and [AGENTS.md](AGENTS.md).
 - Create a feature/fix/docs branch from `develop`; never commit directly to `develop` or `main`.
 - Keep changes scoped, test them locally, use Conventional Commits and open a PR against `develop`.
 - Merge only after review and required checks pass. Promote to `main` only at the verified milestone/release boundary.

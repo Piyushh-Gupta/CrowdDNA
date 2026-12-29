@@ -1,5 +1,5 @@
 # CrowdDNA AI Development Guide
-Whenever an instruction says "Follow the repository documentation", read and follow AGENTS.md, WORKFLOW.md, CODING_STANDARDS.md, PROJECT_STATUS.md, ROADMAP.md, ARCHITECTURE.md and DECISIONS.md before making architectural decisions.
+Whenever an instruction says "Follow the repository documentation", read and follow AGENTS.md, docs/contributing/WORKFLOW.md, docs/contributing/CODING_STANDARDS.md, docs/project/PROJECT_STATUS.md, docs/project/ROADMAP.md, docs/architecture/ARCHITECTURE.md and docs/architecture/DECISIONS.md before making architectural decisions.
 
 
 ## Default Development Workflow
@@ -8,8 +8,8 @@ Unless explicitly instructed otherwise, always:
 
 1. Create a new feature branch from `develop`.
 2. Implement only the requested module.
-3. Follow ARCHITECTURE.md and DECISIONS.md.
-4. Follow CODING_STANDARDS.md.
+3. Follow docs/architecture/ARCHITECTURE.md and docs/architecture/DECISIONS.md.
+4. Follow docs/contributing/CODING_STANDARDS.md.
 5. Add/update tests.
 6. Run Ruff.
 7. Run the complete test suite.
@@ -99,4 +99,4 @@ Code should be self-explanatory.
 
 Never invent architecture.
 
-Follow the SRD and existing implementation.
+Follow the existing implementation and the historical SRD ([reference](docs/archive/reference/CrowdFlow_DNA_SRD_v1.3.docx)). Current status and roadmap take precedence over historical milestone notes.

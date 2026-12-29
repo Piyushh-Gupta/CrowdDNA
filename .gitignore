@@ -63,3 +63,14 @@ experiments/**/exports/
 experiments/**/runs/
 experiments/explainability/
 experiments/observability_exports/
+
+# Local CrowdDNA runtime and secrets
+.venv-*/
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
