@@ -13,7 +13,7 @@
 [![PyTorch](https://img.shields.io/badge/PyTorch-ML-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-[Quick start](#quick-start) · [Features](#workspaces) · [Architecture](#architecture) · [Evaluation](#engineering-and-scientific-evaluation) · [Contribute](#contributing)
+[Architecture](#architecture) · [Repository structure](#repository-structure) · [In action](#crowddna-in-action) · [Quick start](#quick-start) · [Evaluation](#engineering-and-scientific-evaluation) · [Contribute](#contributing)
 
 </div>
 
@@ -23,7 +23,15 @@
 
 CrowdDNA (originally CrowdFlow DNA) is a research and engineering project for analyzing pedestrian dynamics in uploaded videos and authorized live camera feeds. Rather than reducing crowd understanding to a single headcount, it combines detections, tracks, spatial relationships, temporal measurements and retained evidence in a single operator-oriented application.
 
-The project began with a graph-based learning pipeline: pedestrian trajectories become interaction graphs, a Graph Attention Network (GAT) learns spatial relationships, and a GRU models their temporal evolution. It has since expanded into a full-stack workstation with camera and venue management, alerts, queue measurements, historical investigation, simulation, administrator governance, and a read-only assistant.
+The original graph-based research pipeline models pedestrians as nodes and their interactions as edges, using a Graph Attention Network (GAT) and a GRU to study spatial and temporal patterns. The current project extends that foundation into a complete, authenticated workstation.
+
+**What you can do with CrowdDNA:**
+
+- Turn a video or an authorized camera feed into annotated pedestrian trajectories, occupancy and movement measurements.
+- Investigate crowd dynamics through time-linked analytics, spatial overlays, configured zones and gates, queue crossings and measured waits.
+- Monitor configured cameras, triage threshold alerts, and review historical recordings with synchronized evidence, notes and reports.
+- Explore hypothetical layouts and service conditions with independently seeded pedestrian simulations.
+- Ask an evidence-grounded assistant about authorized records, and administer accounts, workers and system health.
 
 > [!IMPORTANT]
 > CrowdDNA is an experimental research/portfolio system, not a certified crowd-safety or emergency decision system. Forecasts and behavioural indicators have not been independently validated for real-world incident prediction. Synthetic simulation results do not constitute operational evidence.
@@ -38,43 +46,6 @@ The project began with a graph-based learning pipeline: pedestrian trajectories 
 | **Outputs** | Annotated media, trajectory/occupancy telemetry, alerts, evidence reports and supported exports |
 | **Runtime** | Windows-first workstation; CPU fallback and compatible NVIDIA CUDA support |
 | **Privacy** | Loopback service, authenticated access, role/owner-scoped data; optional external AI sharing disabled by default |
-
-## Table of contents
-
-- [Workspaces](#workspaces)
-- [Architecture](#architecture)
-- [Technology stack](#technology-stack)
-- [Quick start](#quick-start)
-- [Models and data](#models-and-data)
-- [Using CrowdDNA](#using-crowddna)
-- [Configuration](#configuration)
-- [API and developer workflow](#api-and-developer-workflow)
-- [Repository map](#repository-map)
-- [Engineering and scientific evaluation](#engineering-and-scientific-evaluation)
-- [Troubleshooting](#troubleshooting)
-- [Project roadmap](#project-roadmap)
-- [Documentation](#documentation)
-- [Contributing](#contributing)
-- [Team and license](#team-and-license)
-
-## Workspaces
-
-| Workspace | What it enables |
-|---|---|
-| **Overview** (`/`) | Operational entry point, current system context and navigation |
-| **Video Analysis** (`/video-analysis`) | Submit asynchronous analysis jobs, inspect progress and annotated playback |
-| **Monitoring & Wall** (`/monitoring`, `/wall`) | Live/replay observations, camera-local overlays, freshness and monitoring views |
-| **Cameras & Venues** (`/cameras`, `/venues`) | Enrolled sources, venue/floorplan context and versioned spatial configuration |
-| **Spatial Analytics** (`/spatial`) | Zones, gate/geometry evidence and spatial inspection |
-| **Analytics & Models** (`/analytics`, `/models`) | Occupancy, density, motion features, model provenance, experimental forecasts and anomalies |
-| **Queues** (`/queues`) | Camera-local queue regions, directed gate crossings, measured waits, rate estimates and historical comparisons |
-| **Alerts & Incidents** (`/logs`) | Threshold rules, triage, acknowledgement, investigation, resolution, audit trail and notifications |
-| **History** (`/history`) | Authorized uploads/recordings, verified evidence seeking, notes, bookmarks and bounded exports |
-| **Simulation** (`/simulation`) | Seeded pedestrian scenarios, assumed geometry, playback, parameter sweeps and synthetic exports |
-| **Reports** (`/reports`) | Operational evidence and supported reporting/export workflows |
-| **AI Assistant** (`/assistant`) | Read-only, evidence-grounded answers with source links, role checks and explicit provenance |
-| **Administration** (`/admin`) | Administrator-only accounts, roles, database/storage/worker health and safe maintenance actions |
-| **Settings** (`/settings`) | Runtime information and supported application configuration |
 
 ## Architecture
 
@@ -113,6 +84,131 @@ flowchart TD
 - **Measurement:** image-space proxies when calibration is absent; physical units only where valid metric calibration supports them.
 - **Evidence:** retain source times, continuity boundaries, geometry revisions and measurement provenance. Camera-local evidence is not cross-camera identity tracking.
 
+## Repository structure
+
+This is a logical map of the current repository, **not a complete directory tree**. Large runtime artifacts and local data are intentionally omitted.
+
+```text
+CrowdDNA/
+├── crowdflow_dna/
+│   ├── api/                 # REST, jobs, authentication, operational services
+│   ├── ingestion/           # Media input and frame sampling
+│   ├── detection/           # Pedestrian detection
+│   ├── tracking/            # Multi-object tracking
+│   ├── density/             # CSRNet density estimation
+│   ├── graph/               # Pedestrian interaction graphs
+│   ├── inference/           # Runtime and deployment artifacts
+│   ├── measurement/         # Spatial/metric measurement
+│   ├── indicators/          # Experimental crowd-flow indicators
+│   ├── live/                # Live sessions and inference admission
+│   ├── alerts/              # Alert rules and incident management
+│   ├── predictive/          # Forecasts, anomalies, evaluation
+│   ├── simulation/          # Separate synthetic scenario engine
+│   ├── assistant/           # Evidence retrieval and provider integration
+│   └── pipeline.py          # Analysis orchestration
+├── frontend/                 # React + TypeScript workstation
+├── training/                 # Training and model export
+├── scripts/                  # Runtime and evaluation utilities
+├── tests/                    # Backend regressions
+├── docs/                     # Research/engineering documentation
+├── models/                   # Model artifact location (user-supplied as needed)
+├── data/                     # Local runtime data (gitignored)
+├── requirements-ci.txt       # Base test/development dependencies
+├── requirements-m9-api.txt   # Maintained API dependency overlay
+├── start.ps1 / stop.ps1      # Windows workstation lifecycle
+└── README.md                 # You are here
+```
+
+## CrowdDNA in action
+
+The workflow below follows a video from submission through analysis and investigation, then shows how the same workstation supports live monitoring, controlled measurements, synthetic what-if analysis, and administrative oversight.
+
+### 01 · Start with the operational overview
+
+The overview is the entry point for an operator. The populated dashboard brings active or retained evidence and system context together, with navigation to analysis, monitoring and investigation.
+
+<!-- README_CAPTURE: docs/assets/readme/01-overview-active.png -->
+
+### 02 · Upload a crowd video and run inference
+
+Open **Video Analysis**, select a permitted MP4 or AVI clip, choose a supported counting mode, and submit the asynchronous job. A short clip is ideal for a first smoke test. The actual job progress and selected input remain visible while analysis is running.
+
+<!-- README_CAPTURE: docs/assets/readme/02-upload-processing.png -->
+
+The maintained local service caps a single upload at **200 MiB** and **5 minutes**. Start with discrete tracking; only enable density assistance when compatible CSRNet weights are available. Live and offline work share inference admission, so stop active live sessions if a new offline job is rejected for capacity.
+
+### 03 · Inspect the completed, annotated output
+
+After processing, inspect video playback with detected pedestrian boxes, track IDs and frame-linked measurements. Open the completed job to review its result and export supported artifacts, including the annotated video and telemetry.
+
+<!-- README_CAPTURE: docs/assets/readme/03-annotated-result.png -->
+
+### 04 · Turn observations into analytics and spatial evidence
+
+Explore the same completed job through its populated occupancy and movement charts. Seek a specific observation, inspect supported spatial and trajectory views, and compare quantities using the displayed measurement provenance.
+
+<!-- README_CAPTURE: docs/assets/readme/04-analytics-output.png -->
+<!-- README_CAPTURE: docs/assets/readme/05-spatial-output.png -->
+
+With no verified calibration, physical density and speed are unavailable; image-space proxies must not be interpreted as metres or people per square metre. Short-horizon forecasts and behavioural indicators are experimental.
+
+### 05 · Investigate a retained recording
+
+History links the selected observation or incident to verified media offsets and matching historical geometry. Inspect a real frame, add notes or bookmarks, and export bounded evidence packages.
+
+<!-- README_CAPTURE: docs/assets/readme/06-history-investigation.png -->
+
+### 06 · Monitor authorized sources, queues and alerts
+
+Enroll approved sources under the server's camera/network policy and start an authorized live stream or replay. Monitor fresh tracking observations and registered camera-local geometry; configured queue gates can record supported arrivals, service events and resolved waits. Threshold alerts enter a traceable investigation workflow.
+
+<!-- README_CAPTURE: docs/assets/readme/07-live-monitoring.png -->
+<!-- README_CAPTURE: docs/assets/readme/08-queue-measurements.png -->
+<!-- README_CAPTURE: docs/assets/readme/09-incident-evidence.png -->
+
+The default live admission limit is one session (two experimentally). Stale or interrupted observations do not establish current conditions. Queue estimates are dependent on visibility and configured geometry, and controlled validation is not proof of field accuracy.
+
+### 07 · Run a synthetic what-if experiment
+
+Configure explicit assumed geometry, entrances/exits, obstacles and service points, then run a seeded PySocialForce scenario. Inspect actual playback and compare parameter sweeps while preserving synthetic provenance.
+
+<!-- README_CAPTURE: docs/assets/readme/10-simulation-playback.png -->
+
+Current simulation limits are **80 agents**, **60 seconds**, and **2–4 sweep variants**. Results are separate from operational incident evidence and do not certify evacuation safety.
+
+### 08 · Ask questions about the evidence
+
+Choose an authorized job, recording, camera or scenario in **AI Assistant**, then ask a question such as "Summarize the measured and estimated occupancy of this video." Inspect the evidence references and limitations alongside the answer.
+
+<!-- README_CAPTURE: docs/assets/readme/11-assistant-grounded.png -->
+
+The default assistant produces deterministic grounded synthesis without external LLM calls. A configured, authorized and verified provider is required for live generative inference. The assistant is read-only and refuses unsupported or unauthorized evidence rather than inventing it.
+
+### 09 · Inspect the actual system health
+
+Administrators can monitor database integrity, resources, cameras, worker state, retained errors and accounts. Unsupported telemetry is displayed as unavailable rather than fabricated.
+
+<!-- README_CAPTURE: docs/assets/readme/12-admin-health.png -->
+
+## Workspaces
+
+| Workspace | What it enables |
+|---|---|
+| **Overview** (`/`) | Operational entry point, current system context and navigation |
+| **Video Analysis** (`/video-analysis`) | Submit asynchronous analysis jobs, inspect progress and annotated playback |
+| **Monitoring & Wall** (`/monitoring`, `/wall`) | Live/replay observations, camera-local overlays, freshness and monitoring views |
+| **Cameras & Venues** (`/cameras`, `/venues`) | Enrolled sources, venue/floorplan context and versioned spatial configuration |
+| **Spatial Analytics** (`/spatial`) | Zones, gate/geometry evidence and spatial inspection |
+| **Analytics & Models** (`/analytics`, `/models`) | Occupancy, density, motion features, model provenance, experimental forecasts and anomalies |
+| **Queues** (`/queues`) | Camera-local queue regions, directed gate crossings, measured waits, rate estimates and historical comparisons |
+| **Alerts & Incidents** (`/logs`) | Threshold rules, triage, acknowledgement, investigation, resolution, audit trail and notifications |
+| **History** (`/history`) | Authorized uploads/recordings, verified evidence seeking, notes, bookmarks and bounded exports |
+| **Simulation** (`/simulation`) | Seeded pedestrian scenarios, assumed geometry, playback, parameter sweeps and synthetic exports |
+| **Reports** (`/reports`) | Operational evidence and supported reporting/export workflows |
+| **AI Assistant** (`/assistant`) | Read-only, evidence-grounded answers with source links, role checks and explicit provenance |
+| **Administration** (`/admin`) | Administrator-only accounts, roles, database/storage/worker health and safe maintenance actions |
+| **Settings** (`/settings`) | Runtime information and supported application configuration |
+
 ## Technology stack
 
 | Layer | Technologies |
@@ -126,6 +222,47 @@ flowchart TD
 | Persistence & security | SQLite, local media storage, sessions, CSRF, RBAC, audit logging |
 | Optional assistant providers | Ollama, OpenAI-compatible APIs, Anthropic, Gemini |
 | Testing & quality | pytest, Ruff, Vitest, Testing Library, Oxlint, GitHub Actions |
+
+## Engineering and scientific evaluation
+
+**Verification baseline:** M9.17 corrections at [`fb48c1a`](https://github.com/Piyushh-Gupta/CrowdDNA/commit/fb48c1a), December 2026.
+
+| Check | Recorded result |
+|---|---|
+| Backend regression suite | **1,201 passed**, 0 failed, 0 skipped (with retained deployment artifact) |
+| Frontend regression suite | **208 passed** across 39 test files |
+| Quality checks | Ruff, TypeScript / Vite build and frontend lint passed (existing warnings documented) |
+| Integration | CI Smoke Test, Dependency Scan, License Check and Security Audit passed |
+| Browser QA | Authenticated Windows workflows for administrator, operator and viewer |
+
+See the [latest acceptance report](CROWDNA_M9_17_CORRECTIONS_ACCEPTANCE.md) and [CI history](https://github.com/Piyushh-Gupta/CrowdDNA/actions) for scope and evidence. These are recorded results at the stated baseline, not a guarantee that every future revision or environment passes.
+
+### Predictive benchmark (chronological ground-truth subset)
+
+| Model | Scored windows | MAE (people) | RMSE (people) | sMAPE |
+|---|---:|---:|---:|---:|
+| Last-value persistence | 6,456 | **18.395** | **23.271** | **19.71%** |
+| Damped Holt | 6,456 | 22.726 | 32.444 | 22.37% |
+| Damped linear trend | 6,456 | 29.556 | 42.860 | 28.04% |
+
+The paired benchmark covered 16,878 distinct windows across its input/sequence/split/horizon combinations. Holt's nominal 80%/95% prediction bands achieved only 12.9%/17.9% empirical coverage on the chronological ground-truth subset. Persistence is therefore the default; its interval calibration is still pending. Forecasts remain experimental. [Methodology and limitations](CROWDNA_M9_12_ACCEPTANCE.md).
+
+### Other controlled evidence
+
+| Subsystem | What was verified | What was not established |
+|---|---|---|
+| Queue measurement | 12 specified gate crossings matched; two completed waits had 0.0 s MAE | Real-world queue accuracy |
+| Historical playback | Verified seeking across 105 retained upload and 27 recording observations | Universal recording alignment |
+| Simulation | Seeded repeatability; 80-agent, 60-second run retained 121 frames | Real crowd behaviour, evacuation safety |
+| Assistant | Provider contracts with mocked transport, RBAC and deterministic browser QA | Live generative inference or hallucination-free answers |
+
+### Scientific boundaries
+
+- **Measured** detections/tracks, **estimated** density outputs, **historical** records, **experimental** forecasts/indicators and **synthetic** simulated outcomes are distinct.
+- Without verified calibration, physical density/speed must not be inferred from image-space proxies.
+- Occlusion, tracking loss, sampling gaps and changes of counting basis can limit measurements.
+- Camera correlations do not imply shared pedestrian identities or reliable cross-camera occupancy aggregation.
+- Independent human annotation and broad field validation remain pending under M11. Do not use this project as the sole basis for operational crowd-safety decisions.
 
 ## Quick start
 
@@ -255,38 +392,6 @@ $env:CROWDDNA_MODEL_PATH = "C:\path\to\deployment.pt"
 
 See the [model export guide](docs/DEPLOYMENT_GUIDE.md) for artifact generation. This is a model-export guide, not a claim that the current service has completed public deployment.
 
-## Using CrowdDNA
-
-### Analyze an uploaded video
-
-1. Open **Video Analysis** and upload a video that you have permission to process.
-2. Start with discrete tracking. Enable density assistance only after compatible CSRNet weights are available.
-3. Submit the asynchronous job; inspect status, annotated footage, measurements and the supported exports.
-4. Open **Analytics** or **History** to explore retained evidence. With no verified calibration, interpret physical measurements as unavailable rather than converting pixel proxies into metres.
-
-The maintained local service caps uploads at **200 MiB** and **5 minutes**. Use a short clip for your first smoke test. Live monitoring and offline jobs also share inference admission; stop active live sessions if a new offline job is rejected for capacity.
-
-### Monitor an authorized camera
-
-Enroll an approved source under administrator-controlled source/network policy, configure the camera and venue context, and start monitoring or replay. Define camera-local geometry before relying on zone or queue measurements. Stale or interrupted observations do not establish current conditions. Concurrent live admission is one session by default, with two as an experimental ceiling.
-
-### Investigate evidence or run a what-if scenario
-
-Use History to seek verified recording offsets, inspect matching historical geometry, and add notes or bookmarks. Use Simulation for independent hypothetical layouts, explicit obstacles/service points and comparable seeded sweeps. The implemented simulation supports up to **80 agents**, **60 seconds**, and **2–4 sweep variants**; it is not a calibrated evacuation solver.
-
-### Ask the assistant
-
-Open **AI Assistant**, choose an authorized recording, job, camera or simulation context, and ask a question. The default mode synthesizes retained evidence deterministically and requires no LLM service.
-
-Examples:
-
-- “Summarize the occupancy and measurement limitations of this video.”
-- “What observed waits are available for this queue?”
-- “Compare the selected synthetic scenario's outcomes.”
-- “What is the current system health?” (administrator only)
-
-The assistant is read-only. It displays evidence categories and links, respects current roles/ownership, and indicates insufficient or unavailable evidence. Real local/cloud LLM inference still requires a configured and verified provider.
-
 ## Configuration
 
 Set environment variables in the shell **before** starting the workstation. Restart after changing server configuration.
@@ -346,82 +451,6 @@ npm --prefix frontend run build
 ```
 
 The production frontend is served from `frontend/dist`. During frontend-only development, `npm --prefix frontend run dev` starts Vite; use the maintained local server for authenticated, same-origin integration QA.
-
-## Repository map
-
-This is a logical map of the current repository, **not a complete directory tree**. Large runtime artifacts and local data are intentionally omitted.
-
-```text
-CrowdDNA/
-├── crowdflow_dna/
-│   ├── api/                 # REST, jobs, authentication, operational services
-│   ├── ingestion/           # Media input and frame sampling
-│   ├── detection/           # Pedestrian detection
-│   ├── tracking/            # Multi-object tracking
-│   ├── density/             # CSRNet density estimation
-│   ├── graph/               # Pedestrian interaction graphs
-│   ├── inference/           # Runtime and deployment artifacts
-│   ├── measurement/         # Spatial/metric measurement
-│   ├── indicators/          # Experimental crowd-flow indicators
-│   ├── live/                # Live sessions and inference admission
-│   ├── alerts/              # Alert rules and incident management
-│   ├── predictive/          # Forecasts, anomalies, evaluation
-│   ├── simulation/          # Separate synthetic scenario engine
-│   ├── assistant/           # Evidence retrieval and provider integration
-│   └── pipeline.py          # Analysis orchestration
-├── frontend/                 # React + TypeScript workstation
-├── training/                 # Training and model export
-├── scripts/                  # Runtime and evaluation utilities
-├── tests/                    # Backend regressions
-├── docs/                     # Research/engineering documentation
-├── models/                   # Model artifact location (user-supplied as needed)
-├── data/                     # Local runtime data (gitignored)
-├── requirements-ci.txt       # Base test/development dependencies
-├── requirements-m9-api.txt   # Maintained API dependency overlay
-├── start.ps1 / stop.ps1      # Windows workstation lifecycle
-└── README.md                 # You are here
-```
-
-## Engineering and scientific evaluation
-
-**Verification baseline:** M9.17 corrections at [`fb48c1a`](https://github.com/Piyushh-Gupta/CrowdDNA/commit/fb48c1a), December 2026.
-
-| Check | Recorded result |
-|---|---|
-| Backend regression suite | **1,201 passed**, 0 failed, 0 skipped (with retained deployment artifact) |
-| Frontend regression suite | **208 passed** across 39 test files |
-| Quality checks | Ruff, TypeScript / Vite build and frontend lint passed (existing warnings documented) |
-| Integration | CI Smoke Test, Dependency Scan, License Check and Security Audit passed |
-| Browser QA | Authenticated Windows workflows for administrator, operator and viewer |
-
-See the [latest acceptance report](CROWDNA_M9_17_CORRECTIONS_ACCEPTANCE.md) and [CI history](https://github.com/Piyushh-Gupta/CrowdDNA/actions) for scope and evidence. These are recorded results at the stated baseline, not a guarantee that every future revision or environment passes.
-
-### Predictive benchmark (chronological ground-truth subset)
-
-| Model | Scored windows | MAE (people) | RMSE (people) | sMAPE |
-|---|---:|---:|---:|---:|
-| Last-value persistence | 6,456 | **18.395** | **23.271** | **19.71%** |
-| Damped Holt | 6,456 | 22.726 | 32.444 | 22.37% |
-| Damped linear trend | 6,456 | 29.556 | 42.860 | 28.04% |
-
-The paired benchmark covered 16,878 distinct windows across its input/sequence/split/horizon combinations. Holt's nominal 80%/95% prediction bands achieved only 12.9%/17.9% empirical coverage on the chronological ground-truth subset. Persistence is therefore the default; its interval calibration is still pending. Forecasts remain experimental. [Methodology and limitations](CROWDNA_M9_12_ACCEPTANCE.md).
-
-### Other controlled evidence
-
-| Subsystem | What was verified | What was not established |
-|---|---|---|
-| Queue measurement | 12 specified gate crossings matched; two completed waits had 0.0 s MAE | Real-world queue accuracy |
-| Historical playback | Verified seeking across 105 retained upload and 27 recording observations | Universal recording alignment |
-| Simulation | Seeded repeatability; 80-agent, 60-second run retained 121 frames | Real crowd behaviour, evacuation safety |
-| Assistant | Provider contracts with mocked transport, RBAC and deterministic browser QA | Live generative inference or hallucination-free answers |
-
-### Scientific boundaries
-
-- **Measured** detections/tracks, **estimated** density outputs, **historical** records, **experimental** forecasts/indicators and **synthetic** simulated outcomes are distinct.
-- Without verified calibration, physical density/speed must not be inferred from image-space proxies.
-- Occlusion, tracking loss, sampling gaps and changes of counting basis can limit measurements.
-- Camera correlations do not imply shared pedestrian identities or reliable cross-camera occupancy aggregation.
-- Independent human annotation and broad field validation remain pending under M11. Do not use this project as the sole basis for operational crowd-safety decisions.
 
 ## Troubleshooting
 
